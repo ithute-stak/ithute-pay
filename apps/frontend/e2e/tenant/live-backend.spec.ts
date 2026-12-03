@@ -45,6 +45,8 @@ test("real FastAPI and PostgreSQL: switching tenants enforces roles and protecte
   await page.goto("/business");
   await expect(page.getByRole("heading", { name: "Business merchant portal" })).toBeVisible();
   await expect(page.getByText("Alpha Integration Merchant", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "iVeri card payment drafts" })).toBeVisible();
+  await expect(page.getByText("No card drafts yet.")).toBeVisible();
   await expect(page.getByText("Reconciliation alert inbox")).toBeVisible();
   await expect(page.getByText("Save alert preferences")).toBeVisible();
   await page.getByLabel("Your approved business").selectOption(beta.merchant_id);
