@@ -226,7 +226,7 @@ with create_engine(dest, pool_pre_ping=True).connect() as db:
         "ithutepay-postgresql-backup-integrity"
     )
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0026_iveri_agreements"], versions
+    assert versions == ["0027_iveri_credential_binding"], versions
     inspector = inspect(db)
     assert inspector.has_table("tenant_reconciliation_push_deliveries")
     columns = {column["name"] for column in inspector.get_columns(
