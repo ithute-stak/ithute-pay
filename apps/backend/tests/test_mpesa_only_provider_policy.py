@@ -134,3 +134,19 @@ def test_production_catalogue_filters_simulator_rows(monkeypatch):
             return EmptyResult()
 
     assert payment_methods._active_rows(RecordingSession()) == []
+
+
+def test_production_gateway_cannot_activate_simulator():
+    from types import SimpleNamespace
+    from services.gateway_configuration import validate_configuration_for_activation
+    row = SimpleNamespace(enabled=True, provider="mpesa", environment="production", mode="simulator")
+    with pytest.raises(HTTPException) as exc:
+        validate_configuration_for_activation(row)
+    assert exc.value.status_code == 409
+
+
+def test_sandbox_gateway_can_activate_simulator():
+    from types import SimpleNamespace
+    from services.gateway_configuration import validate_configuration_for_activation
+    row = SimpleNamespace(enabled=True, provider="mpesa", environment="sandbox", mode="simulator")
+    validate_configuration_for_activation(row)
