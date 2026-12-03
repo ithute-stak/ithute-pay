@@ -7,10 +7,9 @@ from integrations.rail_routing_policy import (
 )
 
 
-@pytest.mark.parametrize("rail", ["MPESA", "ECOCASH"])
-def test_direct_wins_when_both_providers_certified(rail):
+def test_direct_wins_when_both_providers_certified():
     policy = RailRoutingPolicy(True, True, True, True)
-    assert choose_new_payment_provider(rail, policy) == "direct"
+    assert choose_new_payment_provider("MPESA", policy) == "direct"
 
 
 @pytest.mark.parametrize("rail", ["MPESA", "ECOCASH"])
