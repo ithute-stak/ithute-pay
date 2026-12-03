@@ -12,11 +12,10 @@ from database.config.config import settings
 from database.models import Application, Merchant, ProviderConfiguration, User
 from database.session import get_db
 from routers.merchant_network_admin import _network_admin
-from services.crypto_service import encrypt_local_secret
+from providers.iveri.credential_binding import seal_credentials
 from services.audit import write_audit
 from providers.iveri.config import IVeriTestConfig
 from providers.iveri.authentication import DigestCredentials
-import json
 
 class CredentialRoute(APIRoute):
     def get_route_handler(self):
@@ -85,10 +84,7 @@ def provision(merchant_id: str, application_id: str, data: TestConfiguration,
     try:
         cfg = IVeriTestConfig(str(data.certificate_id), str(data.test_application_id))
         credentials = DigestCredentials(cfg, data.digest_secret.get_secret_value())
-        encrypted = encrypt_local_secret(json.dumps({
-            "certificate_id": cfg.certificate_id,
-            "test_application_id": cfg.test_application_id,
-            "digest_secret": credentials.secret}, separators=(",", ":")))
+        encrypted = seal_credentials(credentials, merchant_id=merchant_id, application_id=application_id)
     except ValueError:
         raise HTTPException(422, "Invalid test configuration") from None
     row = _configuration(db, merchant_id, application_id)
