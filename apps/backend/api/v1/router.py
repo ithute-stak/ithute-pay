@@ -58,3 +58,6 @@ api_router.include_router(iveri_drafts_router)
 
 from routers.iveri_admin import router as iveri_admin_router
 api_router.include_router(iveri_admin_router)
+
+from routers.iveri_agreements import router as iveri_agreements_router
+api_router.include_router(iveri_agreements_router)
