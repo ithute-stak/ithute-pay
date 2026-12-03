@@ -5,6 +5,7 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from database.config.config import settings
 from integrations.registry import get_provider
 from integrations.simulator import SimulatorProvider
 from providers.mpesa.factory import build_gateway_provider_for_shortcode
@@ -62,6 +63,8 @@ def provider_for_resource(
             detail="IthutePayBridge does not have an active M-Pesa gateway environment for tenant shortcode routing",
         )
     if config.mode == "simulator":
+        if settings.is_production:
+            raise HTTPException(status_code=503, detail="Live M-PESA provider is unavailable for tenant shortcode routing")
         return SimulatorProvider()
     try:
         return build_gateway_provider_for_shortcode(config, shortcode)
