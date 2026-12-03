@@ -316,6 +316,7 @@ export default function Page() {
         description="Connect, secure and operate payment providers through a guided setup flow."
       />
 
+      <Link href="/dashboard/providers/iveri" className="mb-4 inline-block rounded-xl border px-4 py-2 text-sm font-semibold">iVeri test configuration (disabled)</Link>
       <div
         className="mb-6 overflow-x-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm"
         role="tablist"
