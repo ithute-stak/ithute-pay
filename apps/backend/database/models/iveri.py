@@ -36,3 +36,15 @@ class IVeriNotificationReceipt(Base, TimestampMixin):
         CheckConstraint("outcome IN ('unverified_success','unverified_review')", name="ck_iveri_receipt_outcome"),
         CheckConstraint("conflict_count >= 0", name="ck_iveri_receipt_conflicts"),
     )
+
+
+class IVeriAttempt(Base, TimestampMixin):
+    __tablename__ = "iveri_attempts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_str)
+    draft_id: Mapped[str] = mapped_column(ForeignKey("iveri_transaction_drafts.id"), nullable=False, unique=True)
+    provider_application_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    trace: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    state: Mapped[str] = mapped_column(String(24), nullable=False, default="prepared")
+    __table_args__ = (
+        CheckConstraint("state = 'prepared'", name="ck_iveri_attempt_prepared"),
+    )
