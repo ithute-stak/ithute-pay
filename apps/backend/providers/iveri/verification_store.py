@@ -2,7 +2,6 @@
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-import json
 from uuid import UUID
 import httpx
 from sqlalchemy import select
@@ -10,10 +9,8 @@ from sqlalchemy.orm import Session
 from database.models import ProviderConfiguration
 from database.models.iveri import IVeriAttempt, IVeriTransactionDraft, IVeriVerificationObservation
 from database.config.config import settings
-from services.crypto_service import decrypt_local_secret
+from .credential_binding import open_credentials, credential_revision
 from .draft_service import _scope
-from .authentication import DigestCredentials
-from .config import IVeriTestConfig
 from .status_verification import rehearse_status
 
 
@@ -53,9 +50,9 @@ def observe_fixture(db: Session, *, merchant_id: str, application_id: str,
     if cfg is None or not cfg.api_key_ciphertext:
         raise ValueError("Test configuration unavailable")
     try:
-        data = json.loads(decrypt_local_secret(cfg.api_key_ciphertext))
-        credentials = DigestCredentials(IVeriTestConfig(data["certificate_id"], data["test_application_id"]), data["digest_secret"])
-        if UUID(credentials.config.test_application_id) != UUID(attempt.provider_application_id):
+        credentials = open_credentials(cfg.api_key_ciphertext, merchant_id=merchant_id, application_id=application_id)
+        if (UUID(credentials.config.test_application_id) != UUID(attempt.provider_application_id)
+                or attempt.credential_revision != credential_revision(cfg.api_key_ciphertext)):
             raise ValueError("Application mismatch")
     except Exception:
         raise ValueError("Invalid test configuration") from None
