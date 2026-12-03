@@ -1,0 +1,106 @@
+"""Administrative configuration only. Does not enable routing or issue API keys."""
+from uuid import UUID
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, SecretStr, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from database.config.config import settings
+from database.models import Application, Merchant, ProviderConfiguration, User
+from database.session import get_db
+from routers.merchant_network_admin import _network_admin
+from services.crypto_service import encrypt_local_secret
+from services.audit import write_audit
+from providers.iveri.config import IVeriTestConfig
+from providers.iveri.authentication import DigestCredentials
+import json
+
+router = APIRouter(prefix="/admin/iveri", tags=["iVeri test configuration"])
+
+
+class TestConfiguration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    certificate_id: UUID
+    test_application_id: UUID
+    digest_secret: SecretStr = Field(min_length=1, max_length=512)
+
+
+def _application(db, merchant_id, application_id):
+    app = db.scalar(select(Application).join(Merchant, Merchant.id == Application.merchant_id)
+        .where(Application.id == application_id, Application.merchant_id == merchant_id,
+               Application.environment == "test", Merchant.status == "active").with_for_update())
+    if app is None:
+        raise HTTPException(404, "Test application not found")
+    return app
+
+
+def _configuration(db, merchant_id, application_id):
+    return db.scalar(select(ProviderConfiguration).where(
+        ProviderConfiguration.provider == "iveri",
+        ProviderConfiguration.merchant_id == merchant_id,
+        ProviderConfiguration.application_id == application_id).with_for_update())
+
+
+def _summary(row):
+    return {"configured": row is not None, "environment": "sandbox",
+            "has_credentials": bool(row and row.api_key_ciphertext),
+            "dispatch_enabled": False, "live_enabled": False}
+
+
+@router.get("/merchants/{merchant_id}/applications/{application_id}")
+def retrieve(merchant_id: str, application_id: str, db: Session = Depends(get_db),
+             user: User = Depends(_network_admin)):
+    _application(db, merchant_id, application_id)
+    return _summary(_configuration(db, merchant_id, application_id))
+
+
+@router.put("/merchants/{merchant_id}/applications/{application_id}")
+def provision(merchant_id: str, application_id: str, data: TestConfiguration,
+              db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    _application(db, merchant_id, application_id)
+    # Do not use the crypto helper's fallback to the authentication signing key.
+    if not settings.DATA_ENCRYPTION_KEY or len(settings.DATA_ENCRYPTION_KEY) < 32:
+        raise HTTPException(503, "Dedicated data encryption key required")
+    try:
+        cfg = IVeriTestConfig(str(data.certificate_id), str(data.test_application_id))
+        credentials = DigestCredentials(cfg, data.digest_secret.get_secret_value())
+        encrypted = encrypt_local_secret(json.dumps({
+            "certificate_id": cfg.certificate_id,
+            "test_application_id": cfg.test_application_id,
+            "digest_secret": credentials.secret}, separators=(",", ":")))
+    except ValueError:
+        raise HTTPException(422, "Invalid test configuration") from None
+    row = _configuration(db, merchant_id, application_id)
+    if row is None:
+        row = ProviderConfiguration(merchant_id=merchant_id, application_id=application_id,
+                                    provider="iveri")
+    row.environment = "sandbox"
+    row.mode = "disabled"
+    row.enabled = False
+    row.market = "iveri"
+    row.country = "LES"
+    row.currency = "LSL"
+    row.api_key_ciphertext = encrypted
+    row.metadata_json = {"purpose": "test_configuration_only"}
+    db.add(row)
+    db.flush()
+    write_audit(db, actor_type="user", actor_id=user.id, action="iveri.test_configuration.saved",
+                resource_type="provider_configuration", resource_id=row.id, merchant_id=merchant_id,
+                metadata={"application_id": application_id, "dispatch_enabled": False})
+    db.commit()
+    return _summary(row)
+
+
+@router.delete("/merchants/{merchant_id}/applications/{application_id}")
+def revoke(merchant_id: str, application_id: str, db: Session = Depends(get_db),
+           user: User = Depends(_network_admin)):
+    _application(db, merchant_id, application_id)
+    row = _configuration(db, merchant_id, application_id)
+    if row:
+        row.api_key_ciphertext = None
+        row.enabled = False
+        row.mode = "disabled"
+        write_audit(db, actor_type="user", actor_id=user.id, action="iveri.test_configuration.revoked",
+                    resource_type="provider_configuration", resource_id=row.id,
+                    merchant_id=merchant_id, metadata={"application_id": application_id})
+        db.commit()
+    return _summary(row)
