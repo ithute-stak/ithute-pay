@@ -42,3 +42,18 @@ def record_fixture(db: Session, *, merchant_id: str, application_id: str,
         return "duplicate"
     db.execute(update(model).where(model.id == row.id).values(conflict_count=model.conflict_count + 1))
     return "conflict"
+
+
+def record_reserved_fixture(db: Session, *, merchant_id: str, application_id: str,
+                            draft_id: str, body: bytes) -> str:
+    from database.models.iveri import IVeriAttempt
+    attempt = db.scalar(select(IVeriAttempt).join(
+        IVeriTransactionDraft, IVeriTransactionDraft.id == IVeriAttempt.draft_id
+    ).where(IVeriAttempt.draft_id == draft_id,
+            IVeriTransactionDraft.application_id == application_id,
+            IVeriTransactionDraft.application_id.in_(_scope(merchant_id, application_id))))
+    if attempt is None:
+        raise ValueError("Reserved attempt required")
+    return record_fixture(db, merchant_id=merchant_id, application_id=application_id,
+        draft_id=draft_id, provider_application_id=attempt.provider_application_id,
+        trace=attempt.trace, body=body)
