@@ -44,7 +44,6 @@ type ProviderCatalogueItem = {
   country: string;
   description: string;
   roadmap?: boolean;
-  cardRail?: boolean;
 };
 
 const MPESA_DEFAULT_CAPABILITIES: Record<string, boolean> = {
@@ -121,26 +120,6 @@ const empty = {
   session_activation_seconds: 30,
   request_timeout_seconds: 30,
   capabilities: { ...MPESA_DEFAULT_CAPABILITIES },
-  client_id: "",
-  client_secret: "",
-  webhook_id: "",
-  account_id: "",
-  certificate_reference: "",
-  operation_paths: "",
-  username: "",
-  password: "",
-  merchant_code: "",
-  merchant_pin: "",
-  merchant_number: "",
-  terminal_id: "TERM001",
-  location: "",
-  super_merchant_name: "",
-  merchant_name: "Ithute Pay Bridge",
-  channel: "WEB",
-  card_enabled: false,
-  vault_enabled: false,
-  brand_name: "Ithute Pay Bridge",
-  supported_currencies: ["USD", "ZAR"],
 };
 
 function defaultsFor(provider: ProviderKey, environment: string) {
@@ -155,7 +134,6 @@ function defaultsFor(provider: ProviderKey, environment: string) {
     currency: "LSL",
     service_provider_code: "",
     capabilities: { ...MPESA_DEFAULT_CAPABILITIES },
-    supported_currencies: ["LSL"],
   };
 }
 
@@ -274,28 +252,7 @@ export default function Page() {
         session_activation_seconds: existing.session_activation_seconds ?? 30,
         request_timeout_seconds: existing.request_timeout_seconds ?? 30,
         capabilities: existing.capabilities || next.capabilities,
-        client_id: existing.client_id || "",
-        account_id: existing.account_id || "",
-        certificate_reference: existing.certificate_reference || "",
-        operation_paths: existing.operation_paths && Object.keys(existing.operation_paths).length
-          ? JSON.stringify(existing.operation_paths, null, 2)
-          : "",
-        webhook_id: existing.webhook_id || "",
-        card_enabled: item.cardRail ? true : !!existing.card_enabled,
-        vault_enabled: !!existing.vault_enabled,
-        brand_name: existing.brand_name || "Ithute Pay Bridge",
-        supported_currencies: existing.supported_currencies || next.supported_currencies,
-        username: existing.username || "",
-        merchant_code: existing.merchant_code || "",
-        merchant_number: existing.merchant_number || "",
-        terminal_id: existing.terminal_id || "TERM001",
-        location: existing.location || "",
-        super_merchant_name: existing.super_merchant_name || "",
-        merchant_name: existing.merchant_name || "Ithute Pay Bridge",
-        channel: existing.channel || "WEB",
       });
-    } else if (item.cardRail) {
-      next.card_enabled = true;
     }
 
     setForm(next);
@@ -334,9 +291,6 @@ export default function Page() {
         ...current,
         api_key: "",
         public_key: "",
-        password: "",
-        merchant_pin: "",
-        client_secret: "",
       }));
       setConfigureStep(1);
       setActiveTab("environments");
@@ -956,10 +910,10 @@ export default function Page() {
                 ["Market", viewingProvider.market],
                 ["Country", viewingProvider.country],
                 ["Currency", viewingProvider.currency],
-                ["Client / merchant identifier", viewingProvider.client_id || viewingProvider.merchant_code || viewingProvider.service_provider_code || "Not configured"],
-                ["Account / merchant number", viewingProvider.account_id || viewingProvider.merchant_number || viewingProvider.origin || "Not configured"],
-                ["Primary secret", viewingProvider.has_client_secret || viewingProvider.has_password || viewingProvider.has_api_key ? "Configured" : "Not configured"],
-                ["Certificate / public key", viewingProvider.certificate_reference || (viewingProvider.has_public_key ? "Configured" : "Not configured")],
+                ["Service provider code", viewingProvider.service_provider_code || "Not configured"],
+                ["Registered Origin", viewingProvider.origin || "Not configured"],
+                ["API key", viewingProvider.has_api_key ? "Configured" : "Not configured"],
+                ["Public key", viewingProvider.has_public_key ? "Configured" : "Not configured"],
                 ["M-Pesa products", viewingProvider.provider === "mpesa" ? Object.entries(viewingProvider.capabilities || {}).filter(([, enabled]) => enabled).map(([key]) => key).join(", ") || "None" : "—"],
                 ["Session activation delay", `${viewingProvider.session_activation_seconds ?? 30} seconds`],
                 ["Request timeout", `${viewingProvider.request_timeout_seconds ?? 30} seconds`],

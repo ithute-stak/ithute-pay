@@ -1,4 +1,4 @@
-"""Provider-neutral routing policy for a gradual move to direct payment rails.
+"""M-PESA-only routing policy with historical provider identity preservation.
 
 This module makes *decisions*, never executes payments. It is deliberately not
 installed into the active provider registry: activation needs separate review.
@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-Rail = Literal["MPESA", "ECOCASH"]
+Rail = Literal["MPESA"]
 Provider = Literal["direct", "golink"]
 
 
@@ -22,6 +22,7 @@ class RoutingUnavailable(ValueError):
 class RailRoutingPolicy:
     direct_certified: bool = False
     direct_enabled: bool = False
+    # Deprecated compatibility inputs; never consulted for new routing.
     golink_certified: bool = False
     golink_enabled_for_new: bool = False
 
@@ -41,7 +42,7 @@ def choose_new_payment_provider(rail: Rail, policy: RailRoutingPolicy) -> Provid
     The caller must persist the selected provider alongside the attempt and
     its idempotency key before any external call.
     """
-    if rail not in ("MPESA", "ECOCASH"):
+    if rail != "MPESA":
         raise RoutingUnavailable("Unsupported mobile-money rail")
     if policy.direct_certified and policy.direct_enabled:
         return "direct"

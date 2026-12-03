@@ -118,6 +118,8 @@ def validate_configuration_for_activation(row: GatewayProviderConfiguration) -> 
         raise HTTPException(status_code=409, detail="Provider configuration is disabled")
     if row.provider != "mpesa":
         raise HTTPException(status_code=409, detail="Only M-PESA is an approved provider")
+    if row.environment == "production" and row.mode != "live":
+        raise HTTPException(status_code=409, detail="Production M-PESA configuration requires live mode")
     if row.mode != "live":
         return
     missing: list[str] = []
@@ -175,27 +177,8 @@ def serialize_gateway_provider_configuration(row: GatewayProviderConfiguration) 
         "origin": row.origin,
         "has_api_key": bool(row.api_key_ciphertext),
         "has_public_key": bool(row.public_key),
-        "has_username": bool(metadata.get("username")),
-        "has_password": bool(row.api_key_ciphertext),
-        "has_merchant_pin": bool(metadata.get("merchant_pin")),
-        "merchant_code": metadata.get("merchant_code"),
-        "merchant_number": metadata.get("merchant_number"),
-        "terminal_id": metadata.get("terminal_id"),
-        "location": metadata.get("location"),
-        "super_merchant_name": metadata.get("super_merchant_name"),
-        "merchant_name": metadata.get("merchant_name"),
-        "channel": metadata.get("channel"),
         "supported_currencies": metadata.get("supported_currencies", [row.currency]),
-        "client_id": metadata.get("client_id"),
-        "account_id": metadata.get("account_id"),
-        "certificate_reference": metadata.get("certificate_reference"),
-        "operation_paths": metadata.get("operation_paths", {}),
         "capabilities": capabilities,
-        "has_client_secret": bool(row.api_key_ciphertext) if row.provider in {"fnb", "paypal"} else False,
-        "webhook_id": metadata.get("webhook_id"),
-        "card_enabled": bool(metadata.get("card_enabled", False)),
-        "vault_enabled": bool(metadata.get("vault_enabled", False)),
-        "brand_name": metadata.get("brand_name"),
         "callback_url": row.callback_url,
         "result_url": row.result_url,
         "timeout_url": row.timeout_url,
@@ -261,7 +244,7 @@ def upsert_gateway_provider_configuration(db: Session, payload: dict) -> Gateway
         row.service_provider_code = supplied_service_code or row.service_provider_code or None
         row.origin = supplied_origin or row.origin or None
 
-    secret_value = payload.get("api_key") or payload.get("password") or payload.get("client_secret")
+    secret_value = payload.get("api_key")
     if secret_value:
         row.api_key_ciphertext = encrypt_local_secret(str(secret_value))
     if payload.get("public_key"):

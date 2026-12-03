@@ -1,6 +1,6 @@
 # Ithute Pay
 
-Ithute Pay is the centralized payment and payment-orchestration platform for **all Ithute Solutions products** and for **approved external/public projects**. Consumer systems integrate with one Ithute Pay API instead of embedding provider credentials or duplicating M-Pesa, EcoCash, PayPal or future provider-specific logic in every project.
+Ithute Pay is the centralized payment and payment-orchestration platform for **all Ithute Solutions products** and for **approved external/public projects**. Consumer systems integrate with one Ithute Pay API instead of embedding provider credentials or duplicating direct M-PESA integration logic in every project. Direct M-PESA is the only approved runtime payment provider; retired providers are not available for new transactions.
 
 Ithute Pay owns the payment-provider boundary, routing, payment lifecycle, accounting records, reconciliation, settlements, webhooks, audit and sandbox certification. LoanHub is one consumer of the platform, not the platform's defining use case.
 
@@ -64,7 +64,7 @@ Production activation requires an exact Ithute Pay callback URL in central Auth 
 - Reversals/refunds
 - Hosted/public checkout and payment links
 - Provider configuration and routing
-- M-Pesa, EcoCash and PayPal provider adapters plus simulator/sandbox modes
+- Direct M-PESA provider integration and isolated simulator/sandbox testing
 - Mandates, authorizations and direct debit
 - Fees, settlements and reconciliation
 - Double-entry-oriented finance records

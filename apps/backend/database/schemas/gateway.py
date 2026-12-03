@@ -19,7 +19,7 @@ class RoutedCollectionCreate(BaseModel):
 
 
 class GatewayProviderConfigUpsert(BaseModel):
-    provider: Literal["mpesa", "ecocash", "fnb", "paypal", "golink"] = "mpesa"
+    provider: Literal["mpesa"] = "mpesa"
     environment: Literal["sandbox", "production"] = "sandbox"
     mode: Literal["simulator", "live"] = "simulator"
     enabled: bool = True
@@ -38,24 +38,7 @@ class GatewayProviderConfigUpsert(BaseModel):
     redirect_url: str | None = None
     session_activation_seconds: int = Field(default=30, ge=0, le=120)
     request_timeout_seconds: int = Field(default=30, ge=3, le=120)
-    username: str | None = Field(default=None, max_length=255)
-    password: str | None = Field(default=None, max_length=4096)
-    merchant_code: str | None = Field(default=None, max_length=80)
-    merchant_pin: str | None = Field(default=None, max_length=255)
-    merchant_number: str | None = Field(default=None, max_length=80)
-    terminal_id: str | None = Field(default=None, max_length=80)
-    location: str | None = Field(default=None, max_length=120)
-    super_merchant_name: str | None = Field(default=None, max_length=160)
-    merchant_name: str | None = Field(default=None, max_length=160)
-    channel: str | None = Field(default=None, max_length=40)
-    supported_currencies: list[str] = Field(default_factory=list)
     capabilities: dict[str, bool] = Field(default_factory=dict)
-    client_id: str | None = Field(default=None, max_length=255)
-    client_secret: str | None = Field(default=None, max_length=4096)
-    webhook_id: str | None = Field(default=None, max_length=255)
-    card_enabled: bool = False
-    vault_enabled: bool = False
-    brand_name: str | None = Field(default=None, max_length=127)
 
 
 class MerchantGatewayProfileUpsert(BaseModel):
