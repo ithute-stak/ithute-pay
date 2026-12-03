@@ -118,6 +118,8 @@ def validate_configuration_for_activation(row: GatewayProviderConfiguration) -> 
         raise HTTPException(status_code=409, detail="Provider configuration is disabled")
     if row.provider != "mpesa":
         raise HTTPException(status_code=409, detail="Only M-PESA is an approved provider")
+    if row.environment == "production" and row.mode != "live":
+        raise HTTPException(status_code=409, detail="Production M-PESA configuration requires live mode")
     if row.mode != "live":
         return
     missing: list[str] = []
