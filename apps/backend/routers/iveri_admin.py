@@ -125,3 +125,25 @@ def revoke(merchant_id: str, application_id: str, db: Session = Depends(get_db),
                     merchant_id=merchant_id, metadata={"application_id": application_id})
         db.commit()
     return _summary(row)
+
+
+class PrepareDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    estimated_provider_cost: Decimal = Field(ge=0, max_digits=10, decimal_places=2)
+
+
+@router.post("/merchants/{merchant_id}/applications/{application_id}/drafts/{draft_id}/prepare")
+def prepare_draft(merchant_id: str, application_id: str, draft_id: str, data: PrepareDraft,
+                  db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    from providers.iveri.preparation import prepare_test_attempt
+    try:
+        result = prepare_test_attempt(db, merchant_id=merchant_id, application_id=application_id,
+            draft_id=draft_id, estimated_provider_cost=data.estimated_provider_cost)
+        write_audit(db, actor_type="user", actor_id=str(user.id), action="iveri.draft.prepared",
+            resource_type="iveri_transaction_draft", resource_id=draft_id, merchant_id=merchant_id,
+            metadata={"attempt_id":result["attempt_id"],"dispatch_enabled":False})
+        db.commit()
+        return result
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409, "Test preparation unavailable or conflicting terms") from None
