@@ -48,3 +48,18 @@ class IVeriAttempt(Base, TimestampMixin):
     __table_args__ = (
         CheckConstraint("state = 'prepared'", name="ck_iveri_attempt_prepared"),
     )
+
+
+class IVeriVerificationObservation(Base, TimestampMixin):
+    """Append-only rehearsal evidence; never an authorization to post."""
+    __tablename__ = "iveri_verification_observations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_str)
+    attempt_id: Mapped[str] = mapped_column(ForeignKey("iveri_attempts.id"), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    code: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    request_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    source: Mapped[str] = mapped_column(String(24), nullable=False, default="offline_fixture")
+    __table_args__ = (
+        CheckConstraint("source = 'offline_fixture'", name="ck_iveri_observation_source"),
+        CheckConstraint("outcome IN ('unknown','correlation_mismatch','review_required','unverified_reported_approval')", name="ck_iveri_observation_outcome"),
+    )
