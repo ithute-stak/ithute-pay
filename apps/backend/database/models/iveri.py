@@ -63,3 +63,23 @@ class IVeriVerificationObservation(Base, TimestampMixin):
         CheckConstraint("source = 'offline_fixture'", name="ck_iveri_observation_source"),
         CheckConstraint("outcome IN ('unknown','correlation_mismatch','review_required','unverified_reported_approval')", name="ck_iveri_observation_outcome"),
     )
+
+
+class IVeriPricingSnapshot(Base, TimestampMixin):
+    """Frozen offline card collection quote; not settlement evidence."""
+    __tablename__ = "iveri_pricing_snapshots"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_str)
+    draft_id: Mapped[str] = mapped_column(ForeignKey("iveri_transaction_drafts.id"), nullable=False, unique=True)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    provider_cost_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    commission_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    rate: Mapped[str] = mapped_column(String(80), nullable=False)
+    agreement_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    agreement_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source: Mapped[str] = mapped_column(String(24), nullable=False, default="offline_fixture")
+    __table_args__ = (
+        CheckConstraint("amount_minor > 0 AND amount_minor <= 9999999999", name="ck_iveri_snapshot_amount"),
+        CheckConstraint("provider_cost_minor >= 0 AND commission_minor >= 0 AND provider_cost_minor + commission_minor <= amount_minor", name="ck_iveri_snapshot_fees"),
+        CheckConstraint("(agreement_id IS NULL AND agreement_version IS NULL) OR (agreement_id IS NOT NULL AND agreement_version IS NOT NULL AND agreement_version > 0)", name="ck_iveri_snapshot_agreement"),
+        CheckConstraint("source = 'offline_fixture'", name="ck_iveri_snapshot_source"),
+    )
