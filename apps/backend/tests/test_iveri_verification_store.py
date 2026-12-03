@@ -34,6 +34,7 @@ def test_observations_never_authorize_posting(monkeypatch):
         args = dict(**scope, draft_id=draft.id)
         cfg = ProviderConfiguration(**scope, provider="iveri", environment="sandbox", mode="disabled",
             enabled=False, api_key_ciphertext=encrypt_local_secret(json.dumps({
+                "schema":1,"provider":"iveri","environment":"sandbox","merchant_id":m.id,"application_id":a.id,
                 "certificate_id":"11111111-1111-4111-8111-111111111111",
                 "test_application_id":APP,"digest_secret":"synthetic-secret"})))
         db.add(cfg); db.flush()
