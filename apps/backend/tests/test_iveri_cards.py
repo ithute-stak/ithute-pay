@@ -1,0 +1,58 @@
+from decimal import Decimal
+from copy import deepcopy
+
+import pytest
+
+from providers.iveri.cards import CardToken, build_tokenized_cit, classify_debit, minor_units
+from providers.iveri.config import IVeriTestConfig
+
+CERT = "11111111-1111-4111-8111-111111111111"
+APP = "22222222-2222-4222-8222-222222222222"
+TOKEN = "33333333-3333-4333-8333-333333333333"
+NEXT = "44444444-4444-4444-8444-444444444444"
+
+
+def fixture():
+    token = CardToken(TOKEN, "4242........4242", "1229")
+    return build_tokenized_cit(IVeriTestConfig(CERT, APP), token,
+                               amount=Decimal("2000.00"), currency="LSL",
+                               reference="order-1", trace="attempt-1")
+
+
+def test_tokenized_wire_contract():
+    request = fixture()["Transaction"]
+    assert request["Amount"] == "200000"
+    assert request["Mode"] == "Test"
+    assert request["PANFormat"] == "TransactionIndex"
+    assert request["CardHolderPresence"] == "CIT,COF,SecureChannel"
+    assert "CardSecurityCode" not in request
+
+
+@pytest.mark.parametrize("amount", ["0", "-1", "NaN", "Infinity", "1.001"])
+def test_reject_invalid_money(amount):
+    with pytest.raises(ValueError):
+        minor_units(Decimal(amount))
+
+
+def test_reject_unmasked_pan():
+    with pytest.raises(ValueError):
+        CardToken(TOKEN, "4242424242424242", "1229")
+
+
+def test_response_correlation_and_token_chain_evidence():
+    request = fixture()
+    response = {"Version": "2.0", "Direction": "Response",
+                "Transaction": {**request["Transaction"], "RequestID": CERT,
+                    "TransactionIndex": NEXT, "Result": {"Status": "0", "Code": "0"}}}
+    evidence = classify_debit(request, response)
+    assert evidence.outcome == "reported_approved"
+    assert evidence.next_transaction_index == "{" + NEXT.upper() + "}"
+    assert NEXT not in repr(evidence)
+    for key, value in [("Amount", "1"), ("Currency", "ZAR"),
+                       ("MerchantTrace", "different"), ("Mode", "Live"),
+                       ("ApplicationID", CERT)]:
+        bad = deepcopy(response)
+        bad["Transaction"][key] = value
+        assert classify_debit(request, bad).outcome == "unknown"
+    response["Transaction"]["Result"] = {"Status": "-1", "Code": "1"}
+    assert classify_debit(request, response).outcome == "review_required"
