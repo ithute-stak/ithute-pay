@@ -46,3 +46,49 @@ def test_gateway_write_schema_excludes_retired_credentials():
     payload = GatewayProviderConfigUpsert(password="obsolete", client_secret="obsolete")
     assert payload.api_key is None
     assert retired.isdisjoint(payload.model_dump())
+
+
+def test_production_registry_never_implicitly_simulates(monkeypatch):
+    from integrations import registry
+    monkeypatch.setattr(registry.settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(registry, "build_default_mpesa_provider", lambda: None)
+    with pytest.raises(HTTPException) as exc:
+        registry.get_provider("mpesa")
+    assert exc.value.status_code == 503
+
+
+def test_development_registry_preserves_simulator(monkeypatch):
+    from integrations import registry
+    monkeypatch.setattr(registry.settings, "ENVIRONMENT", "development")
+    monkeypatch.setattr(registry, "build_default_mpesa_provider", lambda: None)
+    assert isinstance(registry.get_provider("mpesa"), registry.SimulatorProvider)
+
+
+def test_production_shortcode_rejects_simulator(monkeypatch):
+    from types import SimpleNamespace
+    from services import tenant_routing
+    monkeypatch.setattr(tenant_routing.settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(
+        tenant_routing, "active_gateway_provider_configuration",
+        lambda *args: SimpleNamespace(enabled=True, mode="simulator"),
+    )
+    resource = SimpleNamespace(provider="mpesa", metadata_json={"business_shortcode": "123456"})
+    with pytest.raises(HTTPException) as exc:
+        tenant_routing.provider_for_resource(object(), resource)
+    assert exc.value.status_code == 503
+
+
+def test_explicit_test_application_can_simulate(monkeypatch):
+    from types import SimpleNamespace
+    from integrations import registry
+    monkeypatch.setattr(registry.settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(
+        registry, "_application_provider_config",
+        lambda *args, **kwargs: (
+            SimpleNamespace(environment="test"), SimpleNamespace(mode="simulator"),
+        ),
+    )
+    assert isinstance(
+        registry.get_provider("mpesa", db=object(), application_id="test-app"),
+        registry.SimulatorProvider,
+    )
