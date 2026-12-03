@@ -1,3 +1,4 @@
+from database.models.iveri import IVeriTransactionDraft
 from database.models.audit_log import AuditLog
 from database.models.auth_session import AuthSession
 from database.models.checkout import CheckoutSession, PaymentLink
@@ -47,6 +48,7 @@ from database.models.user import User
 from database.models.webhook import Event, WebhookDelivery, WebhookEndpoint
 
 __all__ = [
+    'IVeriTransactionDraft',
     'ApiKey', 'Application', 'AuditLog', 'AuthSession', 'CheckoutSession', 'Event',
     'FeeRule', 'FundingLedgerEntry', 'IdempotencyRecord', 'JournalEntry', 'JournalLine', 'LedgerAccount',
     'LedgerEntry', 'Mandate', 'MandateCharge', 'Merchant', 'MerchantFundingAccount', 'PaymentAuthorization',
