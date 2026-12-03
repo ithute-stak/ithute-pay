@@ -37,7 +37,7 @@ with engine.connect() as db:
     assert "manual_retries" in columns, columns
     assert "attempts" in columns, columns
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0026_iveri_agreements"], versions
+    assert versions == ["0027_iveri_credential_binding"], versions
     draft = inspect(db)
     assert {"application_id", "idempotency_key", "reference", "amount_minor", "state", "version"}.issubset({c["name"] for c in draft.get_columns("iveri_transaction_drafts")})
     assert {"uq_iveri_draft_idempotency", "uq_iveri_draft_reference"}.issubset({c["name"] for c in draft.get_unique_constraints("iveri_transaction_drafts")})
