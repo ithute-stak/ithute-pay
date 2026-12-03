@@ -55,3 +55,6 @@ for provider_router in MPESA_ROUTERS:
 
 from routers.iveri_drafts import router as iveri_drafts_router
 api_router.include_router(iveri_drafts_router)
+
+from routers.iveri_admin import router as iveri_admin_router
+api_router.include_router(iveri_admin_router)
