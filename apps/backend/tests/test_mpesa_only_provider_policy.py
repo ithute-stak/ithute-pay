@@ -37,3 +37,12 @@ def test_gateway_configuration_rejects_retired_providers(provider):
 
 def test_gateway_configuration_defaults_to_mpesa():
     assert GatewayProviderConfigUpsert().provider == "mpesa"
+
+
+def test_gateway_write_schema_excludes_retired_credentials():
+    retired = {"password", "client_secret", "merchant_pin", "client_id", "webhook_id",
+               "username", "card_enabled", "vault_enabled", "terminal_id"}
+    assert retired.isdisjoint(GatewayProviderConfigUpsert.model_fields)
+    payload = GatewayProviderConfigUpsert(password="obsolete", client_secret="obsolete")
+    assert payload.api_key is None
+    assert retired.isdisjoint(payload.model_dump())
