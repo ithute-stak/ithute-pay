@@ -76,6 +76,7 @@ TABLES_TO_COMPARE = (
     "alembic_version",
     "reconciliation_items",
     "provider_transactions",
+    "iveri_transaction_drafts",
     "tenant_reconciliation_push_deliveries",
 )
 
@@ -220,7 +221,7 @@ with create_engine(dest, pool_pre_ping=True).connect() as db:
         "ithutepay-postgresql-backup-integrity"
     )
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0020_mpesa_pt_monitor_history"], versions
+    assert versions == ["0021_iveri_transaction_drafts"], versions
     inspector = inspect(db)
     assert inspector.has_table("tenant_reconciliation_push_deliveries")
     columns = {column["name"] for column in inspector.get_columns(
@@ -233,6 +234,7 @@ with create_engine(dest, pool_pre_ping=True).connect() as db:
     assert "ck_tenant_recon_push_manual_retries" in checks
     assert inspector.has_table("reconciliation_items")
     assert inspector.has_table("provider_transactions")
+    assert {"uq_iveri_draft_idempotency", "uq_iveri_draft_reference"} <= {c["name"] for c in inspector.get_unique_constraints("iveri_transaction_drafts")}
 
 # Optional CI-only report; no DSNs, passwords, personal data or provider keys.
 # The fingerprint covers fixed synthetic fixture values, not actual payment records.
