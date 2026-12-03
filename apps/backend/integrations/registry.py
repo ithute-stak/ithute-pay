@@ -4,6 +4,7 @@ from fastapi import HTTPException
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from database.config.config import settings
 from database.models import Application, ProviderConfiguration
 from integrations.simulator import SimulatorProvider
 from providers.mpesa.factory import build_application_provider as build_mpesa_application_provider
@@ -47,6 +48,13 @@ def _application_provider_config(
     return application, config
 
 
+def _nonproduction_simulator():
+    """Never substitute a simulated payment for a production payment."""
+    if settings.is_production:
+        raise HTTPException(status_code=503, detail="Live M-PESA provider is unavailable")
+    return SimulatorProvider()
+
+
 def get_provider(name: str, *, db: Session | None = None, application_id: str | None = None):
     """Resolve a configured provider without mixing provider-specific runtime rules.
 
@@ -75,13 +83,13 @@ def get_provider(name: str, *, db: Session | None = None, application_id: str | 
         gateway_config = active_gateway_provider_configuration(db, normalized)
         if gateway_config is not None:
             if gateway_config.mode == "simulator":
-                return SimulatorProvider()
+                return _nonproduction_simulator()
             return builders["gateway"](gateway_config)
 
     if config is not None:
         if config.mode == "simulator":
-            return SimulatorProvider()
+            return _nonproduction_simulator()
         return builders["application"](config, application_id=application_id)
 
     default_provider = build_default_mpesa_provider()
-    return default_provider or SimulatorProvider()
+    return default_provider if default_provider is not None else _nonproduction_simulator()
