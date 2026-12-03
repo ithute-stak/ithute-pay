@@ -46,6 +46,7 @@ class IVeriAttempt(Base, TimestampMixin):
     draft_id: Mapped[str] = mapped_column(ForeignKey("iveri_transaction_drafts.id"), nullable=False, unique=True)
     provider_application_id: Mapped[str] = mapped_column(String(36), nullable=False)
     trace: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    credential_revision: Mapped[str | None] = mapped_column(String(64), nullable=True)
     state: Mapped[str] = mapped_column(String(24), nullable=False, default="prepared")
     __table_args__ = (
         CheckConstraint("state = 'prepared'", name="ck_iveri_attempt_prepared"),
