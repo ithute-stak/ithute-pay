@@ -41,7 +41,7 @@ export default function IVeriConfigurationPage() {
   function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); void request("PUT"); }
   return <div className="w-full space-y-5">
     <PageHeader title="iVeri test configuration" description="Administrator-only credential setup. No live or test network dispatch is enabled." />
-    <Link href="/dashboard/providers" className="text-sm underline">Back to provider setup</Link>
+    <div className="flex flex-wrap gap-4"><Link href="/dashboard/providers" className="text-sm underline">Back to provider setup</Link><Link href="/dashboard/providers/iveri/agreements" className="text-sm underline">Manage commercial agreements</Link></div>
     <form onSubmit={submit} className="space-y-4 rounded-2xl border border-border bg-card p-5" autoComplete="off">
       <div className="grid gap-4 md:grid-cols-2">
         <label className="text-sm font-semibold">Merchant ID<input className={fields} required value={merchant} disabled={busy} onChange={e=>{setMerchant(e.target.value);setStatus(null);}} /></label>
