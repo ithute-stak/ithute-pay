@@ -37,7 +37,10 @@ with engine.connect() as db:
     assert "manual_retries" in columns, columns
     assert "attempts" in columns, columns
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0020_mpesa_pt_monitor_history"], versions
+    assert versions == ["0021_iveri_transaction_drafts"], versions
+    draft = inspect(db)
+    assert {"application_id", "idempotency_key", "reference", "amount_minor", "state", "version"}.issubset({c["name"] for c in draft.get_columns("iveri_transaction_drafts")})
+    assert {"uq_iveri_draft_idempotency", "uq_iveri_draft_reference"}.issubset({c["name"] for c in draft.get_unique_constraints("iveri_transaction_drafts")})
     monitoring = {c["name"] for c in inspect(db).get_columns("mpesa_pt_monitor_runs")}
     assert {"merchant_id", "application_id", "bucket_utc", "total", "critical_count"}.issubset(monitoring)
     pt_columns = {column["name"] for column in inspect(db).get_columns("mpesa_pass_through_transactions")}
