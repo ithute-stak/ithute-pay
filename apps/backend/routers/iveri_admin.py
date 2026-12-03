@@ -1,6 +1,9 @@
 """Administrative configuration only. Does not enable routing or issue API keys."""
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from starlette.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, SecretStr, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -14,7 +17,25 @@ from providers.iveri.config import IVeriTestConfig
 from providers.iveri.authentication import DigestCredentials
 import json
 
-router = APIRouter(prefix="/admin/iveri", tags=["iVeri test configuration"])
+class CredentialRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+        async def guarded(request: Request):
+            try:
+                response = await handler(request)
+            except RequestValidationError:
+                response = JSONResponse(status_code=422, content={"detail": "Invalid test configuration"})
+            except HTTPException:
+                raise
+            except Exception:
+                # Never send exception text (including SQL parameters) to global logging.
+                response = JSONResponse(status_code=500, content={"detail": "Configuration operation failed"})
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        return guarded
+
+
+router = APIRouter(prefix="/admin/iveri", tags=["iVeri test configuration"], route_class=CredentialRoute)
 
 
 class TestConfiguration(BaseModel):
@@ -58,7 +79,7 @@ def provision(merchant_id: str, application_id: str, data: TestConfiguration,
               db: Session = Depends(get_db), user: User = Depends(_network_admin)):
     _application(db, merchant_id, application_id)
     # Do not use the crypto helper's fallback to the authentication signing key.
-    if not settings.DATA_ENCRYPTION_KEY or len(settings.DATA_ENCRYPTION_KEY) < 32:
+    if not settings.DATA_ENCRYPTION_KEY or len(settings.DATA_ENCRYPTION_KEY) < 32 or settings.DATA_ENCRYPTION_KEY == settings.SECRET_KEY:
         raise HTTPException(503, "Dedicated data encryption key required")
     try:
         cfg = IVeriTestConfig(str(data.certificate_id), str(data.test_application_id))
