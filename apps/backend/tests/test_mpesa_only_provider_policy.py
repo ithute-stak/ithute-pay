@@ -92,3 +92,45 @@ def test_explicit_test_application_can_simulate(monkeypatch):
         registry.get_provider("mpesa", db=object(), application_id="test-app"),
         registry.SimulatorProvider,
     )
+
+
+def test_production_catalogue_excludes_simulator_fallback(monkeypatch):
+    from services import payment_methods
+    monkeypatch.setattr(payment_methods.settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(payment_methods.settings, "MPESA_MODE", "simulator")
+    monkeypatch.setattr(payment_methods.settings, "MPESA_CURRENCY", "LSL")
+    monkeypatch.setattr(payment_methods, "_active_rows", lambda db: [])
+    assert payment_methods.payment_method_catalog(object(), "LSL")["methods"] == []
+
+
+def test_development_catalogue_preserves_simulator(monkeypatch):
+    from services import payment_methods
+    monkeypatch.setattr(payment_methods.settings, "ENVIRONMENT", "development")
+    monkeypatch.setattr(payment_methods.settings, "MPESA_MODE", "simulator")
+    monkeypatch.setattr(payment_methods.settings, "MPESA_CURRENCY", "LSL")
+    monkeypatch.setattr(payment_methods, "_active_rows", lambda db: [])
+    methods = payment_methods.payment_method_catalog(object(), "LSL")["methods"]
+    assert len(methods) == 1
+    assert methods[0]["provider"] == "mpesa"
+    assert methods[0]["environment"] == "sandbox"
+
+
+def test_production_catalogue_filters_simulator_rows(monkeypatch):
+    from services import payment_methods
+    monkeypatch.setattr(payment_methods.settings, "ENVIRONMENT", "production")
+
+    class EmptyResult:
+        def all(self):
+            return []
+
+    class RecordingSession:
+        def scalars(self, query):
+            from sqlalchemy.dialects import postgresql
+            sql = str(query.compile(
+                dialect=postgresql.dialect(),
+                compile_kwargs={"literal_binds": True},
+            ))
+            assert "gateway_provider_configurations.mode = 'live'" in sql
+            return EmptyResult()
+
+    assert payment_methods._active_rows(RecordingSession()) == []
