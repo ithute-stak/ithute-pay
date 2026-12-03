@@ -52,3 +52,6 @@ api_router.include_router(ws.router)
 
 for provider_router in MPESA_ROUTERS:
     api_router.include_router(provider_router)
+
+from routers.iveri_drafts import router as iveri_drafts_router
+api_router.include_router(iveri_drafts_router)
