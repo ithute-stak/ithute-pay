@@ -341,3 +341,19 @@ def disable_tenant_application(
     )
     db.commit()
     return {"id": row.id, "status": row.status, "keys_revoked": len(keys)}
+
+
+@router.get("/merchants/{merchant_id}/iveri/drafts")
+def list_card_drafts(merchant_id: str, db: Session = Depends(get_db),
+                     user: User = Depends(get_current_active_user)):
+    """Read-only rehearsal workspace; no credentials or payment dispatch."""
+    from database.models import IVeriTransactionDraft
+    from routers.iveri_drafts import payload
+    _allowed_tenant(db, user, merchant_id)
+    rows = db.execute(select(IVeriTransactionDraft, Application.name)
+        .join(Application, Application.id == IVeriTransactionDraft.application_id)
+        .where(Application.merchant_id == merchant_id, Application.environment == "test")
+        .order_by(IVeriTransactionDraft.created_at.desc(), IVeriTransactionDraft.id)
+        .limit(101)).all()
+    return {"dispatch_enabled": False, "truncated": len(rows) > 100,
+            "drafts": [{**payload(row), "application_name": name} for row, name in rows[:100]]}
