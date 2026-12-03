@@ -29,6 +29,7 @@ def test_atomic_preparation(monkeypatch):
         assert db.scalar(select(func.count()).select_from(IVeriPricingSnapshot))==0
         cfg=ProviderConfiguration(**scope,provider="iveri",environment="sandbox",
             mode="disabled",enabled=False,api_key_ciphertext=encrypt_local_secret(json.dumps({
+                "schema":1,"provider":"iveri","environment":"sandbox","merchant_id":m.id,"application_id":a.id,
             "certificate_id":"11111111-1111-4111-8111-111111111111",
             "test_application_id":"22222222-2222-4222-8222-222222222222",
             "digest_secret":"synthetic-secret"})))
