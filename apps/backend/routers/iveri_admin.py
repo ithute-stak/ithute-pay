@@ -1,5 +1,6 @@
 """Administrative configuration only. Does not enable routing or issue API keys."""
 from uuid import UUID
+from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
