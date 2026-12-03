@@ -14,8 +14,8 @@ def upgrade():
     if i.has_table(t):
         c = {x["name"]: x for x in i.get_columns(t)}
         u = {tuple(x["column_names"]) for x in i.get_unique_constraints(t)}
-        if (set(c) != {"id","draft_id","provider_application_id","trace","state","created_at","updated_at"}
-                or any(x["nullable"] for x in c.values())
+        if (set(c) - {"credential_revision"} != {"id","draft_id","provider_application_id","trace","state","created_at","updated_at"}
+                or any(x["nullable"] for k,x in c.items() if k != "credential_revision")
                 or i.get_pk_constraint(t)["constrained_columns"] != ["id"]
                 or not {("draft_id",),("trace",)} <= u
                 or not any(x["constrained_columns"] == ["draft_id"] and x["referred_table"] == "iveri_transaction_drafts"
