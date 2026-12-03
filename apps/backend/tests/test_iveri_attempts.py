@@ -36,6 +36,7 @@ def test_reserved_attempt_binding(monkeypatch):
             reserve_attempt(db, **args)
         configuration = ProviderConfiguration(**scope, provider="iveri", environment="sandbox",
             mode="disabled", enabled=False, api_key_ciphertext=encrypt_local_secret(json.dumps({
+                "schema":1,"provider":"iveri","environment":"sandbox","merchant_id":m.id,"application_id":a.id,
                 "certificate_id":"11111111-1111-4111-8111-111111111111",
                 "test_application_id":APP,"digest_secret":"synthetic-secret"})))
         db.add(configuration); db.flush()
