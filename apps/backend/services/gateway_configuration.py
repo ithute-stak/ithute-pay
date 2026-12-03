@@ -261,7 +261,7 @@ def upsert_gateway_provider_configuration(db: Session, payload: dict) -> Gateway
         row.service_provider_code = supplied_service_code or row.service_provider_code or None
         row.origin = supplied_origin or row.origin or None
 
-    secret_value = payload.get("api_key") or payload.get("password") or payload.get("client_secret")
+    secret_value = payload.get("api_key")
     if secret_value:
         row.api_key_ciphertext = encrypt_local_secret(str(secret_value))
     if payload.get("public_key"):
