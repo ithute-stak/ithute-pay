@@ -1,0 +1,24 @@
+"""Non-dispatchable iVeri transaction rehearsal records."""
+from sqlalchemy import CheckConstraint, ForeignKey, Integer, BigInteger, String, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column
+from database.base import Base, TimestampMixin, uuid_str
+
+
+class IVeriTransactionDraft(Base, TimestampMixin):
+    __tablename__ = "iveri_transaction_drafts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_str)
+    application_id: Mapped[str] = mapped_column(ForeignKey("applications.id"), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    reference: Mapped[str] = mapped_column(String(64), nullable=False)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="LSL")
+    state: Mapped[str] = mapped_column(String(24), nullable=False, default="draft")
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    __table_args__ = (
+        UniqueConstraint("application_id", "idempotency_key", name="uq_iveri_draft_idempotency"),
+        UniqueConstraint("application_id", "reference", name="uq_iveri_draft_reference"),
+        CheckConstraint("amount_minor > 0 AND amount_minor <= 9999999999", name="ck_iveri_draft_amount"),
+        CheckConstraint("currency = 'LSL'", name="ck_iveri_draft_currency"),
+        CheckConstraint("state IN ('draft','review','cancelled')", name="ck_iveri_draft_state"),
+        CheckConstraint("version >= 0", name="ck_iveri_draft_version"),
+    )
