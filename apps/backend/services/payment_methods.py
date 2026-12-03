@@ -29,11 +29,14 @@ def _payout_capable(row: GatewayProviderConfiguration) -> bool:
 
 
 def _active_rows(db: Session) -> list[GatewayProviderConfiguration]:
-    return db.scalars(select(GatewayProviderConfiguration).where(
+    query = select(GatewayProviderConfiguration).where(
         GatewayProviderConfiguration.provider == "mpesa",
         GatewayProviderConfiguration.enabled.is_(True),
         GatewayProviderConfiguration.active.is_(True),
-    ).order_by(GatewayProviderConfiguration.provider.asc())).all()
+    )
+    if settings.is_production:
+        query = query.where(GatewayProviderConfiguration.mode == "live")
+    return db.scalars(query.order_by(GatewayProviderConfiguration.provider.asc())).all()
 
 
 def payment_method_catalog(db: Session, currency: str) -> dict:
@@ -46,7 +49,7 @@ def payment_method_catalog(db: Session, currency: str) -> dict:
         if mobile and _collection_capable(row):
             methods.append({"id":provider,"provider":provider,"label":mobile["label"],"description":mobile["description"],"payment_method":"mobile_money","flow":"phone_prompt","available":True,"environment":row.environment,"fields":[{"key":"phone","type":"tel","label":mobile["field_label"],"placeholder":mobile["placeholder"],"required":True,"autocomplete":"tel"}]})
             continue
-    if requested_currency == settings.MPESA_CURRENCY.upper() and settings.MPESA_MODE == "simulator" and not any(m["flow"] == "phone_prompt" for m in methods):
+    if not settings.is_production and requested_currency == settings.MPESA_CURRENCY.upper() and settings.MPESA_MODE == "simulator" and not any(m["flow"] == "phone_prompt" for m in methods):
         mobile = _MOBILE_METHODS["mpesa"]
         methods.insert(0,{"id":"mpesa","provider":"mpesa","label":mobile["label"],"description":mobile["description"],"payment_method":"mobile_money","flow":"phone_prompt","available":True,"environment":"sandbox","fields":[{"key":"phone","type":"tel","label":mobile["field_label"],"placeholder":mobile["placeholder"],"required":True,"autocomplete":"tel"}]})
     return {"currency": requested_currency, "methods": methods}
