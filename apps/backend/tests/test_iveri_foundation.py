@@ -53,3 +53,67 @@ def test_digest_uses_exact_payload_bytes():
     body = b'{"Version":"2.0"}'
     expected = hmac.new(b"example-secret", b"1700000000/api/transactions" + body, hashlib.sha256).hexdigest()
     assert digest_token("example-secret", "1700000000", "/api/transactions", "", body) == expected
+
+
+def test_offline_enquiry_validates_evidence():
+    import json
+    import httpx
+    from providers.iveri.config import IVeriTestConfig
+    from providers.iveri.client import IVeriOfflineClient
+    config = IVeriTestConfig("11111111-1111-4111-8111-111111111111",
+                            "22222222-2222-4222-8222-222222222222")
+    def handler(request):
+        assert str(request.url) == "https://portal.nedsecure.co.za/api/transactions"
+        assert request.method == "POST"
+        body = json.loads(request.content)
+        enquiry = body["Enquiry"]
+        assert enquiry["Mode"] == "TEST"
+        assert enquiry["Command"] == "TransactionStatus"
+        return httpx.Response(200, json={
+            "Version": "2.0", "Direction": "Response",
+            "Enquiry": {**enquiry, "TransactionStatus": {
+                "MerchantReference": "order-1",
+                "ApplicationID": enquiry["ApplicationID"],
+                "Result": {"Status": "0", "Code": "0"},
+                "PAN": "must-not-be-returned",
+            }},
+        })
+    result = IVeriOfflineClient(config, httpx.MockTransport(handler)).query_by_reference("order-1")
+    assert result.outcome == "reported_approved"
+    assert result.result_code == "0"
+    assert "PAN" not in repr(result)
+
+
+def test_offline_enquiry_never_retries_uncertain_requests():
+    import httpx
+    from providers.iveri.config import IVeriTestConfig
+    from providers.iveri.client import IVeriOfflineClient
+    config = IVeriTestConfig("11111111-1111-4111-8111-111111111111",
+                            "22222222-2222-4222-8222-222222222222")
+    calls = []
+    def handler(request):
+        calls.append(request)
+        raise httpx.ReadTimeout("uncertain")
+    client = IVeriOfflineClient(config, httpx.MockTransport(handler))
+    assert client.query_by_reference("order-1").outcome == "unknown"
+    assert len(calls) == 1
+    with pytest.raises(ValueError):
+        client.query_by_reference("invalid reference")
+    assert len(calls) == 1
+
+
+def test_iveri_config_blocks_live_and_external_transport():
+    import httpx
+    from providers.iveri.config import IVeriTestConfig
+    from providers.iveri.client import IVeriOfflineClient
+    ids = ("11111111-1111-4111-8111-111111111111",
+           "22222222-2222-4222-8222-222222222222")
+    with pytest.raises(ValueError):
+        IVeriTestConfig(*ids, live_enabled=True)
+    with pytest.raises(ValueError):
+        IVeriTestConfig(*ids, portal="https://example.org")
+    config = IVeriTestConfig(*ids)
+    assert ids[0] not in repr(config)
+    with httpx.HTTPTransport() as transport:
+        with pytest.raises(ValueError):
+            IVeriOfflineClient(config, transport)
