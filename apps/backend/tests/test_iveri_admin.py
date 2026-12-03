@@ -53,7 +53,7 @@ def test_admin_credential_lifecycle(monkeypatch):
             row = db.scalar(select(ProviderConfiguration))
             assert not row.enabled and row.mode == "disabled"
             assert data["digest_secret"] not in row.api_key_ciphertext
-            assert json.loads(decrypt_local_secret(row.api_key_ciphertext)) == data
+            assert json.loads(decrypt_local_secret(row.api_key_ciphertext)) == {**data, "schema":1, "provider":"iveri", "environment":"sandbox", "merchant_id":mid, "application_id":aid}
             assert data["digest_secret"] not in str(db.scalar(select(AuditLog)).metadata_json)
         assert client.delete(url).json()["has_credentials"] is False
     engine.dispose()
