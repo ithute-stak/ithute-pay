@@ -1,5 +1,7 @@
 """Non-dispatchable iVeri transaction rehearsal records."""
-from sqlalchemy import CheckConstraint, ForeignKey, Integer, BigInteger, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, ForeignKey, Integer, BigInteger, String, UniqueConstraint, DateTime, Numeric
+from datetime import datetime
+from decimal import Decimal
 from sqlalchemy.orm import Mapped, mapped_column
 from database.base import Base, TimestampMixin, uuid_str
 
@@ -82,4 +84,27 @@ class IVeriPricingSnapshot(Base, TimestampMixin):
         CheckConstraint("provider_cost_minor >= 0 AND commission_minor >= 0 AND provider_cost_minor + commission_minor <= amount_minor", name="ck_iveri_snapshot_fees"),
         CheckConstraint("(agreement_id IS NULL AND agreement_version IS NULL) OR (agreement_id IS NOT NULL AND agreement_version IS NOT NULL AND agreement_version > 0)", name="ck_iveri_snapshot_agreement"),
         CheckConstraint("source = 'offline_fixture'", name="ck_iveri_snapshot_source"),
+    )
+
+
+class IVeriAgreement(Base, TimestampMixin):
+    __tablename__ = "iveri_agreements"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_str)
+    merchant_id: Mapped[str] = mapped_column(ForeignKey("merchants.id"), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    card_rate: Mapped[Decimal] = mapped_column(Numeric(7,4), nullable=False)
+    recurring_rate: Mapped[Decimal] = mapped_column(Numeric(7,4), nullable=False)
+    batch_rate: Mapped[Decimal] = mapped_column(Numeric(7,4), nullable=False)
+    pos_rate: Mapped[Decimal] = mapped_column(Numeric(7,4), nullable=False)
+    refund_fee: Mapped[Decimal] = mapped_column(Numeric(12,2), nullable=False)
+    proposed_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    approved_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (
+        UniqueConstraint("merchant_id","version",name="uq_iveri_agreement_version"),
+        CheckConstraint("version > 0",name="ck_iveri_agreement_version"),
+        CheckConstraint("status IN ('draft','approved','retired')",name="ck_iveri_agreement_status"),
+        CheckConstraint("card_rate BETWEEN 0 AND 100 AND recurring_rate BETWEEN 0 AND 100 AND batch_rate BETWEEN 0 AND 100 AND pos_rate BETWEEN 0 AND 100 AND refund_fee >= 0",name="ck_iveri_agreement_rates"),
+        CheckConstraint("(status = 'draft' AND approved_by IS NULL AND approved_at IS NULL) OR (status IN ('approved','retired') AND approved_by IS NOT NULL AND approved_at IS NOT NULL AND approved_by <> proposed_by)",name="ck_iveri_agreement_approval"),
     )
