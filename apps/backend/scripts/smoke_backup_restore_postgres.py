@@ -77,6 +77,7 @@ TABLES_TO_COMPARE = (
     "reconciliation_items",
     "provider_transactions",
     "iveri_transaction_drafts",
+    "iveri_notification_receipts",
     "tenant_reconciliation_push_deliveries",
 )
 
@@ -221,7 +222,7 @@ with create_engine(dest, pool_pre_ping=True).connect() as db:
         "ithutepay-postgresql-backup-integrity"
     )
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0021_iveri_transaction_drafts"], versions
+    assert versions == ["0022_iveri_receipts"], versions
     inspector = inspect(db)
     assert inspector.has_table("tenant_reconciliation_push_deliveries")
     columns = {column["name"] for column in inspector.get_columns(
