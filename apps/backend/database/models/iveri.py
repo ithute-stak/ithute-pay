@@ -22,3 +22,17 @@ class IVeriTransactionDraft(Base, TimestampMixin):
         CheckConstraint("state IN ('draft','review','cancelled')", name="ck_iveri_draft_state"),
         CheckConstraint("version >= 0", name="ck_iveri_draft_version"),
     )
+
+
+class IVeriNotificationReceipt(Base, TimestampMixin):
+    __tablename__ = "iveri_notification_receipts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_str)
+    draft_id: Mapped[str] = mapped_column(ForeignKey("iveri_transaction_drafts.id"), nullable=False)
+    provider_identity: Mapped[str] = mapped_column(String(73), nullable=False, unique=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(24), nullable=False)
+    conflict_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    __table_args__ = (
+        CheckConstraint("outcome IN ('unverified_success','unverified_review')", name="ck_iveri_receipt_outcome"),
+        CheckConstraint("conflict_count >= 0", name="ck_iveri_receipt_conflicts"),
+    )
