@@ -3,6 +3,7 @@
 import Link from "next/link";
 import TenantCredentials from "@/components/business/tenant-credentials";
 import TenantReports from "@/components/business/tenant-reports";
+import IVeriDrafts from "@/components/business/iveri-drafts";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Building2, CreditCard, FileText, RefreshCw, ShieldCheck } from "lucide-react";
 
@@ -238,6 +239,7 @@ export default function TenantPortalPage() {
             <div className="rounded-xl bg-muted/50 p-4"><p className="text-xs text-muted-foreground">Agreement</p><p className="mt-1 font-semibold">Version {overview.agreement.version}</p><p className="text-xs">Provider charges: {overview.agreement.provider_cost_payer}</p></div>
           </div>}
         </section>
+        <IVeriDrafts key={`iveri-${merchantId}`} merchantId={merchantId} />
         <TenantReports key={`report-${merchantId}`} merchantId={merchantId}
           role={tenants.find((t) => t.merchant_id === merchantId)?.role ?? "viewer"} />
         <section className="rounded-2xl border border-border bg-card p-5 md:col-span-2">
