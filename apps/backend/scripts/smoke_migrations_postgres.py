@@ -48,4 +48,21 @@ with engine.connect() as db:
     pt_columns = {column["name"] for column in inspect(db).get_columns("mpesa_pass_through_transactions")}
     assert {"merchant_id", "application_id", "idempotency_key", "funding_status", "onward_status", "refund_status"}.issubset(pt_columns), pt_columns
 alembic("upgrade", "head")
-print("Disposable clean PostgreSQL upgrade to head and repeat: PASS")
+# Exercise the older billing schema transition, not just the latest ORM
+# bootstrap path. No billing history exists in this disposable database.
+with engine.connect() as db:
+    assert db.scalar(text("SELECT COUNT(*) FROM iveri_billing_previews"))==0
+alembic("downgrade", "0045_iveri_billing_reviews")
+with engine.connect() as db:
+    inspector=inspect(db)
+    assert "revision" not in {c["name"] for c in inspector.get_columns("iveri_billing_previews")}
+    assert ["application_id","starts_on"] in [c["column_names"] for c in inspector.get_unique_constraints("iveri_billing_previews")]
+alembic("upgrade", "head")
+with engine.connect() as db:
+    inspector=inspect(db)
+    assert {"revision","supersedes_id"} <= {c["name"] for c in inspector.get_columns("iveri_billing_previews")}
+    unique=[c["column_names"] for c in inspector.get_unique_constraints("iveri_billing_previews")]
+    assert ["application_id","starts_on","revision"] in unique and ["supersedes_id"] in unique
+    assert ["application_id","starts_on"] not in unique
+    assert db.scalar(text("SELECT version_num FROM alembic_version"))=="0046_iveri_billing_revisions"
+print("Disposable clean PostgreSQL upgrade, repeat and billing revision transition: PASS")
