@@ -3,7 +3,7 @@ from routers.tenant_credentials import _safe_scopes
 
 def test_exclusive_rehearsal_scopes():
     scopes=["payments:capabilities:read","payments:collections:test",
-            "payments:customers:test","payments:batches:test","payments:refunds:test","payments:requests:test"]
+            "payments:customers:test","payments:batches:test","payments:refunds:test","payments:requests:test","payments:pos:test"]
     for scope in scopes:
         assert _safe_scopes({scope})
         assert not _safe_scopes({scope,"*"})
