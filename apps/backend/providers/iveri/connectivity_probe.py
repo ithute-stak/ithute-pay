@@ -61,7 +61,7 @@ def _read_enquiry(client, config, reference):
     try:
         with client.stream("POST",NEDBANK_PORTAL+TRANSACTION_PATH,
                 content=json.dumps(body,separators=(",",":")).encode("ascii"),
-                headers={"Content-Type":"application/json","Accept":"application/json"}) as response:
+                headers={"Content-Type":"application/json","Accept":"application/json","Accept-Encoding":"identity"}) as response:
             status=response.status_code
             if status!=200:
                 return ProbeResult("http_review_required",status)
@@ -91,7 +91,7 @@ def _read_enquiry(client, config, reference):
         return ProbeResult("correlated_test_response",status,code)
     except httpx.HTTPError:
         return ProbeResult("transport_unavailable")
-    except (ValueError,KeyError,TypeError,AttributeError,OverflowError):
+    except (ValueError,KeyError,TypeError,AttributeError,OverflowError,RecursionError):
         return ProbeResult("response_review_required")
 
 
