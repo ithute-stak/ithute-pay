@@ -117,3 +117,35 @@ def test_iveri_config_blocks_live_and_external_transport():
     with httpx.HTTPTransport() as transport:
         with pytest.raises(ValueError):
             IVeriOfflineClient(config, transport)
+
+
+@pytest.mark.parametrize("operation,commission",[
+    ("card_collection","12.34"),("recurring","15.00"),("batch","10.00"),("pos","5.00"),("refund","7.25"),
+])
+def test_negotiated_five_category_integrity(operation,commission):
+    policy=IVeriPricingPolicy(card_collection_percent=Decimal("0.617"),
+        recurring_percent=Decimal("0.75"),batch_percent=Decimal("0.5"),
+        pos_percent=Decimal("0.25"),refund_fee_lsl=Decimal("7.25"))
+    result=quote(operation,Decimal("2000"),Decimal("30"),policy=policy)
+    assert result.commission==Decimal(commission)
+    assert result.provider_cost==Decimal("30")
+    assert result.total_fee==Decimal("30")+Decimal(commission)
+    assert result.merchant_net==(None if operation=="refund" else Decimal("2000")-result.total_fee)
+
+
+def test_schema_bounds_and_deterministic_decimal_precision():
+    from decimal import localcontext
+    for value in (Decimal("1e1000"),Decimal("100000000"),Decimal("0.001"),Decimal("Infinity")):
+        with pytest.raises(ValueError):
+            quote("card_collection",value,Decimal("0"))
+        with pytest.raises(ValueError):
+            quote("refund",Decimal("1"),value)
+    with pytest.raises(ValueError):
+        IVeriPricingPolicy(pos_percent=Decimal("0.00001"))
+    with pytest.raises(ValueError):
+        IVeriPricingPolicy(refund_fee_lsl=Decimal("10000000000"))
+    with localcontext() as ctx:
+        ctx.prec=6
+        result=quote("card_collection",Decimal("99999999.99"),Decimal("0"))
+        assert result.commission==Decimal("1000000.00")
+        assert result.merchant_net==Decimal("98999999.99")
