@@ -82,3 +82,6 @@ api_router.include_router(card_payment_requests_router)
 
 from routers.card_pos import router as card_pos_router
 api_router.include_router(card_pos_router)
+
+from routers.iveri_settlements import router as iveri_settlements_router
+api_router.include_router(iveri_settlements_router)
