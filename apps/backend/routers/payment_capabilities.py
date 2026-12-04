@@ -12,7 +12,9 @@ router = APIRouter(prefix="/payments",tags=["Payment capabilities"])
 def capabilities(response: Response, currency: str = Query(default="LSL",pattern=r"^[A-Z]{3}$"),
                  db: Session = Depends(get_db),ctx: MerchantContext = Depends(merchant_context)):
     scopes = set(ctx.api_key.scopes or [])
-    if "payments:capabilities:read" not in scopes or "*" in scopes:
+    if (scopes != {"payments:capabilities:read"} or ctx.application.environment != "test"
+            or not ctx.api_key.prefix.startswith("ipb_test_")):
         raise HTTPException(403,"Explicit capability discovery scope required")
     response.headers["Cache-Control"] = "no-store"
-    return payment_capabilities(db,currency=currency,environment=ctx.application.environment)
+    return payment_capabilities(db,currency=currency,environment=ctx.application.environment,
+                                merchant_id=ctx.merchant.id,application_id=ctx.application.id)
