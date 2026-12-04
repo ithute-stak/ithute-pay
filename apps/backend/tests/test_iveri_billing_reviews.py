@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, select, func
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 from database.base import Base
-from database.models import Merchant, Application, AuditLog, JournalEntry, PaymentIntent
+from database.models import Merchant, Application, AuditLog, JournalEntry, PaymentIntent, TenantMerchantContract, TenantUserMembership
 from database.models.iveri_billing import IVeriBillingReview
 from database.session import get_db
 from core.access_control import get_current_active_user
@@ -22,7 +22,13 @@ def test_billing_review_api():
     actor=SimpleNamespace(id="11111111-1111-4111-8111-111111111111",role="developer")
     with Session(engine) as db:
         m=Merchant(name="Billing review",slug="billing-review-fixture")
-        db.add(m);db.flush()
+        master=Merchant(name="Master",slug="billing-review-master")
+        db.add_all([m,master]);db.flush()
+        db.add(TenantMerchantContract(master_merchant_id=master.id,tenant_merchant_id=m.id,
+            status="approved",kyc_status="verified",custody_mode="own_shortcode"))
+        membership=TenantUserMembership(user_id=actor.id,merchant_id=m.id,role="finance")
+        db.add(membership);db.flush()
+        memberid=membership.id
         a=Application(merchant_id=m.id,name="Test",environment="test")
         b=Application(merchant_id=m.id,name="Other",environment="test")
         db.add_all([a,b]);db.flush()
@@ -42,6 +48,7 @@ def test_billing_review_api():
     api.dependency_overrides[get_db]=session
     api.dependency_overrides[get_current_active_user]=lambda:actor
     path=f"/api/v1/admin/iveri/merchants/{mid}/applications/{aid}/billing-previews"
+    merchant_path=f"/api/v1/tenant-portal/merchants/{mid}/applications/{aid}/iveri/billing-previews"
     with TestClient(api) as client:
         assert client.get(path).status_code==403
         actor.role="platform_admin"
@@ -49,11 +56,15 @@ def test_billing_review_api():
         assert created.status_code==200,created.text
         preview=created.json()
         detail=path+"/"+preview["id"]
+        assert client.get(merchant_path).json()==[]
+        assert client.get(merchant_path+"/"+preview["id"]).status_code==404
         assert client.get(detail.replace(aid,bid)).status_code==404
         assert client.post(detail+"/review",json={"version":0,"reason":"evidence_matched"}).status_code==409
         submitted=client.post(detail+"/submit")
         assert submitted.status_code==200,submitted.text
         assert submitted.json()["state"]=="submitted"
+        assert client.get(merchant_path).json()==[]
+        assert client.get(merchant_path+"/"+preview["id"]).status_code==404
         assert client.post(detail+"/submit").json()==submitted.json()
         assert client.post(detail+"/review",json={"version":0,"reason":"evidence_matched"}).status_code==409
         actor.id="22222222-2222-4222-8222-222222222222"
@@ -82,6 +93,21 @@ def test_billing_review_api():
         matched=client.post(second_path+"/review",json={"version":0,"reason":"evidence_matched"})
         assert matched.status_code==200,matched.text
         assert matched.json()["state"]=="reviewed" and not matched.json()["posting_enabled"]
+        merchant_rows=client.get(merchant_path)
+        assert merchant_rows.status_code==200,merchant_rows.text
+        assert [r["id"] for r in merchant_rows.json()]==[second.json()["id"]]
+        merchant_detail=client.get(merchant_path+"/"+second.json()["id"])
+        assert merchant_detail.status_code==200,merchant_detail.text
+        assert merchant_detail.json()["historical_preview"] is True
+        assert merchant_detail.json()["review_state"]=="reviewed"
+        assert "review" not in merchant_detail.json()
+        assert merchant_detail.json()["invoice_issued"] is False
+        assert client.get(merchant_path+"/"+preview["id"]).status_code==404
+        assert client.get(merchant_path.replace(aid,bid)+"/"+second.json()["id"]).status_code==404
+        with Session(engine) as db:
+            db.get(TenantUserMembership,memberid).role="viewer"
+            db.commit()
+        assert client.get(merchant_path).status_code==403
         with Session(engine) as db:
             assert db.scalar(select(func.count()).select_from(IVeriBillingReview))==2
             assert db.scalar(select(func.count()).select_from(AuditLog))>=6
