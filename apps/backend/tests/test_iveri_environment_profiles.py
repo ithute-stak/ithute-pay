@@ -123,6 +123,47 @@ def test_staged_profiles(monkeypatch):
             assert audit.metadata_json["network_request_sent"] is False
             for model in (IVeriEnvironmentProfile,ProviderConfiguration,GatewayProviderConfiguration,JournalEntry):
                 assert db.scalar(select(func.count()).select_from(model))==0
+        # Operations snapshots are read-only and distinct by environment.
+        from database.models.iveri import IVeriTransactionDraft, IVeriNotificationReceipt
+        operations=test+"/operations"
+        actor.role="developer"
+        assert client.get(operations).status_code==403
+        actor.role="platform_admin"
+        assert client.get(path(aid,"sandbox",oid)+"/operations").status_code==404
+        assert client.get(path(aid,"production")+"/operations").status_code==404
+        with Session(engine) as db:
+            # A draft belonging to another internal application cannot enter the test totals.
+            another=Application(merchant_id=mid,name="Another test",environment="test")
+            db.add(another);db.flush()
+            own=IVeriTransactionDraft(application_id=aid,idempotency_key="monitor-own",
+                reference="private-monitor-reference",amount_minor=2000,currency="LSL",state="draft")
+            other_draft=IVeriTransactionDraft(application_id=another.id,idempotency_key="monitor-other",
+                reference="private-other-reference",amount_minor=3000,currency="LSL",state="review")
+            db.add_all([own,other_draft]);db.flush()
+            db.add(IVeriNotificationReceipt(draft_id=own.id,
+                provider_identity="private-monitor-identity",fingerprint="a"*64,
+                outcome="unverified_success",conflict_count=1))
+            db.commit()
+        ops=client.get(operations)
+        assert ops.status_code==200,ops.text
+        assert ops.headers["cache-control"]=="no-store"
+        report=ops.json()
+        assert report["environment"]=="sandbox" and report["profile_state"]=="not_configured"
+        assert report["latest_transport"]["http_status"]==405
+        assert report["latest_suite"]["passed"]==11
+        assert report["offline_counts"]["drafts"]=={"draft":1,"review":0,"cancelled":0}
+        assert report["offline_counts"]["notification_receipts"]=={"unverified_success":1,"unverified_review":0}
+        assert report["offline_counts"]["receipts_with_conflicts"]==1
+        assert all(report[k] is False for k in ("live_metrics_available","isolated_queue_metrics_available",
+            "loan_balance_metrics_available","provider_certified","authentication_verified","dispatch_enabled",
+            "posting_enabled","live_enabled"))
+        assert "private-monitor" not in ops.text and "private-other" not in ops.text
+        production=client.get(live+"/operations")
+        assert production.status_code==200,production.text
+        assert production.json()["offline_counts"] is None and production.json()["latest_suite"] is None
+        assert production.json()["latest_transport"]["outcome"]=="transport_unavailable"
+        assert production.json()["release_decision"]=="no_go"
+        assert calls==["HEAD"]
         initial=client.get(test).json()
         assert initial["state"]=="not_configured"
         assert initial["local_checks"]["dedicated_encryption_key"]=="pass"
