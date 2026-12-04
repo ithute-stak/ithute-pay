@@ -50,12 +50,14 @@ def reserve_installment(db, *, merchant_id, application_id, installment_id, draf
     row=db.get(CardInstallment,installment_id)
     if row is None:
         raise ValueError("Unavailable installment")
+    initial_consent_id,initial_due_on=row.consent_id,row.due_on
     inspection=inspect_consent_fixture(db,merchant_id=merchant_id,application_id=application_id,
-        draft_id=draft_id,consent_id=row.consent_id,due_on=row.due_on)
+        draft_id=draft_id,consent_id=initial_consent_id,due_on=initial_due_on)
     draft=db.get(CollectionDraft,draft_id)
     row=db.scalar(select(CardInstallment).where(CardInstallment.id==installment_id
         ).with_for_update().execution_options(populate_existing=True))
     if (row is None or row.state!="planned" or row.version!=expected_version
+            or row.consent_id!=initial_consent_id or row.due_on!=initial_due_on
             or row.consent_version!=inspection["consent_version"] or row.due_on!=today
             or row.amount_minor!=draft.amount_minor):
         raise ValueError("Installment unavailable or terms mismatch")
