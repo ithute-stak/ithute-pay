@@ -41,7 +41,7 @@ export default function DashboardPage() {
           <div>
             <p className="text-xs font-black uppercase tracking-[.16em] text-blue-100">Simple provider-first workflow</p>
             <h2 className="mt-2 text-xl font-black sm:text-2xl">One provider at a time, with the right tools in view</h2>
-            <p className="mt-2 max-w-3xl text-sm leading-6 text-blue-100">M-PESA is the approved payment provider. All payment operations use the direct M-PESA workspace.</p>
+            <p className="mt-2 max-w-3xl text-sm leading-6 text-blue-100">M-Pesa remains the executable payment rail. The iVeri workspace supports configuration and certification while financial execution remains locked.</p>
           </div>
           <div className="rounded-2xl bg-white/10 p-4 ring-1 ring-white/15">
             <p className="text-[10px] font-black uppercase tracking-[.15em] text-blue-100">How to start</p>
@@ -53,6 +53,7 @@ export default function DashboardPage() {
       <div className="grid gap-4 md:grid-cols-2">
         {PROVIDER_WORKSPACES.map((provider) => {
           const Icon = provider.icon;
+          const isIVeri = provider.id === "iveri";
           const rows = configurations.filter((row: any) => String(row.provider || "").toLowerCase() === provider.id);
           const active = rows.find((row: any) => row.active) ?? rows[0];
           const configured = rows.length > 0;
@@ -68,14 +69,14 @@ export default function DashboardPage() {
                       <p className="mt-2 text-sm leading-6 text-slate-600">{provider.description}</p>
                     </div>
                   </div>
-                  <Badge className={configured ? "border-green-200 bg-green-50 text-green-700" : "border-slate-200 bg-slate-50 text-slate-600"}>{isLoading ? "Checking…" : configured ? "Configured" : "Setup needed"}</Badge>
+                  <Badge className={configured && !isIVeri ? "border-green-200 bg-green-50 text-green-700" : "border-slate-200 bg-slate-50 text-slate-600"}>{isIVeri ? "Dispatch locked" : isLoading ? "Checking…" : configured ? "Configured" : "Setup needed"}</Badge>
                 </div>
               </div>
               <CardContent className="space-y-4 p-5">
                 <div className="grid gap-2 sm:grid-cols-3">
                   <div className="rounded-xl border bg-slate-50 p-3"><p className="text-[10px] font-black uppercase tracking-wide text-slate-400">Workspace</p><p className="mt-1 text-xs font-bold">{provider.statusLabel}</p></div>
-                  <div className="rounded-xl border bg-slate-50 p-3"><p className="text-[10px] font-black uppercase tracking-wide text-slate-400">Environment</p><p className="mt-1 text-xs font-bold capitalize">{active?.environment ?? "Not configured"}</p></div>
-                  <div className="rounded-xl border bg-slate-50 p-3"><p className="text-[10px] font-black uppercase tracking-wide text-slate-400">Mode</p><p className="mt-1 text-xs font-bold capitalize">{active?.mode ?? "—"}</p></div>
+                  <div className="rounded-xl border bg-slate-50 p-3"><p className="text-[10px] font-black uppercase tracking-wide text-slate-400">Environment</p><p className="mt-1 text-xs font-bold capitalize">{isIVeri ? "Sandbox / Production" : active?.environment ?? "Not configured"}</p></div>
+                  <div className="rounded-xl border bg-slate-50 p-3"><p className="text-[10px] font-black uppercase tracking-wide text-slate-400">Mode</p><p className="mt-1 text-xs font-bold capitalize">{isIVeri ? "Certification only" : active?.mode ?? "—"}</p></div>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2 text-xs text-muted-foreground"><CheckCircle2 className="h-4 w-4 text-emerald-600" />{provider.services.length} focused workspace actions</div>
