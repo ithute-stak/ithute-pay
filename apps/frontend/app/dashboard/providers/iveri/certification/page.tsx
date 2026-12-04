@@ -35,7 +35,7 @@ export default function CertificationPage(){
   const scoped=!!merchant.trim()&&!!application.trim();
   function reset(){setAssessment(null);setRows([]);setLoaded(false);setDigest("");setMessage("");}
   async function run(method:"GET"|"POST", review?:{id:string;decision:"reviewed"|"rejected"}){
-    if(!scoped)return;
+    if(!scoped||busy)return;
     setBusy(true);setMessage("");setRows([]);setLoaded(false);setAssessment(null);
     const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
       "/applications/"+encodeURIComponent(application.trim())+"/certification";
@@ -47,16 +47,17 @@ export default function CertificationPage(){
         if(!response.ok)throw new Error(response.status===409?"Conflict: check current credentials, duplicate evidence and independent reviewer requirements.":"Evidence operation rejected.");
         setDigest("");setMessage(review?"Internal review recorded. Provider certification remains unverified.":"Evidence fingerprint submitted for independent review.");
       }
-      const response=await fetch(url,options);
-      if(!response.ok)throw new Error("Unable to load records. Valid scoped test credentials and administrator access are required.");
-      const data:Evidence[]=await response.json();
-      if(!Array.isArray(data)||data.some(r=>!Object.hasOwn(requirements,r.requirement)||r.provider_certified!==false||r.dispatch_enabled!==false||r.posting_enabled!==false||typeof r.current_revision!=="boolean"||!["submitted","reviewed","rejected"].includes(r.status)))throw new Error("Invalid certification response.");
-      setRows(data);setLoaded(true);
       const gate=await fetch(url.replace(/\/certification$/,"/release-assessment"),options);
       if(!gate.ok)throw new Error("Release assessment unavailable.");
       const gateAssessment:Assessment=await gate.json();
       if(gateAssessment.schema_version!==1||gateAssessment.release_decision!=="no_go"||gateAssessment.provider_certified!==false||gateAssessment.test_transaction_authorized!==false||gateAssessment.dispatch_enabled!==false||gateAssessment.posting_enabled!==false||gateAssessment.live_enabled!==false||typeof gateAssessment.local_configuration_ready!=="boolean"||!Array.isArray(gateAssessment.external_blockers)||gateAssessment.external_blockers.some(b=>!b||typeof b.requirement!=="string"||typeof b.internal_state!=="string"||b.externally_verified!==false)||!gateAssessment.local_checks||Object.values(gateAssessment.local_checks).some(s=>s!=="pass"&&s!=="blocked"))throw new Error("Invalid release assessment.");
       setAssessment(gateAssessment);
+      const response=await fetch(url,options);
+      if(response.status===409){setMessage("Release assessment loaded. Evidence history requires valid scoped test credentials.");return;}
+      if(!response.ok)throw new Error("Unable to load evidence records.");
+      const data:Evidence[]=await response.json();
+      if(!Array.isArray(data)||data.some(r=>!r||typeof r.id!=="string"||typeof r.evidence_sha256!=="string"||!/^[a-f0-9]{64}$/.test(r.evidence_sha256)||!Object.hasOwn(requirements,r.requirement)||r.provider_certified!==false||r.dispatch_enabled!==false||r.posting_enabled!==false||typeof r.current_revision!=="boolean"||!["submitted","reviewed","rejected"].includes(r.status)))throw new Error("Invalid certification response.");
+      setRows(data);setLoaded(true);
     }catch(error){setMessage(error instanceof Error?error.message:"Certification request failed.");}
     finally{setBusy(false);}
   }
