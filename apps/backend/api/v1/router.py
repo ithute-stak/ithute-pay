@@ -70,3 +70,6 @@ api_router.include_router(collections_router)
 
 from routers.customers import router as customers_router
 api_router.include_router(customers_router)
+
+from routers.card_batches import router as card_batches_router
+api_router.include_router(card_batches_router)
