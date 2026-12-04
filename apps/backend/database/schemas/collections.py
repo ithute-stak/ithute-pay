@@ -1,5 +1,6 @@
 """Unified collection rehearsal contract, separate from legacy execution APIs."""
 from decimal import Decimal
+from uuid import UUID
 from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -13,6 +14,7 @@ class MobileMoneyInstrument(BaseModel):
 class CardInstrument(BaseModel):
     model_config = ConfigDict(extra="forbid")
     type: Literal["card"]
+    customer_id: UUID
     # Opaque IthutePay token identifier, not a PAN or provider TransactionIndex.
     payment_token: str = Field(pattern=r"^tok_[A-Za-z0-9_-]{24,64}$")
 
