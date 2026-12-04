@@ -26,6 +26,29 @@ export default function ProviderWorkspacePage() {
 
   if (!workspace) return null;
 
+  if (workspace.id === "iveri") {
+    return (
+      <div className="w-full min-w-0 space-y-5">
+        <PageHeader title="iVeri / Nedbank workspace" description="Independent card payment configuration, certification and offline operations." actions={<Button asChild variant="secondary"><Link href="/dashboard/providers/iveri/environment-profiles"><Cable className="h-4 w-4"/>Provider setup</Link></Button>} />
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5">
+          <h2 className="text-lg font-bold text-[#082b4d]">Card payments · Lesotho</h2>
+          <p className="mt-2 text-sm text-amber-900">Dispatch locked. Sandbox and production profiles can be staged independently. Neither a saved profile nor a synthetic test authorizes card payments.</p>
+          <p className="mt-2 text-sm font-semibold text-amber-900">Nedbank authentication, transaction certification and financial posting remain unverified.</p>
+        </div>
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {workspace.services.filter(service => service.href !== "/dashboard/provider").map(service => {
+            const Icon = service.icon;
+            return <Link key={service.href} href={service.href} className="flex items-start gap-3 rounded-2xl border border-slate-200 bg-card p-5 transition hover:border-primary/50">
+              <div className="rounded-xl bg-primary/10 p-3 text-primary"><Icon className="h-5 w-5"/></div>
+              <div className="min-w-0 flex-1"><p className="font-bold">{service.label}</p><p className="mt-1 text-sm text-muted-foreground">{service.description}</p></div><ArrowRight className="h-4 w-4 text-primary"/>
+            </Link>;
+          })}
+        </div>
+      </div>
+    );
+  }
+
+
   const ConfigIcon = workspace.icon;
   const configs = providerConfigs.filter((row: any) => String(row.provider || "").toLowerCase() === workspace.id);
   const activeConfig = configs.find((row: any) => row.active) ?? configs[0];
