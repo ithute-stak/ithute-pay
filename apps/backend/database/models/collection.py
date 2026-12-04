@@ -56,3 +56,19 @@ class LoanRepaymentHold(Base, TimestampMixin):
         CheckConstraint("amount_minor BETWEEN 1 AND 9999999999 AND snapshot_version >= 0",name="ck_loan_hold_terms"),
         CheckConstraint("state = 'held'",name="ck_loan_hold_blocked"),
     )
+
+
+class LoanRepaymentHoldEvent(Base, TimestampMixin):
+    """Append-only offline review/cancellation history; never settlement evidence."""
+    __tablename__="loan_repayment_hold_events"
+    id: Mapped[str]=mapped_column(String(36),primary_key=True,default=uuid_str)
+    hold_id: Mapped[str]=mapped_column(ForeignKey("loan_repayment_holds.id",ondelete="RESTRICT"),nullable=False)
+    sequence: Mapped[int]=mapped_column(Integer,nullable=False)
+    event: Mapped[str]=mapped_column(String(24),nullable=False)
+    reason: Mapped[str]=mapped_column(String(32),nullable=False)
+    __table_args__=(
+        UniqueConstraint("hold_id","sequence",name="uq_loan_hold_event_sequence"),
+        UniqueConstraint("hold_id","event",name="uq_loan_hold_event_type"),
+        CheckConstraint("sequence BETWEEN 1 AND 2",name="ck_loan_hold_event_sequence"),
+        CheckConstraint("(event = 'review_required' AND sequence = 1 AND reason IN ('unknown_outcome','conflicting_evidence')) OR (event = 'cancelled_offline' AND reason = 'operator_cancelled')",name="ck_loan_hold_event_type"),
+    )
