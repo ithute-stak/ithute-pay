@@ -19,7 +19,7 @@ def upgrade():
             sa.Column("created_at",sa.DateTime(timezone=True),nullable=False),
             sa.Column("updated_at",sa.DateTime(timezone=True),nullable=False),
             sa.CheckConstraint("environment IN ('sandbox','production')",name="ck_iveri_profile_environment"),
-            sa.CheckConstraint("state = 'staged' AND version > 0",name="ck_iveri_profile_staged"))
+            sa.CheckConstraint("version > 0 AND ((state = 'staged' AND ciphertext <> '') OR (state = 'revoked' AND ciphertext = ''))",name="ck_iveri_profile_staged"))
     i=sa.inspect(op.get_bind())
     cols={c["name"]:c for c in i.get_columns(TABLE)}
     if (set(cols)!={"application_id","environment","ciphertext","version","state","created_at","updated_at"}
