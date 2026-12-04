@@ -12,12 +12,20 @@ from database.session import get_db
 from core.access_control import merchant_context
 from services.security_service import sha256_text
 from routers.collections import router
+from database.models import ProviderConfiguration
+from services.payment_customers import register_customer
+from services.payment_tokens import register_fixture
+from providers.iveri.cards import CardToken
+from providers.iveri.config import IVeriTestConfig
+from providers.iveri.authentication import DigestCredentials
+from providers.iveri.credential_binding import seal_credentials
 
 SCOPE="payments:collections:test"
 
 
 def test_collection_api_real_authentication(monkeypatch):
     monkeypatch.setattr(settings,"API_SIGNATURE_REQUIRED_BY_DEFAULT",False)
+    monkeypatch.setattr(settings,"DATA_ENCRYPTION_KEY","synthetic-test-encryption-key-only-12345")
     engine=create_engine("sqlite://",poolclass=StaticPool,connect_args={"check_same_thread":False})
     Base.metadata.create_all(engine)
     tokens=["ipb_test_"+c*40 for c in ("a","b","c")]
@@ -31,7 +39,18 @@ def test_collection_api_real_authentication(monkeypatch):
             scopes=[SCOPE] if i<2 else ["payments:capabilities:read"]) for i,(a,t) in enumerate(zip(apps,tokens))]
         contract=TenantMerchantContract(master_merchant_id=master.id,tenant_merchant_id=tenant.id,
             status="approved",kyc_status="verified",custody_mode="own_shortcode")
-        db.add_all([*keys,contract]);db.commit()
+        db.add_all([*keys,contract]);db.flush()
+        scope=dict(merchant_id=tenant.id,application_id=apps[0].id)
+        customer=register_customer(db,**scope,key="customer-key",external_reference="customer-fixture")
+        creds=DigestCredentials(IVeriTestConfig("11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222"),"synthetic-secret")
+        db.add(ProviderConfiguration(**scope,provider="iveri",environment="sandbox",mode="disabled",
+            enabled=False,api_key_ciphertext=seal_credentials(creds,**scope)))
+        db.flush()
+        fixture=register_fixture(db,**scope,customer_id=customer.id,
+            token=CardToken("33333333-3333-4333-8333-333333333333","1234........5678","1229"))
+        customer_id,public_token=customer.id,fixture.public_token
+        db.commit()
         kid,cid,aid=keys[0].id,contract.id,apps[0].id
     api=FastAPI()
     api.include_router(router,prefix="/api/v1")
@@ -45,11 +64,12 @@ def test_collection_api_real_authentication(monkeypatch):
     url="/api/v1/payments/collections"
     headers=[{"Authorization":"Bearer "+t,"Idempotency-Key":"key-001"} for t in tokens]
     data={"amount":"2000.00","reference":"repayment-001",
-          "instrument":{"type":"card","payment_token":"tok_"+"a"*24}}
+          "instrument":{"type":"card","customer_id":customer_id,"payment_token":public_token}}
     with TestClient(api) as client:
         assert client.get(url).status_code==401
         assert client.get(url,headers=headers[2]).status_code==403
         assert client.post("/api/v1/payment-intents",headers=headers[0]).status_code==403
+        assert client.post(url,json={**data,"instrument":{**data["instrument"],"payment_token":"tok_"+"z"*24}},headers=headers[0]).status_code==409
         r=client.post(url,json=data,headers=headers[0])
         assert r.status_code==200,r.text
         row=r.json()
