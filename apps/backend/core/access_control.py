@@ -189,6 +189,17 @@ async def get_merchant_context(
             raise HTTPException(status_code=403, detail='Payment request rehearsal key is restricted')
         if application.environment != 'test' or not token.startswith('ipb_test_'):
             raise HTTPException(status_code=403, detail='Payment request rehearsal requires a test application')
+    pos_scope = 'payments:pos:test'
+    pos_route = (
+        route == ('GET', '/api/v1/payments/pos-terminals')
+        or (route[0] in {'GET','POST'} and re.fullmatch(r'/api/v1/payments/pos-terminals/[0-9a-f-]{36}/sales', route[1]) is not None)
+        or (route[0] == 'POST' and re.fullmatch(r'/api/v1/payments/pos-terminals/[0-9a-f-]{36}/revoke', route[1]) is not None)
+    )
+    if pos_scope in scopes:
+        if scopes != {pos_scope} or not pos_route:
+            raise HTTPException(status_code=403, detail='POS rehearsal key is restricted')
+        if application.environment != 'test' or not token.startswith('ipb_test_'):
+            raise HTTPException(status_code=403, detail='POS rehearsal requires a test application')
     # Tenant API credentials have a separate fail-closed policy. Legacy
     # merchant applications without a tenant contract retain existing behavior.
     tenant = db.scalar(select(TenantMerchantContract).where(
@@ -222,14 +233,14 @@ async def get_merchant_context(
                 ('GET', '/api/v1/developer/events'): 'events:read',
                 ('GET', '/api/v1/developer/webhook-endpoints'): 'webhooks:read',
             }
-            if route == discovery_route or collection_route or customer_route or batch_route or refund_route or payment_request_route:
+            if route == discovery_route or collection_route or customer_route or batch_route or refund_route or payment_request_route or pos_route:
                 now = datetime.now(timezone.utc)
                 def utc(value):
                     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
                 if (tenant.effective_at is not None and utc(tenant.effective_at) > now
                         or tenant.expires_at is not None and utc(tenant.expires_at) <= now):
                     raise HTTPException(status_code=403, detail='Tenant contract not effective')
-            required = request_scope if payment_request_route else refund_scope if refund_route else batch_scope if batch_route else customer_scope if customer_route else collection_scope if collection_route else allowed_reads.get(route)
+            required = pos_scope if pos_route else request_scope if payment_request_route else refund_scope if refund_route else batch_scope if batch_route else customer_scope if customer_route else collection_scope if collection_route else allowed_reads.get(route)
             if required is None or '*' in scopes or not scopes or required not in scopes:
                 raise HTTPException(status_code=403, detail='Tenant API action is not authorized')
     await _verify_request_signature(request, token, application.id)
