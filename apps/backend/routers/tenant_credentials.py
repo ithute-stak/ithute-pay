@@ -30,7 +30,7 @@ SAFE_TEST_SCOPES = frozenset({"events:read", "webhooks:read", "payments:capabili
 def _safe_scopes(scopes):
     return bool(scopes) and scopes.issubset(SAFE_TEST_SCOPES) and (
         not scopes.intersection({"payments:capabilities:read", "payments:collections:test", "payments:customers:test", "payments:batches:test"})
-        or scopes in ({"payments:capabilities:read"}, {"payments:collections:test"}, {"payments:customers:test", "payments:batches:test"}))
+        or scopes in ({"payments:capabilities:read"}, {"payments:collections:test"}, {"payments:customers:test"}, {"payments:batches:test"}))
 
 
 class TestCredentialCreate(BaseModel):
