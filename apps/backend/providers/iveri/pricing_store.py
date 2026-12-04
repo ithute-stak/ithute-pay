@@ -16,7 +16,7 @@ def _draft(db, merchant_id, application_id, draft_id):
         IVeriTransactionDraft.id == draft_id,
         IVeriTransactionDraft.application_id == application_id,
         IVeriTransactionDraft.application_id.in_(_scope(merchant_id, application_id))
-    ).with_for_update())
+    ).with_for_update().execution_options(populate_existing=True))
     if row is None or row.state == "cancelled":
         raise ValueError("Unavailable test draft")
     return row
@@ -25,7 +25,7 @@ def _draft(db, merchant_id, application_id, draft_id):
 def freeze_fixture(db: Session, *, merchant_id: str, application_id: str, draft_id: str,
                    provider_cost: Decimal, as_of: datetime, agreements=()):
     draft = _draft(db, merchant_id, application_id, draft_id)
-    existing = db.scalar(select(IVeriPricingSnapshot).where(IVeriPricingSnapshot.draft_id == draft.id))
+    existing = db.scalar(select(IVeriPricingSnapshot).where(IVeriPricingSnapshot.draft_id == draft.id).execution_options(populate_existing=True))
     if existing is not None:
         return existing
     if draft.state != "draft":
@@ -48,7 +48,7 @@ def freeze_fixture(db: Session, *, merchant_id: str, application_id: str, draft_
 
 def frozen_preview(db: Session, *, merchant_id: str, application_id: str, draft_id: str):
     draft = _draft(db, merchant_id, application_id, draft_id)
-    row = db.scalar(select(IVeriPricingSnapshot).where(IVeriPricingSnapshot.draft_id == draft.id))
+    row = db.scalar(select(IVeriPricingSnapshot).where(IVeriPricingSnapshot.draft_id == draft.id).execution_options(populate_existing=True))
     if row is None or row.amount_minor != draft.amount_minor or row.source != "offline_fixture":
         raise ValueError("Consistent frozen pricing required")
     policy = IVeriPricingPolicy(card_collection_percent=Decimal(row.rate))
