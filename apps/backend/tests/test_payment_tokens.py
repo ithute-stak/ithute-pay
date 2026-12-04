@@ -212,14 +212,14 @@ def test_token_security(monkeypatch):
     engine.dispose()
 
 
-def test_durable_loan_hold(monkeypatch):
+def test_durable_loan_hold(monkeypatch,tmp_path):
     from datetime import date
     from sqlalchemy import select,func
     from database.models.collection import LoanRepaymentHold
     from database.schemas.collections import LoanRepaymentPreview
     from services.loan_repayment_holds import reserve_loan_fixture,list_loan_holds
     monkeypatch.setattr(settings,"DATA_ENCRYPTION_KEY","synthetic-test-encryption-key-only-12345")
-    engine=create_engine("sqlite:///:memory:")
+    engine=create_engine("sqlite:///"+str(tmp_path/"loan-holds.sqlite"))
     Base.metadata.create_all(engine)
     day=date(2026,12,4)
     with Session(engine) as db:
@@ -280,9 +280,50 @@ def test_durable_loan_hold(monkeypatch):
         with pytest.raises(ValueError):
             transition_loan_fixture(db,**{**lifecycle,"merchant_id":"other"},expected_version=0,
                 event="review_required",reason="unknown_outcome")
-        review=transition_loan_fixture(db,**lifecycle,expected_version=0,
-            event="review_required",reason="unknown_outcome")
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from types import SimpleNamespace
+        from database.session import get_db
+        from core.access_control import get_current_active_user
+        from routers.iveri_admin import router
+        from database.models import AuditLog,JournalEntry,PaymentIntent
+        api=FastAPI()
+        api.include_router(router)
+        actor=SimpleNamespace(id="synthetic-admin",role="developer")
+        def session():
+            with Session(engine) as other:
+                yield other
+        api.dependency_overrides[get_db]=session
+        api.dependency_overrides[get_current_active_user]=lambda:actor
+        url=f'/admin/iveri/merchants/{scope["merchant_id"]}/applications/{scope["application_id"]}/loan-holds'
+        transition=url+"/"+result["id"]+"/transition"
+        review_data=dict(expected_version=0,event="review_required",reason="unknown_outcome",confirm_offline_only=True)
+        db.commit()
+        with TestClient(api) as client:
+            assert client.get(url).status_code==403
+            assert client.post(transition,json=review_data).status_code==403
+            actor.role="platform_admin"
+            assert client.get(url.replace(scope["merchant_id"],"other")).status_code==404
+            first=client.get(url+"?limit=50&offset=0")
+            assert first.status_code==200,first.text
+            assert first.headers["cache-control"]=="no-store"
+            assert first.json()["items"][0]["lifecycle_state"]=="held"
+            assert "fixture-loan" not in first.text and "fixture-one" not in first.text
+            assert client.get(url+"?limit=50&offset=1").json()["items"]==[]
+            assert client.get(url+"?limit=101").status_code==409
+            assert client.post(transition,json={**review_data,"confirm_offline_only":False}).status_code==422
+            assert client.post(transition,json={**review_data,"private_field":"private-fixture"}).status_code==422
+            review_response=client.post(transition,json=review_data)
+            assert review_response.status_code==200,review_response.text
+            review=review_response.json()
+            assert client.post(transition,json=review_data).status_code==409
+            assert client.get(url).json()["items"]==[review]
+        db.expire_all()
         assert review["lifecycle_version"]==1 and not review["payment_verified"]
+        assert db.scalar(select(func.count()).select_from(AuditLog).where(
+            AuditLog.action=="iveri.loan_hold.transitioned"))==1
+        assert db.scalar(select(func.count()).select_from(JournalEntry))==0
+        assert db.scalar(select(func.count()).select_from(PaymentIntent))==0
         with pytest.raises(ValueError):
             transition_loan_fixture(db,**lifecycle,expected_version=0,
                 event="cancelled_offline",reason="operator_cancelled")
