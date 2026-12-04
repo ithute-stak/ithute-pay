@@ -24,7 +24,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-export type ProviderId = "mpesa";
+export type ProviderId = "mpesa" | "iveri";
 
 export type ProviderWorkspace = {
   id: ProviderId;
@@ -68,6 +68,28 @@ export const PROVIDER_WORKSPACES: ProviderWorkspace[] = [
     ],
   },
 
+  {
+    id: "iveri",
+    name: "iVeri / Nedbank",
+    shortName: "iVeri",
+    category: "Card payments",
+    country: "Lesotho",
+    description: "Configure sandbox and production credentials, rehearse card collections, review settlements and certification evidence. Financial execution remains locked.",
+    statusLabel: "Certification workspace · dispatch locked",
+    icon: WalletCards,
+    accentClass: "from-blue-500/10 via-white to-indigo-50",
+    services: [
+      { href: "/dashboard/provider", label: "Provider overview", description: "Open the independent iVeri workspace.", icon: LayoutDashboard },
+      { href: "/dashboard/providers/iveri/environment-profiles", label: "Environment profiles", description: "Stage sandbox and production configuration and run diagnostics.", icon: Settings },
+      { href: "/dashboard/providers/iveri/operations", label: "Operations monitoring", description: "Review local readiness, synthetic tests and evidence.", icon: Activity },
+      { href: "/dashboard/providers/iveri/collections", label: "Collection management", description: "Review offline repayment holds and collection lifecycle.", icon: WalletCards },
+      { href: "/dashboard/providers/iveri/settlements", label: "Settlement cases", description: "Review unverified reconciliation cases.", icon: ArrowLeftRight },
+      { href: "/dashboard/providers/iveri/agreements", label: "Commercial agreements", description: "Review proposed pricing and approval evidence.", icon: BadgeDollarSign },
+      { href: "/dashboard/providers/iveri/billing", label: "Billing previews", description: "Inspect non-posting billing records.", icon: ScrollText },
+      { href: "/dashboard/providers/iveri/certification", label: "Certification", description: "Review internal and external release requirements.", icon: ShieldCheck },
+      { href: "/dashboard/providers/iveri", label: "Test credential preparation", description: "Manage isolated legacy rehearsal configuration.", icon: KeyRound },
+    ],
+  },
 ];
 
 export const PLATFORM_NAV = [
