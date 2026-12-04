@@ -1,4 +1,5 @@
 import pytest
+from services.card_pos_fees import freeze_pos_fee, fee_payload
 from database.models.collection import CollectionTokenBinding
 from services.card_pos import register_terminal_fixture, prepare_sale, revoke_terminal, preview_pos_fee
 from services.card_payment_requests import create_request, inspect_request, cancel_request, request_payload
@@ -56,7 +57,17 @@ def test_token_security(monkeypatch):
             prepare_sale(db,**{**sale_terms,"merchant_id":"wrong"})
         with pytest.raises(ValueError):
             prepare_sale(db,**{**sale_terms,"key":"sale-two"})
+        quote_terms=dict(**scope,terminal_id=terminal.id,sale_id=sale.id,provider_cost_minor=1500)
+        snapshot=freeze_pos_fee(db,**quote_terms)
+        assert fee_payload(snapshot)["merchant_net_minor"]==97750
+        assert snapshot.commission_minor==750
+        assert freeze_pos_fee(db,**quote_terms).sale_id==sale.id
+        with pytest.raises(ValueError):
+            freeze_pos_fee(db,**{**quote_terms,"provider_cost_minor":1501})
+        with pytest.raises(ValueError):
+            freeze_pos_fee(db,**{**quote_terms,"merchant_id":"wrong"})
         revoke_terminal(db,**scope,terminal_id=terminal.id,expected_version=0)
+        assert freeze_pos_fee(db,**quote_terms).commission_minor==750
         with pytest.raises(ValueError):
             prepare_sale(db,**{**sale_terms,"key":"sale-three","reference":"sale-three"})
         with pytest.raises(ValueError):
