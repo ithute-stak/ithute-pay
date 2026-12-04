@@ -1,6 +1,9 @@
 from sqlalchemy import create_engine, select, func
 from sqlalchemy.orm import Session
 import pytest
+from datetime import datetime, timezone
+from decimal import Decimal
+from database.models.iveri import IVeriAgreement
 from database.base import Base
 from database.models import Merchant, Application, PaymentIntent, JournalEntry
 from services.card_refunds import register_original_fixture, reserve_refund, cancel_refund
@@ -31,6 +34,13 @@ def test_refund_fixture_lifecycle():
             freeze_refund_fee(db,**{**fees,"provider_cost_minor":251})
         second=reserve_refund(db,**args,key="second",amount_minor=150000)
         assert original.reserved_minor==200000
+        agreement=IVeriAgreement(merchant_id=merchant.id,version=1,status="approved",card_rate=Decimal("1"),
+            recurring_rate=Decimal("1"),batch_rate=Decimal("1"),pos_rate=Decimal("0.75"),refund_fee=Decimal("7.25"),
+            proposed_by="fixture-proposer",approved_by="fixture-reviewer",approved_at=datetime.now(timezone.utc))
+        db.add(agreement);db.flush()
+        negotiated=freeze_refund_fee(db,**args,refund_id=second.id,provider_cost_minor=250)
+        assert negotiated.commission_minor==725 and negotiated.agreement_id==agreement.id
+        assert freeze_refund_fee(db,**fees).commission_minor==500
         with pytest.raises(ValueError):
             reserve_refund(db,**args,key="excess",amount_minor=1)
         with pytest.raises(ValueError):
