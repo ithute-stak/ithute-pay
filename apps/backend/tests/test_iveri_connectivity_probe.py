@@ -15,6 +15,7 @@ def probe(change=None, raw=None, status=200):
         assert request.method=="POST"
         assert str(request.url)==NEDBANK_PORTAL+TRANSACTION_PATH
         assert "authenticationtoken" not in request.headers
+        assert request.headers["accept-encoding"]=="identity"
         sent=json.loads(request.content)
         enquiry=sent["Enquiry"]
         assert enquiry["Mode"]=="Test" and enquiry["Command"]=="TransactionStatus"
@@ -52,6 +53,7 @@ def test_bounded_and_duplicate_response():
     assert probe(raw=b"x"*(MAX_RESPONSE+1)).outcome=="response_review_required"
     assert probe(raw=b'{"Version":"2.0","Version":"2.0"}').outcome=="response_review_required"
     assert probe(status=302).outcome=="http_review_required"
+    assert probe(raw=b"["*2000+b"0"+b"]"*2000).outcome=="response_review_required"
 
 
 def test_no_implicit_legacy_fallback():
