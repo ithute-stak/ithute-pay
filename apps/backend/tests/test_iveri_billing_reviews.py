@@ -58,6 +58,9 @@ def test_billing_review_api():
         detail=path+"/"+preview["id"]
         assert client.get(merchant_path).json()==[]
         assert client.get(merchant_path+"/"+preview["id"]).status_code==404
+        correction={"expected_digest":preview["evidence_sha256"]}
+        assert preview["revision"]==1
+        assert client.post(detail+"/correct",json=correction).status_code==409
         assert client.get(detail.replace(aid,bid)).status_code==404
         assert client.post(detail+"/review",json={"version":0,"reason":"evidence_matched"}).status_code==409
         submitted=client.post(detail+"/submit")
@@ -84,10 +87,21 @@ def test_billing_review_api():
         assert result["review"]["decision_reason"]=="history_changed"
         assert result["statement"]["lines"][0]["state"]=="draft"
         assert result["billable_minor"]==0
-        # A different closed month can complete an independent review.
-        second=client.post(path,json={"month":"2020-03-01"})
+        assert client.post(detail+"/correct",json={"expected_digest":"0"*64}).status_code==409
+        assert client.post(detail.replace(aid,bid)+"/correct",json=correction).status_code==409
+        second=client.post(detail+"/correct",json=correction)
         assert second.status_code==200,second.text
+        assert second.json()["revision"]==2
+        assert second.json()["evidence_sha256"]!=preview["evidence_sha256"]
+        assert client.post(detail+"/correct",json=correction).json()==second.json()
+        assert client.post(path,json={"month":"2020-02-01"}).json()==second.json()
+        assert len(client.get(path).json())==2
+        assert client.get(detail).json()==result
         second_path=path+"/"+second.json()["id"]
+        assert client.get(second_path).json()["supersedes_id"]==preview["id"]
+        assert client.get(second_path).json()["statement"]["lines"][0]["state"]=="cancelled"
+        assert client.get(second_path).json()["review"] is None
+        assert client.post(second_path+"/correct",json={"expected_digest":second.json()["evidence_sha256"]}).status_code==409
         assert client.post(second_path+"/submit").status_code==200
         actor.id="11111111-1111-4111-8111-111111111111"
         matched=client.post(second_path+"/review",json={"version":0,"reason":"evidence_matched"})
@@ -101,6 +115,9 @@ def test_billing_review_api():
         assert merchant_detail.json()["historical_preview"] is True
         assert merchant_detail.json()["review_state"]=="reviewed"
         assert "review" not in merchant_detail.json()
+        assert "supersedes_id" not in merchant_detail.json()
+        assert merchant_detail.json()["revision"]==2
+        assert client.post(second_path+"/correct",json={"expected_digest":second.json()["evidence_sha256"]}).status_code==409
         assert merchant_detail.json()["invoice_issued"] is False
         assert client.get(merchant_path+"/"+preview["id"]).status_code==404
         assert client.get(merchant_path.replace(aid,bid)+"/"+second.json()["id"]).status_code==404
