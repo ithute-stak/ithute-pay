@@ -420,3 +420,67 @@ def sandbox_authentication_rehearsal(merchant_id: str, application_id: str, envi
     except ValueError:
         db.rollback()
         raise HTTPException(409,"Offline rehearsal requires a current valid sandbox profile") from None
+
+
+class OfflineSuiteRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    confirm_synthetic_only: Literal[True]
+
+
+SUITE_ACTION="iveri.sandbox_suite.completed"
+
+
+def _suite_scope(db,merchant_id,application_id,environment):
+    if environment!="sandbox":
+        raise HTTPException(409,"Synthetic suite is sandbox only")
+    try:
+        profiles.scope(db,merchant_id,application_id,environment)
+    except LookupError:
+        raise HTTPException(404,"Application unavailable") from None
+    except ValueError:
+        raise HTTPException(409,"Application scope unavailable") from None
+
+
+@router.post(PROFILE_PATH+"/transaction-suite")
+def sandbox_transaction_suite(merchant_id: str, application_id: str, environment: profiles.Environment,
+                              data: OfflineSuiteRequest, db: Session=Depends(get_db),
+                              user: User=Depends(_network_admin)):
+    from providers.iveri.sandbox_suite import run_suite
+    _suite_scope(db,merchant_id,application_id,environment)
+    now=datetime.now(timezone.utc)
+    result=run_suite(now)
+    audit=write_audit(db,actor_type="user",actor_id=str(user.id),action=SUITE_ACTION,
+        resource_type="iveri_environment_profile",resource_id=application_id,merchant_id=merchant_id,
+        metadata={"suite_version":result["suite_version"],"source":"offline_fixture",
+            "environment":"sandbox","passed":result["passed"],"total":result["total"],
+            "observed_at":now.isoformat(),"network_request_sent":False})
+    audit_id=audit.id
+    db.commit()
+    return {**result,"audit_id":audit_id,"observed_at":now.isoformat()}
+
+
+@router.get(PROFILE_PATH+"/transaction-suite")
+def sandbox_transaction_suite_history(merchant_id: str, application_id: str, environment: profiles.Environment,
+                                      db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    from providers.iveri.sandbox_suite import SUITE_VERSION, CASE_NAMES
+    _suite_scope(db,merchant_id,application_id,environment)
+    rows=db.scalars(select(AuditLog).where(AuditLog.merchant_id==merchant_id,
+        AuditLog.resource_id==application_id,AuditLog.resource_type=="iveri_environment_profile",
+        AuditLog.action==SUITE_ACTION).order_by(AuditLog.created_at.desc(),AuditLog.id.desc()).limit(20)).all()
+    history=[]
+    for row in rows:
+        meta=row.metadata_json
+        if (not isinstance(meta,dict) or meta.get("source")!="offline_fixture"
+                or meta.get("environment")!="sandbox" or meta.get("suite_version")!=SUITE_VERSION
+                or meta.get("network_request_sent") is not False
+                or type(meta.get("passed")) is not int or meta.get("total")!=len(CASE_NAMES)
+                or not 0<=meta["passed"]<=len(CASE_NAMES)):
+            continue
+        stamp=row.created_at
+        if stamp.tzinfo is None:
+            stamp=stamp.replace(tzinfo=timezone.utc)
+        history.append({"audit_id":row.id,"observed_at":stamp.isoformat(),
+            "passed":meta["passed"],"total":len(CASE_NAMES),"suite_version":SUITE_VERSION})
+    return {"source":"offline_fixture","environment":"sandbox","history":history,
+        "network_request_sent":False,"provider_certified":False,"execution_authorized":False,
+        "dispatch_enabled":False,"posting_enabled":False,"live_enabled":False}
