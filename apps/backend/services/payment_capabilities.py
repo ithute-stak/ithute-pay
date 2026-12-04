@@ -1,8 +1,25 @@
 """Read-only platform capability discovery; not merchant execution authorization."""
+from sqlalchemy import select
+from database.models import ProviderConfiguration
+from providers.iveri.credential_binding import open_credentials
 from .payment_methods import payment_method_catalog, payout_provider_catalog
 
 
-def payment_capabilities(db, *, currency: str, environment: str):
+def payment_capabilities(db, *, currency: str, environment: str, merchant_id: str, application_id: str):
+    row = db.scalar(select(ProviderConfiguration).where(
+        ProviderConfiguration.merchant_id == merchant_id,
+        ProviderConfiguration.application_id == application_id,
+        ProviderConfiguration.provider == 'iveri',
+        ProviderConfiguration.environment == 'sandbox',
+        ProviderConfiguration.mode == 'disabled',
+        ProviderConfiguration.enabled.is_(False)))
+    local_configured = False
+    if environment == 'test' and row is not None and row.api_key_ciphertext:
+        try:
+            open_credentials(row.api_key_ciphertext,merchant_id=merchant_id,application_id=application_id)
+            local_configured = True
+        except ValueError:
+            pass
     # Existing public catalogs describe platform gateway configuration, not
     # application-specific routing, credentials, KYC or settlement authority.
     collection = bool(payment_method_catalog(db,currency)["methods"])
@@ -14,7 +31,7 @@ def payment_capabilities(db, *, currency: str, environment: str):
         return {"operation":name,"endpoint":path,"implementation":implementation,
                 "platform_catalog_available":False,"execution_authorized":False}
     return {"schema_version":"1.0","currency":currency,"application_environment":environment,
-            "discovery_only":True,"providers":[
+            "discovery_only":True,"merchant_id":merchant_id,"application_id":application_id,"providers":[
         {"provider":"mpesa","payment_method":"mobile_money","operations":[
             operation("collection","/api/v1/payment-intents",collection),
             operation("payout","/api/v1/payouts",payout),
@@ -30,4 +47,4 @@ def payment_capabilities(db, *, currency: str, environment: str):
             card("pos","incomplete"),card("payout","not_supported"),
             card("transfer","not_supported"),card("status","offline_foundation")],
             "dispatch_enabled":False,"posting_enabled":False,"live_enabled":False,
-            "currency_certified":False}]}
+            "local_test_credentials_configured":local_configured,"currency_certified":False}]}
