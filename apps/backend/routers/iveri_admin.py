@@ -144,3 +144,11 @@ def prepare_draft(merchant_id: str, application_id: str, draft_id: str, data: Pr
     except ValueError:
         db.rollback()
         raise HTTPException(409, "Test preparation unavailable or conflicting terms") from None
+
+
+@router.get("/merchants/{merchant_id}/applications/{application_id}/readiness")
+def readiness(merchant_id: str, application_id: str, db: Session = Depends(get_db),
+              user: User = Depends(_network_admin)):
+    from providers.iveri.readiness import sandbox_readiness
+    _application(db, merchant_id, application_id)
+    return sandbox_readiness(db, merchant_id=merchant_id, application_id=application_id)
