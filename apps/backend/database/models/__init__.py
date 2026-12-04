@@ -1,3 +1,4 @@
+from database.models.card_consent import CardConsent
 from database.models.payment_token import PaymentToken
 from database.models.customer import PaymentCustomer
 from database.models.collection import CollectionDraft
@@ -51,6 +52,7 @@ from database.models.user import User
 from database.models.webhook import Event, WebhookDelivery, WebhookEndpoint
 
 __all__ = [
+    'CardConsent',
     'PaymentToken',
     'PaymentCustomer',
     'CollectionDraft',
