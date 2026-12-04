@@ -16,6 +16,7 @@ import {
   Settings2,
   ShieldCheck,
   Smartphone,
+  WalletCards,
   Sparkles,
   X,
 } from "lucide-react";
@@ -76,6 +77,13 @@ const PROVIDER_CATALOGUE: ProviderCatalogueItem[] = [
     description: "Lesotho M-Pesa gateway. Live operations are restricted to the products enabled for the configured M-Pesa application.",
   },
 
+  {
+    id: "iveri",
+    name: "iVeri / Nedbank",
+    category: "Card payments",
+    country: "Lesotho",
+    description: "Independent sandbox and production configuration, offline operations and certification. Financial dispatch locked.",
+  },
 ];
 
 const PROVIDER_OPTIONS: Array<{
@@ -137,7 +145,8 @@ function defaultsFor(provider: ProviderKey, environment: string) {
   };
 }
 
-function providerIcon(_item: ProviderCatalogueItem) {
+function providerIcon(item: ProviderCatalogueItem) {
+  if (item.id === "iveri") return <WalletCards className="h-5 w-5" />;
   return <Smartphone className="h-5 w-5" />;
 }
 
@@ -197,6 +206,7 @@ export default function Page() {
   }
 
   function environmentState(item: ProviderCatalogueItem, environment: "sandbox" | "production") {
+    if (item.id === "iveri") return "Review staged profiles";
     if (item.roadmap) return "Adapter not implemented";
     const row = rowsFor(item).find((candidate: any) => candidate.environment === environment);
     if (!row) return "Not configured";
@@ -205,6 +215,7 @@ export default function Page() {
   }
 
   function overallState(item: ProviderCatalogueItem) {
+    if (item.id === "iveri") return { label: "Dispatch locked", className: "bg-amber-50 text-amber-700" };
     if (item.roadmap) return { label: "Not integrated", className: "bg-slate-100 text-slate-600" };
     const rows = rowsFor(item);
     const active = rows.find((row: any) => row.active);
@@ -353,7 +364,7 @@ export default function Page() {
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <h2 className="text-lg font-bold text-[#082b4d]">Available payment rails</h2>
-              <p className="mt-1 text-sm text-slate-500">Lesotho rails are shown first. Roadmap providers remain visible until a production adapter is available.</p>
+              <p className="mt-1 text-sm text-slate-500">M-Pesa has its own gateway configuration. iVeri uses separate encrypted environment profiles and remains non-executable.</p>
             </div>
             <div className="flex flex-wrap gap-2">
               <Button asChild size="sm" variant="secondary"><Link href="/dashboard/testing">Open test lab</Link></Button>
@@ -395,6 +406,7 @@ export default function Page() {
                     <div className="mt-auto flex items-center justify-between gap-3 border-t border-slate-100 pt-4">
                       <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">{item.country}</p>
                       <div className="flex gap-2">
+                            {item.id === "iveri" ? <Button asChild size="sm" variant="secondary"><Link href="/dashboard/providers/iveri/environment-profiles">Configure iVeri</Link></Button> : <>
                             {!item.roadmap && (
                               <Button type="button" size="sm" variant="ghost" onClick={() => setActiveTab("environments")}>Environments</Button>
                             )}
@@ -407,6 +419,7 @@ export default function Page() {
                             >
                               {item.roadmap ? "Roadmap" : "Configure"}
                             </Button>
+                            </>}
                       </div>
                     </div>
                   </CardContent>
