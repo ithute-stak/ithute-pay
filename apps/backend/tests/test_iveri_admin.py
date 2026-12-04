@@ -41,12 +41,16 @@ def test_admin_credential_lifecycle(monkeypatch):
             "digest_secret":"synthetic-secret-not-real"}
     with TestClient(app) as client:
         readiness_url = url + "/readiness"
+        release_url = url + "/release-assessment"
         actor.role = "developer"
         assert client.put(url, json=data).status_code == 403
         assert client.get(readiness_url).status_code == 403
+        assert client.get(release_url).status_code == 403
         actor.role = "platform_admin"
         assert client.put(url.replace(aid,bid), json=data).status_code == 404
         assert client.get(readiness_url.replace(aid,bid)).status_code == 404
+        assert client.get(release_url.replace(aid,bid)).status_code == 404
+        assert not client.get(release_url).json()["local_configuration_ready"]
         initial = client.get(readiness_url)
         assert initial.status_code == 200 and initial.json()["local_ready"] is False
         assert initial.json()["checks"]["configuration_scope"] == "blocked"
@@ -111,6 +115,16 @@ def test_admin_credential_lifecycle(monkeypatch):
         assert checked["current_revision_evidence"]["lsl_currency_support"]=={"submitted":0,"reviewed":1,"rejected":0}
         assert checked["provider_certified"] is False and checked["test_transaction_authorized"] is False
         assert checked["external_requirements"]["lsl_currency_support"]=="unverified"
+        release=client.get(release_url)
+        assert release.status_code==200 and release.headers["cache-control"]=="no-store"
+        assessment=release.json()
+        assert assessment["local_configuration_ready"] and assessment["local_blockers"]==[]
+        assert assessment["release_decision"]=="no_go"
+        assert all(assessment[k] is False for k in ("provider_certified","test_transaction_authorized","dispatch_enabled","posting_enabled","live_enabled"))
+        blockers={b["requirement"]:b for b in assessment["external_blockers"]}
+        assert len(blockers)==12 and all(b["externally_verified"] is False for b in blockers.values())
+        assert blockers["lsl_currency_support"]["internal_state"]=="internally_reviewed_only"
+        assert all(v not in release.text for v in data.values())
         with Session(engine) as db:
             db.get(Application,aid).status="inactive"
             db.commit()
@@ -133,6 +147,7 @@ def test_admin_credential_lifecycle(monkeypatch):
             assert row.service_provider_code is None and row.origin is None and row.public_key is None
         assert client.get(cert_url).json()[0]["current_revision"] is False
         assert client.get(readiness_url).json()["current_revision_evidence"]["lsl_currency_support"]=={"submitted":0,"reviewed":0,"rejected":0}
+        assert next(b for b in client.get(release_url).json()["external_blockers"] if b["requirement"]=="lsl_currency_support")["internal_state"]=="evidence_missing"
         assert client.get(readiness_url).json()["external_requirements"]["lsl_currency_support"] == "unverified"
         assert client.delete(url).json()["has_credentials"] is False
         assert client.post(cert_url,json=evidence).status_code == 409
