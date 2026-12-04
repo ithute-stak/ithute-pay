@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 from database.base import Base
 from database.config.config import settings
-from database.models import Merchant,Application,ProviderConfiguration,GatewayProviderConfiguration,JournalEntry
+from database.models import Merchant,Application,AuditLog,ProviderConfiguration,GatewayProviderConfiguration,JournalEntry
 from database.models.iveri import IVeriEnvironmentProfile
 from database.session import get_db
 from core.access_control import get_current_active_user
@@ -42,10 +42,49 @@ def test_staged_profiles(monkeypatch):
           "callback_url":"https://merchant.example/notify","three_ds_return_url":"https://merchant.example/return",
           "reporting":{"user_group":"12345","username":"report-fixture","password":"report-secret",
                        "acquirer":"Nedbank","merchant_usn":"0012345"}}
+    from providers.iveri import connectivity_probe
+    calls=[]
+    def fake_probe():
+        calls.append("HEAD")
+        return connectivity_probe.ProbeResult("https_reachable",405)
+    monkeypatch.setattr(connectivity_probe,"tls_probe",fake_probe)
+    probe_url=test+"/transport-probe"
+    confirm={"confirm_transport_only":True}
     with TestClient(api) as client:
         actor.role="developer"
         assert client.get(live).status_code==403
+        assert client.post(probe_url,json=confirm).status_code==403
         actor.role="platform_admin"
+        assert client.post(path(aid,"production")+"/transport-probe",json=confirm).status_code==404
+        assert client.post(path(aid,"sandbox",oid)+"/transport-probe",json=confirm).status_code==404
+        assert client.post(probe_url,json={**confirm,"url":"https://private-sentinel.invalid"}).status_code==422
+        assert client.post(probe_url,json={"confirm_transport_only":False}).status_code==422
+        assert calls==[]
+        # Reachability works before credentials are provisioned; not authentication.
+        response=client.post(probe_url,json=confirm)
+        assert response.status_code==200,response.text
+        evidence=response.json()
+        assert evidence["environment"]=="sandbox" and evidence["shared_gateway"] is True
+        assert evidence["transport_reachable"] is True and evidence["http_status"]==405
+        assert evidence["method"]=="HEAD" and evidence["endpoint"]=="https://portal.nedsecure.co.za/api/transactions"
+        assert all(evidence[k] is False for k in ("authentication_verified","provider_certified","execution_authorized","dispatch_enabled","posting_enabled","live_enabled"))
+        assert response.headers["cache-control"]=="no-store"
+        assert client.post(live+"/transport-probe",json=confirm).status_code==429
+        assert calls==["HEAD"]
+        with Session(engine) as db:
+            audit=db.get(AuditLog,evidence["audit_id"])
+            assert audit.metadata_json["outcome"]=="https_reachable"
+            assert audit.metadata_json["http_status"]==405
+            assert audit.metadata_json["environment"]=="sandbox"
+            assert db.scalar(select(func.count()).select_from(IVeriEnvironmentProfile))==0
+            from datetime import timedelta
+            audit.created_at-=timedelta(minutes=2)
+            db.commit()
+        monkeypatch.setattr(connectivity_probe,"tls_probe",lambda:connectivity_probe.ProbeResult("transport_unavailable"))
+        failed=client.post(live+"/transport-probe",json=confirm)
+        assert failed.status_code==200,failed.text
+        assert failed.json()["transport_reachable"] is False and failed.json()["http_status"] is None
+        assert failed.json()["environment"]=="production" and failed.json()["live_enabled"] is False
         initial=client.get(test).json()
         assert initial["state"]=="not_configured"
         assert initial["local_checks"]["dedicated_encryption_key"]=="pass"
