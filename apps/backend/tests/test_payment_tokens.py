@@ -210,3 +210,70 @@ def test_token_security(monkeypatch):
         with pytest.raises(ValueError):
             inspect_bound_collection(db,**bound)
     engine.dispose()
+
+
+def test_durable_loan_hold(monkeypatch):
+    from datetime import date
+    from sqlalchemy import select,func
+    from database.models.collection import LoanRepaymentHold
+    from database.schemas.collections import LoanRepaymentPreview
+    from services.loan_repayment_holds import reserve_loan_fixture,list_loan_holds
+    monkeypatch.setattr(settings,"DATA_ENCRYPTION_KEY","synthetic-test-encryption-key-only-12345")
+    engine=create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    day=date(2026,12,4)
+    with Session(engine) as db:
+        merchant=Merchant(name="Loan fixture",slug="loan-hold-fixture")
+        db.add(merchant);db.flush()
+        app=Application(merchant_id=merchant.id,name="Loan test",environment="test")
+        db.add(app);db.flush()
+        scope=dict(merchant_id=merchant.id,application_id=app.id)
+        customer=register_customer(db,**scope,key="fixture-customer",external_reference="fixture-customer")
+        creds=DigestCredentials(IVeriTestConfig("11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222"),"synthetic-secret")
+        db.add(ProviderConfiguration(**scope,provider="iveri",environment="sandbox",mode="disabled",
+            enabled=False,api_key_ciphertext=seal_credentials(creds,**scope)))
+        db.flush()
+        token=register_fixture(db,**scope,customer_id=customer.id,
+            token=CardToken("33333333-3333-4333-8333-333333333333","1234........5678","1229"))
+        consent=register_consent_fixture(db,**scope,customer_id=customer.id,public_token=token.public_token,
+            reference="fixture-loan-consent",evidence_sha256="a"*64,maximum_minor=1000,
+            starts_on=day,ends_on=date(2027,12,4),frequency="monthly")
+        def prepare(due,ref):
+            installment=plan_installment(db,**scope,customer_id=customer.id,consent_id=consent.id,
+                due_on=due,amount_minor=750)
+            draft=create_collection_draft(db,**scope,key=ref,request=CollectionRequest.model_validate({
+                "amount":"7.50","reference":ref,"instrument":{"type":"card",
+                "customer_id":customer.id,"payment_token":token.public_token}}))
+            return installment,draft
+        item,draft=prepare(day,"fixture-one")
+        snapshot=LoanRepaymentPreview.model_validate(dict(loan_reference="fixture-loan",
+            installment_reference="fixture-one",snapshot_version=1,currency="LSL",
+            outstanding_minor=750,installment_remaining_minor=1000,requested_minor=1000,
+            mandate_remaining_minor=1500,mandate_maximum_minor=1000,partial_amount_allowed=True,
+            prior_attempt="none",mandate_state="active",due_on=day.isoformat(),confirm_synthetic_only=True))
+        args=dict(**scope,installment_id=item.id,draft_id=draft.id,snapshot=snapshot,today=day,expected_version=0)
+        with pytest.raises(ValueError):
+            reserve_loan_fixture(db,**{**args,"merchant_id":"other"})
+        result=reserve_loan_fixture(db,**args)
+        assert result["amount_minor"]==750 and result["state"]=="held"
+        assert not any(result[k] for k in ("balance_verified","mandate_verified","dispatch_enabled",
+            "posting_enabled","execution_authorized","retry_authorized"))
+        assert item.state=="reserved"
+        with pytest.raises(ValueError):
+            reserve_loan_fixture(db,**args)
+        later=date(2027,1,4)
+        second,second_draft=prepare(later,"fixture-two")
+        changed=LoanRepaymentPreview.model_validate({**snapshot.model_dump(),"due_on":later.isoformat(),
+            "installment_reference":"fixture-two","snapshot_version":2})
+        with pytest.raises(ValueError):
+            reserve_loan_fixture(db,**{**args,"installment_id":second.id,"draft_id":second_draft.id,
+                "snapshot":changed,"today":later})
+        assert second.state=="planned"
+        db.commit()
+    with Session(engine) as db:
+        assert list_loan_holds(db,**scope)==[result]
+        assert db.scalar(select(func.count()).select_from(LoanRepaymentHold))==1
+        with pytest.raises(ValueError):
+            list_loan_holds(db,**{**scope,"merchant_id":"other"})
+    engine.dispose()
