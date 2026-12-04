@@ -67,3 +67,6 @@ api_router.include_router(payment_capabilities_router)
 
 from routers.collections import router as collections_router
 api_router.include_router(collections_router)
+
+from routers.customers import router as customers_router
+api_router.include_router(customers_router)
