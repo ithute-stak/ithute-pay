@@ -39,3 +39,19 @@ class CardPOSSale(Base, TimestampMixin):
         CheckConstraint("amount_minor BETWEEN 1 AND 9999999999 AND terminal_version >= 0 AND currency = 'LSL'",name="ck_card_pos_sale_terms"),
         CheckConstraint("state = 'blocked'",name="ck_card_pos_sale_state"),
     )
+
+
+class CardPOSFeeSnapshot(Base, TimestampMixin):
+    __tablename__="card_pos_fee_snapshots"
+    sale_id: Mapped[str]=mapped_column(ForeignKey("card_pos_sales.id",ondelete="RESTRICT"),primary_key=True)
+    principal_minor: Mapped[int]=mapped_column(BigInteger,nullable=False)
+    provider_cost_minor: Mapped[int]=mapped_column(BigInteger,nullable=False)
+    commission_minor: Mapped[int]=mapped_column(BigInteger,nullable=False)
+    agreement_id: Mapped[str | None]=mapped_column(ForeignKey("iveri_agreements.id",ondelete="RESTRICT"),nullable=True)
+    agreement_version: Mapped[int | None]=mapped_column(Integer,nullable=True)
+    source: Mapped[str]=mapped_column(String(24),nullable=False,default="offline_fixture")
+    __table_args__=(
+        CheckConstraint("principal_minor BETWEEN 1 AND 9999999999 AND provider_cost_minor >= 0 AND commission_minor >= 0 AND provider_cost_minor + commission_minor <= principal_minor",name="ck_pos_fee_amounts"),
+        CheckConstraint("(agreement_id IS NULL AND agreement_version IS NULL) OR (agreement_id IS NOT NULL AND agreement_version IS NOT NULL AND agreement_version > 0)",name="ck_pos_fee_agreement"),
+        CheckConstraint("source = 'offline_fixture'",name="ck_pos_fee_source"),
+    )
