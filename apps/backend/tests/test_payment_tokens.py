@@ -1,4 +1,8 @@
 import pytest
+from services.card_installment_fees import freeze_installment_fee
+from providers.iveri.commission_reporting import commission_statement
+from datetime import timezone
+from zoneinfo import ZoneInfo
 from services.card_pos_fees import freeze_pos_fee, fee_payload
 from database.models.collection import CollectionTokenBinding
 from services.card_pos import register_terminal_fixture, prepare_sale, revoke_terminal, preview_pos_fee
@@ -141,11 +145,30 @@ def test_token_security(monkeypatch):
         assert len(result["items"])==1
         assert prepare_due(db,**scope,today=date(2026,12,4))["items"]==[]
         assert future.state=="planned"
+        fee_args=dict(**scope,installment_id=installment.id,provider_cost_minor=5)
+        batch_fee=freeze_installment_fee(db,**fee_args)
+        assert batch_fee.operation=="batch" and batch_fee.commission_minor==10
+        assert batch_fee.batch_item_id is not None
+        assert freeze_installment_fee(db,**fee_args).installment_id==installment.id
+        with pytest.raises(ValueError):
+            freeze_installment_fee(db,**{**fee_args,"provider_cost_minor":6})
+        with pytest.raises(ValueError):
+            freeze_installment_fee(db,**{**fee_args,"merchant_id":"wrong"})
+        assert prepare_due(db,**scope,today=date(2027,1,4))["items"][0]["state"]=="reserved"
+        recurring_fee=freeze_installment_fee(db,**scope,installment_id=future.id,provider_cost_minor=5)
+        assert recurring_fee.operation=="recurring" and recurring_fee.batch_item_id is None
+        assert recurring_fee.commission_minor==10
+        stamp=batch_fee.created_at
+        local_day=(stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)).astimezone(ZoneInfo("Africa/Maseru")).date()
+        report=commission_statement(db,**scope,starts_on=local_day,ends_on=local_day)
+        assert sorted(x["operation"] for x in report["lines"])==["batch","pos","recurring"]
+        assert report["billable_minor"]==0 and report["recognized_revenue_minor"]==0
         with pytest.raises(ValueError):
             reserve_installment(db,**scope,installment_id=installment.id,draft_id=draft.id,
                 today=date(2026,12,4),expected_version=0)
         cancel_installment(db,**args,installment_id=installment.id,expected_version=1)
         assert installment.state=="cancelled"
+        assert freeze_installment_fee(db,**fee_args).operation=="batch"
         revoke_consent_fixture(db,**args,consent_id=consent.id,expected_version=0)
         assert discover_due(db,**scope,today=date(2027,1,4))==[]
         with pytest.raises(ValueError):
