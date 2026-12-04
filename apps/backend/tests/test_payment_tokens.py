@@ -1,4 +1,9 @@
 import pytest
+from datetime import date
+from database.schemas.collections import CollectionRequest
+from services.collection_drafts import create_collection_draft
+from services.collection_binding import inspect_bound_collection
+from services.card_consents import register_consent_fixture,inspect_consent_fixture,revoke_consent_fixture
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from database.base import Base
@@ -35,6 +40,20 @@ def test_token_security(monkeypatch):
         assert register_fixture(db,**args,token=token).id==row.id
         lookup=dict(**args,public_token=row.public_token)
         assert resolve_fixture(db,**lookup)==token
+        draft=create_collection_draft(db,**scope,key="collection-one",request=CollectionRequest.model_validate({
+            "amount":"10.00","reference":"collection-one","instrument":{"type":"card",
+            "customer_id":c.id,"payment_token":row.public_token}}))
+        bound=dict(**scope,draft_id=draft.id)
+        assert inspect_bound_collection(db,**bound)["execution_authorized"] is False
+        consent=register_consent_fixture(db,**lookup,reference="consent-one",evidence_sha256="a"*64,
+            maximum_minor=1000,starts_on=date(2026,12,1),ends_on=date(2027,12,1),frequency="monthly")
+        inspection=dict(**bound,consent_id=consent.id,due_on=date(2026,12,4))
+        assert inspect_consent_fixture(db,**inspection)["consent_verified"] is False
+        with pytest.raises(ValueError):
+            inspect_consent_fixture(db,**{**inspection,"due_on":date(2028,1,1)})
+        revoke_consent_fixture(db,**args,consent_id=consent.id,expected_version=0)
+        with pytest.raises(ValueError):
+            inspect_consent_fixture(db,**inspection)
         assert token.transaction_index not in row.ciphertext
         assert token.masked_pan not in str(token_payload(row))
         assert token_payload(row)["payment_enabled"] is False
@@ -59,4 +78,6 @@ def test_token_security(monkeypatch):
         with pytest.raises(ValueError):
             revoke_fixture(db,**lookup,expected_version=0)
         assert row.state=="revoked"
+        with pytest.raises(ValueError):
+            inspect_bound_collection(db,**bound)
     engine.dispose()
