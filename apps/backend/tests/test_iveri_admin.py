@@ -1,4 +1,6 @@
 import json
+import pytest
+from sqlalchemy.exc import IntegrityError
 from types import SimpleNamespace
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -79,15 +81,13 @@ def test_admin_credential_lifecycle(monkeypatch):
         with Session(engine) as db:
             row = db.scalar(select(ProviderConfiguration))
             row.api_key_ciphertext = original
+            db.commit()
             row.enabled = True
-            db.commit()
-        assert client.get(url).json()["configuration_isolated"] is False
-        unsafe = client.get(readiness_url).json()
-        assert unsafe["local_ready"] is False and unsafe["checks"]["dispatch_disabled"] == "blocked"
-        with Session(engine) as db:
-            row = db.scalar(select(ProviderConfiguration))
-            row.enabled = False
-            db.commit()
+            with pytest.raises(IntegrityError):
+                db.commit()
+            db.rollback()
+        assert client.get(url).json()["configuration_isolated"] is True
+        assert client.get(readiness_url).json()["checks"]["dispatch_disabled"] == "pass"
         with monkeypatch.context() as patch:
             patch.setattr(settings,"DATA_ENCRYPTION_KEY","")
             no_key = client.get(readiness_url).json()
