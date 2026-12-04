@@ -1,6 +1,6 @@
 """Offline tokenized card contract; no network, storage or payment authority."""
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import Decimal, localcontext
 import re
 from uuid import UUID
 
@@ -11,10 +11,12 @@ from .contracts import test_envelope as _envelope
 def minor_units(amount: Decimal) -> str:
     if not isinstance(amount, Decimal) or not amount.is_finite() or not 0 < amount <= Decimal("99999999.99"):
         raise ValueError("Invalid payment amount")
-    scaled = amount * 100
-    if scaled != scaled.to_integral_value():
-        raise ValueError("Fractional minor units are not supported")
-    return str(int(scaled))
+    with localcontext() as ctx:
+        ctx.prec = 32
+        scaled = amount * 100
+        if scaled != scaled.to_integral_value():
+            raise ValueError("Fractional minor units are not supported")
+        return str(int(scaled))
 
 
 def _guid(value: str) -> str:
@@ -42,10 +44,12 @@ def build_tokenized_cit(config: IVeriTestConfig, token: CardToken, *,
                         amount: Decimal, currency: str, reference: str,
                         trace: str) -> dict:
     """Offline non-3DS CIT fixture only; never dispatch without approval."""
+    if type(config) is not IVeriTestConfig or config.live_enabled is not False or type(token) is not CardToken:
+        raise ValueError("Validated test configuration and token required")
     if currency not in {"LSL", "ZAR"}:
         raise ValueError("Unsupported development currency")
     for value in (reference, trace):
-        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", value):
+        if not isinstance(value,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", value):
             raise ValueError("Invalid transaction reference")
     result = _envelope(config.certificate_id, config.test_application_id, "Debit", {})
     result["Transaction"].update({
@@ -84,7 +88,7 @@ def classify_debit(request: dict, response: dict) -> CardEvidence:
                 return CardEvidence("unknown")
         result = received["Result"]
         code = result["Code"]
-        if not isinstance(code, str) or not re.fullmatch(r"[0-9]{1,3}", code):
+        if not isinstance(code, str) or not re.fullmatch(r"[0-9]{1,3}", code) or result["Status"] not in ("-1","0","1"):
             return CardEvidence("unknown")
         if result["Status"] != "0" or code != "0":
             return CardEvidence("review_required", code)
