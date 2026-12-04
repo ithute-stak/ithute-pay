@@ -52,3 +52,23 @@ before applying a repayment to a loan. Do not apply a preview response as paymen
 
 No production authorization or automatic card probing/retry is provided here. This endpoint
 is a synthetic contract rehearsal only.
+
+
+## Offline reconciliation rehearsal
+
+The internal `providers.iveri.loan_reconciliation.OfflineLoanReconciliation` store
+uses only an isolated rehearsal SQLite database. It binds a synthetic attempt to
+an opaque loan and installment reference, application, merchant, exact principal,
+merchant reference and trace before inspecting an iVeri notification fixture.
+
+The parser does not authenticate the provider. Matching notifications are recorded
+as unverified observations, identical notifications are deduplicated across
+restarts, and conflicting identities are quarantined. A hypothetical principal
+allocation is withheld when the evidence is unresolved or conflicted, or when
+principal exceeds the lender snapshot's outstanding installment or loan balance.
+No actual customer balance is updated. The preview is not a settlement event.
+
+Provider callback authentication, a certified payment evidence contract,
+persistent production idempotency, verified LoanHub ownership and settlement
+integration remain separate release requirements. Do not expose this internal
+fixture store as a public callback route or reuse its database for live records.
