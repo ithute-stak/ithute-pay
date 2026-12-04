@@ -1,7 +1,7 @@
 """Administrative configuration only. Does not enable routing or issue API keys."""
 from uuid import UUID
 from decimal import Decimal
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, SecretStr, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from database.config.config import settings
-from database.models import Application, Merchant, ProviderConfiguration, User
+from database.models import Application, AuditLog, Merchant, ProviderConfiguration, User
 from database.session import get_db
 from routers.merchant_network_admin import _network_admin
 from providers.iveri.credential_binding import seal_credentials, open_credentials, credential_revision
@@ -326,3 +326,66 @@ def revoke_environment_profile(merchant_id: str, application_id: str, environmen
     except ValueError:
         db.rollback()
         raise HTTPException(409,"Profile unavailable or stale") from None
+
+
+# This is a shared gateway transport diagnostic, not a credential or payment test.
+class TransportProbeRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    confirm_transport_only: Literal[True]
+
+
+@router.post(PROFILE_PATH+"/transport-probe")
+def probe_environment_transport(merchant_id: str, application_id: str, environment: profiles.Environment,
+                                data: TransportProbeRequest, db: Session=Depends(get_db),
+                                user: User=Depends(_network_admin)):
+    from providers.iveri import connectivity_probe
+    from providers.iveri.contracts import NEDBANK_PORTAL, TRANSACTION_PATH
+
+    # Reserve one attempt per merchant per minute across both environments.
+    # The scope locks serialize reservations on PostgreSQL; commit before I/O.
+    action="iveri.environment_transport.probe"
+    try:
+        profiles.scope(db,merchant_id,application_id,environment)
+    except LookupError:
+        db.rollback()
+        raise HTTPException(404,"Application unavailable") from None
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409,"Profile scope unavailable") from None
+    now=datetime.now(timezone.utc)
+    recent=db.scalar(select(AuditLog.id).where(AuditLog.merchant_id==merchant_id,
+        AuditLog.action==action,AuditLog.created_at>=now-timedelta(seconds=60)).limit(1))
+    if recent:
+        db.rollback()
+        raise HTTPException(429,"Transport probe cooldown; retry after one minute",headers={"Retry-After":"60"})
+    audit=write_audit(db,actor_type="user",actor_id=str(user.id),action=action,
+        resource_type="iveri_environment_transport",resource_id=application_id,merchant_id=merchant_id,
+        metadata={"environment":environment,"method":"HEAD","outcome":"started"})
+    audit_id=audit.id
+    db.commit()
+
+    # No credentials, user-defined endpoint, redirects, request body or payment commands.
+    try:
+        result=connectivity_probe.tls_probe()
+        code=result.http_status
+        if result.outcome=="https_reachable" and type(code) is int and 200<=code<=599:
+            outcome="https_reachable"
+        else:
+            outcome="transport_unavailable"
+            code=None
+    except Exception:
+        outcome="transport_unavailable"
+        code=None
+    observed_at=datetime.now(timezone.utc).isoformat()
+    audit=db.get(AuditLog,audit_id)
+    if audit is None:
+        raise HTTPException(500,"Transport evidence unavailable")
+    audit.metadata_json={"environment":environment,"method":"HEAD","outcome":outcome,
+        "http_status":code,"observed_at":observed_at,"authentication_verified":False}
+    db.commit()
+    return {"schema_version":1,"environment":environment,"shared_gateway":True,
+        "endpoint":NEDBANK_PORTAL+TRANSACTION_PATH,"method":"HEAD","outcome":outcome,
+        "http_status":code,"observed_at":observed_at,"audit_id":audit_id,
+        "transport_reachable":outcome=="https_reachable","authentication_verified":False,
+        "provider_certified":False,"execution_authorized":False,"dispatch_enabled":False,
+        "posting_enabled":False,"live_enabled":False}
