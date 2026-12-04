@@ -2,7 +2,8 @@
 from decimal import Decimal
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
-from database.models import CollectionDraft, Application, Merchant
+from database.models import CollectionDraft, Application, Merchant, PaymentToken
+from database.models.collection import CollectionTokenBinding
 from .collection_contract import prepare_collection_contract
 
 
@@ -22,17 +23,27 @@ def create_collection_draft(db, *, merchant_id, application_id, key, request):
     terms=dict(reference=plan["reference"],fingerprint=plan["fingerprint"],provider=plan["provider"],
         payment_method=plan["payment_method"],amount_minor=int(Decimal(plan["amount"])*100),currency=plan["currency"])
     if row is None:
+        token_row=None
         if plan['provider']=='iveri':
             from .payment_tokens import resolve_fixture
             from database.schemas.collections import CollectionRequest
             instrument=CollectionRequest.model_validate(request.model_dump()).instrument
             resolve_fixture(db,merchant_id=merchant_id,application_id=application_id,
                             customer_id=str(instrument.customer_id),public_token=instrument.payment_token)
+            token_row=db.scalar(select(PaymentToken).where(PaymentToken.application_id==application_id,
+                PaymentToken.customer_id==str(instrument.customer_id),PaymentToken.public_token==instrument.payment_token))
+            if token_row is None:
+                raise ValueError('Token unavailable')
         try:
             with db.begin_nested():
                 row=model(application_id=application_id,idempotency_key=key,**terms)
                 db.add(row)
                 db.flush()
+                if token_row is not None:
+                    db.add(CollectionTokenBinding(draft_id=row.id,token_id=token_row.id,
+                        credential_revision=token_row.credential_revision,token_version=token_row.version,
+                        request_fingerprint=row.fingerprint))
+                    db.flush()
         except IntegrityError:
             row=db.scalar(lookup)
             if row is None:
