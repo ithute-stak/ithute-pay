@@ -49,10 +49,25 @@ function validSummary(value: Summary, environment: Environment): boolean {
     value.provider_certified === false && value.dispatch_enabled === false &&
     value.posting_enabled === false && value.live_enabled === false;
 }
+type TransportResult = {schema_version:1; environment:Environment; shared_gateway:true; endpoint:string; method:"HEAD";
+  outcome:"https_reachable"|"transport_unavailable"; http_status:number|null; observed_at:string; audit_id:string;
+  transport_reachable:boolean; authentication_verified:false; provider_certified:false; execution_authorized:false;
+  dispatch_enabled:false; posting_enabled:false; live_enabled:false};
+function validTransport(value:TransportResult,environment:Environment){
+  return !!value && value.schema_version===1 && value.environment===environment && value.shared_gateway===true &&
+    value.endpoint==="https://portal.nedsecure.co.za/api/transactions" && value.method==="HEAD" &&
+    typeof value.observed_at==="string" && Number.isFinite(Date.parse(value.observed_at)) && typeof value.audit_id==="string" &&
+    ((value.outcome==="https_reachable" && value.transport_reachable===true && typeof value.http_status==="number" &&
+      Number.isInteger(value.http_status) && value.http_status>=200 && value.http_status<=599) ||
+      (value.outcome==="transport_unavailable" && value.transport_reachable===false && value.http_status===null)) &&
+    value.authentication_verified===false && value.provider_certified===false && value.execution_authorized===false &&
+    value.dispatch_enabled===false && value.posting_enabled===false && value.live_enabled===false;
+}
 function EnvironmentPanel({ environment }: { environment: Environment }) {
   const [merchant,setMerchant] = useState("");
   const [application,setApplication] = useState("");
   const [summary,setSummary] = useState<Summary|null>(null);
+  const [transport,setTransport] = useState<TransportResult|null>(null);
   const [busy,setBusy] = useState(false);
   const [message,setMessage] = useState("");
   const [authentication,setAuthentication] = useState<"legacy"|"digest">("digest");
@@ -66,7 +81,7 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
     setReporting(false);
   }
   function clearScope() {
-    setSummary(null); setMessage(""); clearForm();
+    setSummary(null); setTransport(null); setMessage(""); clearForm();
   }
   async function run(action: "load" | "save" | "revoke", values?: FormData) {
     if (!scoped || inFlight.current || (action !== "load" && !summary)) return;
@@ -115,6 +130,21 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
       clearForm();setBusy(false);inFlight.current=false;
     }
   }
+  async function testTransport(){
+    if(!scoped||inFlight.current)return;
+    inFlight.current=true;setBusy(true);setTransport(null);setMessage("");
+    try{
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
+        "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/"+environment+"/transport-probe";
+      const response=await fetch(url,{method:"POST",credentials:"include",cache:"no-store",
+        headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},body:JSON.stringify({confirm_transport_only:true})});
+      if(!response.ok){setMessage(response.status===429?"Gateway probe cooldown. Retry after one minute.":"Transport probe rejected. Check application scope and administrator access.");return;}
+      const data:TransportResult=await response.json();
+      if(!validTransport(data,environment)){setMessage("Invalid diagnostic response.");return;}
+      setTransport(data);setMessage("Gateway transport diagnostic completed. Credentials and payment permissions are unverified.");
+    }catch{setMessage("Unable to complete transport diagnostic.");}
+    finally{setBusy(false);inFlight.current=false;}
+  }
   function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     if(!summary)return;
@@ -130,7 +160,17 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
       <label className="text-sm font-medium">Merchant ID<input className={field} value={merchant} disabled={busy} onChange={e=>{setMerchant(e.target.value);clearScope();}} autoComplete="off"/></label>
       <label className="text-sm font-medium">Internal {environment==="sandbox"?"test":"live"} application ID<input className={field} value={application} disabled={busy} onChange={e=>{setApplication(e.target.value);clearScope();}} autoComplete="off"/></label>
     </div>
-    <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void run("load")}>Load profile status</button>
+    <div className="flex flex-wrap gap-2">
+      <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void run("load")}>Load profile status</button>
+      <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void testTransport()}>Test gateway HTTPS</button>
+    </div>
+    {transport&&<section className="rounded-xl border border-border p-4 space-y-2" aria-label="Gateway transport diagnostic">
+      <h3 className="text-sm font-semibold">{transport.transport_reachable?"HTTPS reachable":"HTTPS unavailable"}</h3>
+      <p className="text-sm">{transport.endpoint} · HEAD{transport.http_status!==null?" · HTTP "+transport.http_status:""}</p>
+      <p className="text-sm">Observed {new Date(transport.observed_at).toLocaleString()} · Shared gateway, not an environment credential test.</p>
+      <p className="text-sm text-muted-foreground">{transport.transport_reachable?"An HTTP response confirms HTTPS reachability only; even 405 does not validate credentials.":"Check server DNS, TLS and outbound network access."} No payment instructions sent.</p>
+      <p className="text-xs break-all text-muted-foreground">Audit reference: {transport.audit_id}</p>
+    </section>}
     {message&&<p role="status" className="text-sm">{message}</p>}
     {summary&&<>
       <dl className="grid gap-2 rounded-xl border border-border p-3 text-sm md:grid-cols-2">
