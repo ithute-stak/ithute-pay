@@ -267,3 +267,62 @@ def release_assessment_route(merchant_id: str, application_id: str, db: Session 
     from providers.iveri.release_gate import release_assessment
     _application(db, merchant_id, application_id)
     return release_assessment(db,merchant_id=merchant_id,application_id=application_id)
+
+
+from providers.iveri import environment_profiles as profiles
+
+PROFILE_PATH="/merchants/{merchant_id}/applications/{application_id}/environment-profiles/{environment}"
+
+
+class RevokeProfile(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    expected_version: int=Field(gt=0,le=2147483646,strict=True)
+
+
+@router.get(PROFILE_PATH)
+def retrieve_profile(merchant_id: str, application_id: str, environment: profiles.Environment,
+                     db: Session=Depends(get_db), user: User=Depends(_network_admin)):
+    try:
+        row=profiles.scope(db,merchant_id,application_id,environment,active=False)
+        return profiles.summary(row,environment,merchant_id)
+    except LookupError:
+        raise HTTPException(404,"Application unavailable") from None
+    except ValueError:
+        raise HTTPException(409,"Profile unavailable") from None
+
+
+@router.put(PROFILE_PATH)
+def save_environment_profile(merchant_id: str, application_id: str, environment: profiles.Environment,
+                            data: profiles.ProfileInput, db: Session=Depends(get_db), user: User=Depends(_network_admin)):
+    try:
+        result=profiles.save_profile(db,merchant_id=merchant_id,application_id=application_id,environment=environment,data=data)
+        write_audit(db,actor_type="user",actor_id=str(user.id),action="iveri.environment_profile.staged",
+            resource_type="iveri_environment_profile",resource_id=application_id,merchant_id=merchant_id,
+            metadata={"environment":environment,"version":result["version"],"dispatch_enabled":False})
+        db.commit()
+        return result
+    except LookupError:
+        db.rollback()
+        raise HTTPException(404,"Application unavailable") from None
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409,"Profile rejected: check configuration, encryption and version") from None
+
+
+@router.post(PROFILE_PATH+"/revoke")
+def revoke_environment_profile(merchant_id: str, application_id: str, environment: profiles.Environment,
+                              data: RevokeProfile, db: Session=Depends(get_db), user: User=Depends(_network_admin)):
+    try:
+        result=profiles.revoke_profile(db,merchant_id=merchant_id,application_id=application_id,
+            environment=environment,expected_version=data.expected_version)
+        write_audit(db,actor_type="user",actor_id=str(user.id),action="iveri.environment_profile.revoked",
+            resource_type="iveri_environment_profile",resource_id=application_id,merchant_id=merchant_id,
+            metadata={"environment":environment,"version":result["version"]})
+        db.commit()
+        return result
+    except LookupError:
+        db.rollback()
+        raise HTTPException(404,"Application unavailable") from None
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409,"Profile unavailable or stale") from None
