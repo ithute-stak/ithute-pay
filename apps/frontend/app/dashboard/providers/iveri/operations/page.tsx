@@ -70,7 +70,7 @@ export default function OperationsPage(){
  }
  return <div className="w-full space-y-5">
   <PageHeader title="Nedbank / iVeri operations" description="Read-only operational evidence. No live payment monitoring or payment execution."/>
-  <div className="flex flex-wrap gap-4"><Link href="/dashboard/providers/iveri/environment-profiles" className="text-sm underline">Environment profiles</Link><Link href="/dashboard/providers/iveri/certification" className="text-sm underline">Certification evidence</Link><Link href="/dashboard/providers/iveri/settlements" className="text-sm underline">Settlement review</Link></div>
+  <div className="flex flex-wrap gap-4"><Link href="/dashboard/providers/iveri/collections" className="text-sm font-semibold underline">Manage collection holds</Link><Link href="/dashboard/providers/iveri/environment-profiles" className="text-sm underline">Environment profiles</Link><Link href="/dashboard/providers/iveri/certification" className="text-sm underline">Certification evidence</Link><Link href="/dashboard/providers/iveri/settlements" className="text-sm underline">Settlement review</Link></div>
   <form onSubmit={load} className="rounded-2xl border border-border bg-card p-4 space-y-3">
    <div className="grid gap-3 md:grid-cols-3">
     <label className="text-sm font-semibold">Environment<select className={field} value={environment} disabled={busy} onChange={e=>{setEnvironment(e.target.value as Environment);setApplication("");clear();}}><option value="sandbox">Sandbox / Test</option><option value="production">Production / Live</option></select></label>
