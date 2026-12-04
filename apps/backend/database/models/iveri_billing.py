@@ -9,6 +9,8 @@ class IVeriBillingPreview(Base, TimestampMixin):
     __tablename__="iveri_billing_previews"
     id: Mapped[str]=mapped_column(String(36),primary_key=True,default=uuid_str)
     application_id: Mapped[str]=mapped_column(ForeignKey("applications.id",ondelete="RESTRICT"),nullable=False)
+    revision: Mapped[int]=mapped_column(Integer,nullable=False,default=1)
+    supersedes_id: Mapped[str | None]=mapped_column(ForeignKey("iveri_billing_previews.id",ondelete="RESTRICT"),nullable=True,unique=True)
     starts_on: Mapped[date]=mapped_column(Date,nullable=False)
     ends_on: Mapped[date]=mapped_column(Date,nullable=False)
     evidence_sha256: Mapped[str]=mapped_column(String(64),nullable=False)
@@ -18,7 +20,8 @@ class IVeriBillingPreview(Base, TimestampMixin):
     billable_minor: Mapped[int]=mapped_column(BigInteger,nullable=False,default=0)
     state: Mapped[str]=mapped_column(String(16),nullable=False,default="preview")
     __table_args__=(
-        UniqueConstraint("application_id","starts_on",name="uq_iveri_billing_month"),
+        UniqueConstraint("application_id","starts_on","revision",name="uq_iveri_billing_month_revision"),
+        CheckConstraint("(revision = 1 AND supersedes_id IS NULL) OR (revision BETWEEN 2 AND 100 AND supersedes_id IS NOT NULL AND supersedes_id <> id)",name="ck_iveri_billing_revision"),
         CheckConstraint("ends_on >= starts_on AND quoted_count BETWEEN 0 AND 10000 AND quoted_commission_minor >= 0",name="ck_iveri_billing_terms"),
         CheckConstraint("state = 'preview' AND billable_minor = 0",name="ck_iveri_billing_blocked"),
     )
