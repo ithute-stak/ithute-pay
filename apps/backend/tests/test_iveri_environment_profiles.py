@@ -46,7 +46,14 @@ def test_staged_profiles(monkeypatch):
         actor.role="developer"
         assert client.get(live).status_code==403
         actor.role="platform_admin"
-        assert client.get(test).json()["state"]=="not_configured"
+        initial=client.get(test).json()
+        assert initial["state"]=="not_configured"
+        assert initial["local_checks"]["dedicated_encryption_key"]=="pass"
+        assert initial["local_checks"]["staged_profile"]=="blocked"
+        assert initial["local_checks"]["scope_bound_envelope"]=="blocked"
+        assert initial["local_checks"]["requested_products"]=="not_configured"
+        assert initial["activation_decision"]=="no_go"
+        assert all(value=="unverified" for value in initial["external_checks"].values())
         assert client.put(path(aid,"production"),json=data).status_code==404
         assert client.put(path(aid,"sandbox",oid),json=data).status_code==404
         assert client.put(test,json={**data,"live_enabled":True}).status_code==422
@@ -54,6 +61,14 @@ def test_staged_profiles(monkeypatch):
         r=client.put(test,json=data)
         assert r.status_code==200,r.text
         assert r.json()["version"]==1 and r.json()["configuration_valid"]
+        assessment=r.json()
+        assert assessment["assessment_schema"]==1
+        assert len(assessment["local_checks"])==9
+        assert all(v=="pass" for v in assessment["local_checks"].values())
+        assert len(assessment["external_checks"])==9
+        assert all(v=="unverified" for v in assessment["external_checks"].values())
+        assert assessment["activation_decision"]=="no_go"
+        assert assessment["authentication_verified"] is False and assessment["network_verified"] is False
         assert r.headers["cache-control"]=="no-store"
         for secret in (data["certificate_id"],data["provider_application_id"],data["digest_secret"],"report-secret","report-fixture"):
             assert secret not in r.text and secret not in client.get(test).text
@@ -79,5 +94,15 @@ def test_staged_profiles(monkeypatch):
             b=db.get(IVeriEnvironmentProfile,bid)
             a.ciphertext=b.ciphertext
             db.commit()
-        assert client.get(test).json()["configuration_valid"] is False
+        damaged=client.get(test).json()
+        assert damaged["configuration_valid"] is False
+        assert damaged["local_checks"]["scope_bound_envelope"]=="blocked"
+        assert damaged["local_checks"]["credential_format"]=="blocked"
+        assert damaged["activation_decision"]=="no_go"
+        with monkeypatch.context() as patch:
+            patch.setattr(settings,"DATA_ENCRYPTION_KEY","")
+            unavailable=client.get(live).json()
+            assert unavailable["local_checks"]["dedicated_encryption_key"]=="blocked"
+            assert unavailable["local_checks"]["scope_bound_envelope"]=="blocked"
+            assert unavailable["activation_decision"]=="no_go"
     engine.dispose()
