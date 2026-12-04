@@ -173,5 +173,5 @@ class IVeriEnvironmentProfile(Base, TimestampMixin):
     state: Mapped[str] = mapped_column(String(16),nullable=False,default="staged")
     __table_args__ = (
         CheckConstraint("environment IN ('sandbox','production')",name="ck_iveri_profile_environment"),
-        CheckConstraint("state = 'staged' AND version > 0",name="ck_iveri_profile_staged"),
+        CheckConstraint("version > 0 AND ((state = 'staged' AND ciphertext <> '') OR (state = 'revoked' AND ciphertext = ''))",name="ck_iveri_profile_staged"),
     )
