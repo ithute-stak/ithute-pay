@@ -11,7 +11,7 @@ from database.session import get_db
 from core.access_control import get_current_active_user
 from routers.iveri_admin import router
 from database.config.config import settings
-from services.crypto_service import decrypt_local_secret
+from services.crypto_service import decrypt_local_secret, encrypt_local_secret
 
 
 def test_admin_credential_lifecycle(monkeypatch):
@@ -38,10 +38,16 @@ def test_admin_credential_lifecycle(monkeypatch):
             "test_application_id":"22222222-2222-4222-8222-222222222222",
             "digest_secret":"synthetic-secret-not-real"}
     with TestClient(app) as client:
+        readiness_url = url + "/readiness"
         actor.role = "developer"
         assert client.put(url, json=data).status_code == 403
+        assert client.get(readiness_url).status_code == 403
         actor.role = "platform_admin"
         assert client.put(url.replace(aid,bid), json=data).status_code == 404
+        assert client.get(readiness_url.replace(aid,bid)).status_code == 404
+        initial = client.get(readiness_url)
+        assert initial.status_code == 200 and initial.json()["local_ready"] is False
+        assert initial.json()["checks"]["configuration_scope"] == "blocked"
         r = client.put(url, json={**data, "certificate_id":"invalid", "unexpected":"private-sentinel"})
         assert r.status_code == 422 and "private-sentinel" not in r.text
         r = client.put(url, json=data)
@@ -49,11 +55,42 @@ def test_admin_credential_lifecycle(monkeypatch):
         assert not r.json()["dispatch_enabled"] and r.json()["has_credentials"]
         assert data["digest_secret"] not in r.text
         assert r.headers["cache-control"] == "no-store"
+        readiness = client.get(readiness_url)
+        assert readiness.status_code == 200 and readiness.headers["cache-control"] == "no-store"
+        result = readiness.json()
+        assert result["local_ready"] is True
+        assert all(v == "pass" for v in result["checks"].values())
+        assert all(v == "unverified" for v in result["external_requirements"].values())
+        assert all(result[k] is False for k in ("network_ready","dispatch_enabled","posting_enabled","live_enabled"))
+        assert all(v not in readiness.text for v in data.values())
         with Session(engine) as db:
             row = db.scalar(select(ProviderConfiguration))
             assert not row.enabled and row.mode == "disabled"
             assert data["digest_secret"] not in row.api_key_ciphertext
             assert json.loads(decrypt_local_secret(row.api_key_ciphertext)) == {**data, "schema":1, "provider":"iveri", "environment":"sandbox", "merchant_id":mid, "application_id":aid}
             assert data["digest_secret"] not in str(db.scalar(select(AuditLog)).metadata_json)
+            original = row.api_key_ciphertext
+            unsealed = json.loads(decrypt_local_secret(original))
+            row.api_key_ciphertext = encrypt_local_secret(json.dumps({**unsealed,"merchant_id":"another-merchant"}))
+            db.commit()
+        bad = client.get(readiness_url).json()
+        assert bad["local_ready"] is False and bad["checks"]["scoped_credentials"] == "blocked"
+        with Session(engine) as db:
+            row = db.scalar(select(ProviderConfiguration))
+            row.api_key_ciphertext = original
+            row.enabled = True
+            db.commit()
+        unsafe = client.get(readiness_url).json()
+        assert unsafe["local_ready"] is False and unsafe["checks"]["dispatch_disabled"] == "blocked"
+        with Session(engine) as db:
+            row = db.scalar(select(ProviderConfiguration))
+            row.enabled = False
+            db.commit()
+        with monkeypatch.context() as patch:
+            patch.setattr(settings,"DATA_ENCRYPTION_KEY","")
+            no_key = client.get(readiness_url).json()
+            assert no_key["local_ready"] is False and no_key["checks"]["dedicated_encryption_key"] == "blocked"
         assert client.delete(url).json()["has_credentials"] is False
+        revoked = client.get(readiness_url).json()
+        assert revoked["local_ready"] is False and revoked["checks"]["scoped_credentials"] == "blocked"
     engine.dispose()
