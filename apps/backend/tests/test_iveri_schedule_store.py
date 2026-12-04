@@ -183,3 +183,27 @@ def test_partial_simulated_payment_stops_automatic_continuation(tmp_path):
     assert row["state"]=="review" and row["outstanding_minor"]==125000
     assert not queue_reserve(store,item_id="q-item-2",today=date(2027,2,28),expected_version=2)
     engine.dispose()
+
+
+def test_due_discovery_is_read_only_scoped_and_rechecked(tmp_path):
+    engine,store=queue_setup(tmp_path)
+    report=store.due_candidates(**SCOPE,today=DAY)
+    assert report["candidates"]==[{"item_id":"q-item-1","planned_minor":100000,
+        "expected_version":0,"due_on":DAY.isoformat()}]
+    assert report["source"]=="offline_fixture"
+    assert not any(report[k] for k in ("dispatch_enabled","posting_enabled","retry_authorized"))
+    assert store.due_candidates(**{**SCOPE,"merchant_id":"other"},today=DAY)["candidates"]==[]
+    assert store.due_candidates(**{**SCOPE,"customer_id":"other"},today=DAY)["candidates"]==[]
+    assert store.due_candidates(**SCOPE,today=date(2027,2,1))["candidates"]==[]
+    assert store.snapshot(**SCOPE)["version"]==0
+    assert queue_reserve(store)
+    assert store.due_candidates(**SCOPE,today=DAY)["candidates"]==[]
+    assert store.due_candidates(**SCOPE,today=date(2027,2,28))["candidates"]==[]
+    assert fixture_result(store)
+    report=store.due_candidates(**SCOPE,today=date(2027,2,28))
+    assert report["candidates"][0]["planned_minor"]==50000
+    assert report["candidates"][0]["expected_version"]==2
+    assert store.reduce_fixture_balance(**SCOPE,expected_version=2,outstanding_minor=0)
+    assert not queue_reserve(store,item_id="q-item-2",today=date(2027,2,28),expected_version=2)
+    assert store.due_candidates(**SCOPE,today=date(2027,2,28))["candidates"]==[]
+    engine.dispose()
