@@ -54,9 +54,9 @@ export default function CertificationPage(){
       setRows(data);setLoaded(true);
       const gate=await fetch(url.replace(/\/certification$/,"/release-assessment"),options);
       if(!gate.ok)throw new Error("Release assessment unavailable.");
-      const review:Assessment=await gate.json();
-      if(review.schema_version!==1||review.release_decision!=="no_go"||review.provider_certified!==false||review.test_transaction_authorized!==false||review.dispatch_enabled!==false||review.posting_enabled!==false||review.live_enabled!==false||typeof review.local_configuration_ready!=="boolean"||!Array.isArray(review.external_blockers)||review.external_blockers.some(b=>!b||typeof b.requirement!=="string"||typeof b.internal_state!=="string"||b.externally_verified!==false)||!review.local_checks||Object.values(review.local_checks).some(s=>s!=="pass"&&s!=="blocked"))throw new Error("Invalid release assessment.");
-      setAssessment(review);
+      const gateAssessment:Assessment=await gate.json();
+      if(gateAssessment.schema_version!==1||gateAssessment.release_decision!=="no_go"||gateAssessment.provider_certified!==false||gateAssessment.test_transaction_authorized!==false||gateAssessment.dispatch_enabled!==false||gateAssessment.posting_enabled!==false||gateAssessment.live_enabled!==false||typeof gateAssessment.local_configuration_ready!=="boolean"||!Array.isArray(gateAssessment.external_blockers)||gateAssessment.external_blockers.some(b=>!b||typeof b.requirement!=="string"||typeof b.internal_state!=="string"||b.externally_verified!==false)||!gateAssessment.local_checks||Object.values(gateAssessment.local_checks).some(s=>s!=="pass"&&s!=="blocked"))throw new Error("Invalid release assessment.");
+      setAssessment(gateAssessment);
     }catch(error){setMessage(error instanceof Error?error.message:"Certification request failed.");}
     finally{setBusy(false);}
   }
