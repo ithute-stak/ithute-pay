@@ -8,7 +8,7 @@ from .transaction_rehearsal import rehearse_tokenized_debit
 from .contracts import test_envelope
 from .response_policy import interpret_debit_fixture
 from .refunds import OriginalFixture, plan_refund, plan_authorisation_reversal, plan_void
-from .recurring import MandateFixture, build_recurring_fixture
+from .recurring import MandateFixture
 
 SUITE_VERSION=1
 AMOUNT=Decimal("20.00")
@@ -99,20 +99,31 @@ def run_suite(now: datetime):
     mandate=MandateFixture("synthetic-merchant","synthetic-customer","synthetic-consent",
         "55555555-5555-4555-8555-555555555555",cfg.test_application_id,FIXTURE_TOKEN,
         "LSL",AMOUNT,day,day,(day,))
-    def recurring(m):
-        return build_recurring_fixture(cfg,m,merchant_id="synthetic-merchant",customer_id="synthetic-customer",
-            amount=AMOUNT,currency="LSL",due_on=day,today=day,kind="scheduled",
+    from .collection_planner import RepaymentFixture, plan_scheduled_repayment
+    repayment=RepaymentFixture("synthetic-merchant","synthetic-customer","LSL",day,
+        outstanding_minor=2000,installment_remaining_minor=2000,reserved_minor=0,
+        mandate_remaining_minor=2000,requested_minor=2000)
+    def recurring(m, terms=repayment):
+        return plan_scheduled_repayment(cfg,m,terms,today=day,expected_mandate_version=0,
             reference=REFERENCE,trace=TRACE)
-    request=recurring(mandate)
-    record("recurring_plan",command_of(request) if request["Transaction"]["CardHolderPresence"]==
-        "MIT,Recurring,SecureChannel" else "guard_failed","Debit")
-    try:
-        recurring(replace(mandate,revoked=True))
-    except ValueError:
-        blocked="blocked"
-    else:
-        blocked="guard_failed"
-    record("revoked_mandate_block",blocked,"blocked")
+    plan=recurring(mandate)
+    partial=recurring(mandate,replace(repayment,outstanding_minor=500,partial_amount_allowed=True))
+    no_permission=recurring(mandate,replace(repayment,outstanding_minor=500))
+    pending=recurring(mandate,replace(repayment,prior_attempt="unknown"))
+    paid=recurring(mandate,replace(repayment,outstanding_minor=0))
+    safe=(plan.outcome=="offline_plan_prepared" and plan.planned_minor==2000 and plan.request is not None
+        and plan.request["Transaction"]["CardHolderPresence"]=="MIT,Recurring,SecureChannel"
+        and partial.planned_minor==500 and partial.request is not None
+        and partial.request["Transaction"]["Amount"]=="500"
+        and no_permission.outcome=="amount_change_requires_permission" and no_permission.request is None
+        and pending.outcome=="reconcile_original" and pending.request is None
+        and paid.outcome=="nothing_due" and paid.request is None
+        and all(not any((r.retry_authorized,r.execution_authorized,r.dispatch_enabled,r.posting_enabled,r.balance_known))
+            for r in (plan,partial,no_permission,pending,paid)))
+    record("recurring_plan",command_of(plan.request) if safe else "guard_failed","Debit")
+    revoked=recurring(replace(mandate,revoked=True))
+    record("revoked_mandate_block","blocked" if revoked.outcome=="mandate_unavailable"
+        and revoked.request is None else "guard_failed","blocked")
     if tuple(row["scenario"] for row in results)!=CASE_NAMES:
         raise ValueError("Incomplete fixture suite")
     return {"suite_version":SUITE_VERSION,"source":"offline_fixture","environment":"sandbox",
