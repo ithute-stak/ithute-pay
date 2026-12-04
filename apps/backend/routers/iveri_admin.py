@@ -259,3 +259,11 @@ def review_certification(merchant_id: str, application_id: str, record_id: str, 
         metadata={"decision":data.decision})
     db.commit()
     return _cert_payload(row,revision)
+
+
+@router.get("/merchants/{merchant_id}/applications/{application_id}/release-assessment")
+def release_assessment_route(merchant_id: str, application_id: str, db: Session = Depends(get_db),
+                             user: User = Depends(_network_admin)):
+    from providers.iveri.release_gate import release_assessment
+    _application(db, merchant_id, application_id)
+    return release_assessment(db,merchant_id=merchant_id,application_id=application_id)
