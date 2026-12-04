@@ -38,6 +38,8 @@ def test_end_to_end_offline_composition():
     p = prepare(a)
     evidence = a.inspect_fixture(p, response(p))
     assert evidence.outcome == "unverified_fixture_approval"
+    assert evidence.response_decision.category == "reported_approval"
+    assert not evidence.response_decision.retry_authorized
     assert p.pricing.fees.commission == Decimal("20")
     assert evidence.journal_preview.lines[0].debit == Decimal("20")
     assert not p.dispatch_enabled and not evidence.posting_enabled
@@ -56,10 +58,16 @@ def test_decline_and_mismatch_do_not_generate_journal():
     p = prepare(a)
     r = response(p)
     r["Transaction"]["Result"] = {"Status": "-1", "Code": "4"}
-    assert a.inspect_fixture(p, r).journal_preview is None
+    review=a.inspect_fixture(p,r)
+    assert review.journal_preview is None
+    assert review.response_decision.category=="denied_reason_unconfirmed"
+    assert not review.response_decision.balance_known
     r = response(p)
     r["Transaction"]["Amount"] = "1"
-    assert a.inspect_fixture(p, r).journal_preview is None
+    review=a.inspect_fixture(p,r)
+    assert review.journal_preview is None
+    assert review.response_decision.category=="unknown_outcome"
+    assert review.response_decision.reconciliation_required
     with pytest.raises(ValueError):
         a.inspect_fixture(replace(p, dispatch_enabled=True), response(p))
 
