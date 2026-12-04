@@ -1,0 +1,168 @@
+"use client";
+
+import { useRef, useState, type FormEvent } from "react";
+import Link from "next/link";
+import { PageHeader } from "@/components/dashboard/page-header";
+
+const API = process.env.NEXT_PUBLIC_API_BASE ?? "/api/v1";
+const field = "mt-1 h-11 w-full rounded-xl border border-border bg-background px-3 text-sm";
+const button = "rounded-xl border border-border px-4 py-2 text-sm font-semibold disabled:opacity-50";
+const products = ["collections","recurring","batch","refunds","payment_links","pos"] as const;
+type Environment = "sandbox" | "production";
+type Summary = {
+  environment: Environment; provider_mode: "Test" | "Live"; gateway: string;
+  version: number; state: "not_configured" | "staged" | "revoked"; configuration_valid: boolean;
+  authentication: "legacy" | "digest" | null; currency: "LSL" | "ZAR" | null;
+  products: string[]; reporting_configured: boolean; callback_configured: boolean;
+  three_ds_return_configured: boolean; limit_configured: boolean;
+  provider_certified: false; dispatch_enabled: false; posting_enabled: false; live_enabled: false;
+};
+function csrf() {
+  const cookie = document.cookie.split(";").map(x=>x.trim()).find(x=>x.startsWith("ipb_csrf="));
+  return cookie ? decodeURIComponent(cookie.slice(9)) : "";
+}
+function validSummary(value: Summary, environment: Environment): boolean {
+  return !!value && value.environment === environment &&
+    value.provider_mode === (environment === "sandbox" ? "Test" : "Live") &&
+    Number.isSafeInteger(value.version) && value.version >= 0 &&
+    ["not_configured","staged","revoked"].includes(value.state) &&
+    typeof value.configuration_valid === "boolean" &&
+    [null,"legacy","digest"].includes(value.authentication) &&
+    [null,"LSL","ZAR"].includes(value.currency) &&
+    Array.isArray(value.products) && value.products.every(p=>products.some(x=>x===p)) &&
+    [value.reporting_configured,value.callback_configured,value.three_ds_return_configured,value.limit_configured].every(v=>typeof v==="boolean") &&
+    value.provider_certified === false && value.dispatch_enabled === false &&
+    value.posting_enabled === false && value.live_enabled === false;
+}
+function EnvironmentPanel({ environment }: { environment: Environment }) {
+  const [merchant,setMerchant] = useState("");
+  const [application,setApplication] = useState("");
+  const [summary,setSummary] = useState<Summary|null>(null);
+  const [busy,setBusy] = useState(false);
+  const [message,setMessage] = useState("");
+  const [authentication,setAuthentication] = useState<"legacy"|"digest">("digest");
+  const [reporting,setReporting] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
+  const inFlight = useRef(false);
+  const scoped = !!merchant.trim() && !!application.trim();
+  function clearForm() {
+    form.current?.reset();
+    setAuthentication("digest");
+    setReporting(false);
+  }
+  function clearScope() {
+    setSummary(null); setMessage(""); clearForm();
+  }
+  async function run(action: "load" | "save" | "revoke", values?: FormData) {
+    if (!scoped || inFlight.current || (action !== "load" && !summary)) return;
+    inFlight.current=true; setBusy(true); setMessage("");
+    const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
+      "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/"+environment;
+    try {
+      let body: string | undefined;
+      if(action==="save" && values && summary){
+        const get=(key:string)=>String(values.get(key)??"");
+        body=JSON.stringify({
+          expected_version:summary.version,
+          certificate_id:get("certificate").trim(),
+          provider_application_id:get("providerApplication").trim(),
+          authentication,
+          digest_secret:authentication==="digest"?get("digest"):null,
+          currency:get("currency"),
+          products:values.getAll("product"),
+          callback_url:get("callback").trim()||null,
+          three_ds_return_url:get("returnUrl").trim()||null,
+          max_amount_minor:get("limit")?Number(get("limit")):null,
+          reporting:reporting?{
+            user_group:get("userGroup").trim(), username:get("username"),
+            password:get("password"), acquirer:get("acquirer").trim(),
+            merchant_usn:get("merchantUsn").trim()
+          }:null
+        });
+      } else if(action==="revoke" && summary) {
+        body=JSON.stringify({expected_version:summary.version});
+      }
+      const response=await fetch(url+(action==="revoke"?"/revoke":""),{
+        method:action==="load"?"GET":action==="save"?"PUT":"POST",
+        credentials:"include",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},body
+      });
+      if(!response.ok) {
+        setMessage(response.status===409?"Configuration conflict or encryption unavailable. Reload status before retrying.":response.status===422?"Invalid configuration. Verify the bank-issued values and format.":"Unable to complete operation. Check application scope and administrator permissions.");
+        setSummary(null); return;
+      }
+      const data:Summary=await response.json();
+      if(!validSummary(data,environment)){setSummary(null);setMessage("Unexpected configuration status. No activation is permitted.");return;}
+      setSummary(data);
+      setMessage(action==="save"?"Encrypted profile staged. No transactions authorized.":action==="revoke"?"Staged credentials revoked.":"Configuration status loaded.");
+    } catch {
+      setSummary(null);setMessage("Configuration request failed. Reload status before retrying.");
+    } finally {
+      clearForm();setBusy(false);inFlight.current=false;
+    }
+  }
+  function submit(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(!summary)return;
+    if(summary.state==="staged"&&!window.confirm("Replace this entire staged profile? Re-enter all required credentials; omitted optional settings will be cleared."))return;
+    void run("save",new FormData(event.currentTarget));
+  }
+  return <section className="rounded-2xl border border-border bg-card p-5 space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="text-lg font-semibold">{environment==="sandbox"?"Sandbox / Test":"Production / Live"}</h2>
+      <span className="rounded-lg border border-border px-3 py-1 text-xs font-semibold">Dispatch locked</span>
+    </div>
+    <div className="grid gap-3 md:grid-cols-2">
+      <label className="text-sm font-medium">Merchant ID<input className={field} value={merchant} disabled={busy} onChange={e=>{setMerchant(e.target.value);clearScope();}} autoComplete="off"/></label>
+      <label className="text-sm font-medium">Internal {environment==="sandbox"?"test":"live"} application ID<input className={field} value={application} disabled={busy} onChange={e=>{setApplication(e.target.value);clearScope();}} autoComplete="off"/></label>
+    </div>
+    <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void run("load")}>Load profile status</button>
+    {message&&<p role="status" className="text-sm">{message}</p>}
+    {summary&&<>
+      <dl className="grid gap-2 rounded-xl border border-border p-3 text-sm md:grid-cols-2">
+        <div><dt className="text-muted-foreground">State / version</dt><dd className="font-semibold">{summary.state.replaceAll("_"," ")} / {summary.version}</dd></div>
+        <div><dt className="text-muted-foreground">Local validation</dt><dd>{summary.configuration_valid?"Valid staged profile":"Not validated"}</dd></div>
+        <div><dt className="text-muted-foreground">Authentication / currency</dt><dd>{summary.authentication??"—"} / {summary.currency??"—"}</dd></div>
+        <div><dt className="text-muted-foreground">Requested products</dt><dd>{summary.products.join(", ")||"None"}</dd></div>
+        <div><dt className="text-muted-foreground">Reporting / callback</dt><dd>{summary.reporting_configured?"Set":"Not set"} / {summary.callback_configured?"Set":"Not set"}</dd></div>
+        <div><dt className="text-muted-foreground">3DS return / amount limit</dt><dd>{summary.three_ds_return_configured?"Set":"Not set"} / {summary.limit_configured?"Set":"Not set"}</dd></div>
+      </dl>
+      <form ref={form} onSubmit={submit} autoComplete="off" className="space-y-4">
+        <fieldset disabled={busy} className="space-y-4">
+          <p className="text-sm text-muted-foreground">Full replacement only. Stored credentials are never returned. Enter all bank-issued values for this environment.</p>
+          <div className="grid gap-3 md:grid-cols-2">
+            <label className="text-sm font-medium">Certificate ID<input name="certificate" className={field} required maxLength={36} autoComplete="off"/></label>
+            <label className="text-sm font-medium">iVeri application ID<input name="providerApplication" className={field} required maxLength={36} autoComplete="off"/></label>
+            <label className="text-sm font-medium">Authentication<select className={field} value={authentication} onChange={e=>setAuthentication(e.target.value as "legacy"|"digest")}><option value="digest">Digest</option><option value="legacy">Legacy (only if approved)</option></select></label>
+            <label className="text-sm font-medium">Currency<select className={field} name="currency" defaultValue="LSL"><option value="LSL">LSL</option><option value="ZAR">ZAR</option></select></label>
+            {authentication==="digest"&&<label className="text-sm font-medium md:col-span-2">Digest secret<input name="digest" type="password" className={field} required maxLength={512} autoComplete="new-password"/></label>}
+            <label className="text-sm font-medium">Callback registration URL<input type="url" name="callback" className={field} placeholder="https://..." maxLength={512}/></label>
+            <label className="text-sm font-medium">3D Secure return URL<input type="url" name="returnUrl" className={field} placeholder="https://..." maxLength={512}/></label>
+            <label className="text-sm font-medium">Maximum transaction amount (minor units)<input name="limit" type="number" min={1} max={9999999999} step={1} className={field} placeholder="10000 = 100.00"/></label>
+          </div>
+          <div className="space-y-2"><h3 className="text-sm font-semibold">Requested products (not permissions)</h3><div className="flex flex-wrap gap-4">{products.map(product=><label key={product} className="flex items-center gap-2 text-sm"><input name="product" type="checkbox" value={product}/>{product.replaceAll("_"," ")}</label>)}</div></div>
+          <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={reporting} onChange={e=>setReporting(e.target.checked)}/>Configure reporting credentials</label>
+          {reporting&&<div className="grid gap-3 md:grid-cols-2">
+            <label className="text-sm font-medium">User group<input name="userGroup" required pattern="[0-9]{1,10}" className={field}/></label>
+            <label className="text-sm font-medium">Username<input name="username" required maxLength={16} autoComplete="off" className={field}/></label>
+            <label className="text-sm font-medium">Password<input name="password" type="password" required maxLength={32} autoComplete="new-password" className={field}/></label>
+            <label className="text-sm font-medium">Acquirer<input name="acquirer" required pattern="[A-Za-z0-9]{3,32}" className={field}/></label>
+            <label className="text-sm font-medium">Merchant USN<input name="merchantUsn" required pattern="[0-9]{5,20}" className={field}/></label>
+          </div>}
+          <div className="flex flex-wrap gap-2">
+            <button className={button} type="submit">Save encrypted {environment} profile</button>
+            <button className={button} type="button" disabled={summary.state!=="staged"} onClick={()=>{if(window.confirm("Revoke this staged profile and erase its stored credential payload?"))void run("revoke");}}>Revoke staged profile</button>
+          </div>
+        </fieldset>
+      </form>
+    </>}
+  </section>;
+}
+export default function EnvironmentProfilesPage(){
+  return <div className="w-full space-y-5">
+    <PageHeader title="Nedbank / iVeri environment profiles" description="Stage independent sandbox and production settings securely. No network dispatch, financial posting or payment activation."/>
+    <div className="flex flex-wrap gap-4"><Link className="text-sm underline" href="/dashboard/providers/iveri">Existing test configuration</Link><Link className="text-sm underline" href="/dashboard/providers/iveri/certification">Certification evidence and release assessment</Link></div>
+    <p className="rounded-xl border border-border p-4 text-sm">The Nedbank gateway is fixed by the server. Use separate internal test and live applications. Saving a profile does not provision an executable payment provider, grant product permissions, or replace existing test credentials. Do not enter real card numbers or cardholder data here.</p>
+    <EnvironmentPanel environment="sandbox"/>
+    <EnvironmentPanel environment="production"/>
+  </div>;
+}
