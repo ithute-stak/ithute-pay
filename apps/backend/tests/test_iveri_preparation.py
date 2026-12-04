@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from database.base import Base
 from database.config.config import settings
 from database.models import Merchant, Application, ProviderConfiguration
-from database.models.iveri import IVeriAttempt, IVeriPricingSnapshot
+from database.models.iveri import IVeriAttempt, IVeriPricingSnapshot, IVeriJournalPreparation
 from providers.iveri.draft_service import create_draft
 from providers.iveri.preparation import prepare_test_attempt
 from services.crypto_service import encrypt_local_secret
@@ -38,10 +38,17 @@ def test_atomic_preparation(monkeypatch):
         assert first["commission"]=="20.00"
         assert first["estimated_provider_cost"]=="10.00"
         assert first["dispatch_enabled"] is False and first["posting_enabled"] is False
+        assert first["journal_state"]=="blocked"
         assert prepare_test_attempt(db,**args)==first
+        assert db.scalar(select(func.count()).select_from(IVeriJournalPreparation))==1
         with pytest.raises(ValueError):
             prepare_test_attempt(db,**{**args,"estimated_provider_cost":Decimal("11")})
         assert db.scalar(select(func.count()).select_from(IVeriAttempt))==1
         assert db.scalar(select(func.count()).select_from(IVeriPricingSnapshot))==1
-        db.commit()
+        journal=db.scalar(select(IVeriJournalPreparation))
+        journal.fingerprint="0"*64
+        db.flush()
+        with pytest.raises(ValueError):
+            prepare_test_attempt(db,**args)
+        db.rollback()
     engine.dispose()
