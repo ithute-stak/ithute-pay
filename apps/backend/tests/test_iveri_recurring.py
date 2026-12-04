@@ -70,3 +70,76 @@ def test_token_chain_proposal():
     response["Transaction"]["Result"] = {"Status": "-1", "Code": "1"}
     with pytest.raises(ValueError):
         advance_fixture_chain(m, expected_version=0, request=req, response=response)
+
+
+def repayment_fixture(**changes):
+    from providers.iveri.collection_planner import RepaymentFixture
+    values=dict(merchant_id="merchant",customer_id="customer",currency="LSL",
+        due_on=DAY,outstanding_minor=180000,installment_remaining_minor=100000,
+        reserved_minor=0,mandate_remaining_minor=200000,requested_minor=100000)
+    values.update(changes)
+    return RepaymentFixture(**values)
+
+
+def planned(repayment=None,m=None,**changes):
+    from providers.iveri.collection_planner import plan_scheduled_repayment
+    args=dict(today=DAY,expected_mandate_version=0,reference="repayment-1",trace="attempt-1")
+    args.update(changes)
+    result=plan_scheduled_repayment(IVeriTestConfig(CERT,APP),m or mandate(),
+        repayment or repayment_fixture(),**args)
+    assert not any((result.retry_authorized,result.execution_authorized,result.dispatch_enabled,
+        result.posting_enabled,result.balance_known))
+    assert result.source=="offline_fixture"
+    return result
+
+
+def test_scheduled_repayment_plan_caps_and_permission():
+    full=planned()
+    assert full.outcome=="offline_plan_prepared" and full.planned_minor==100000
+    assert full.request["Transaction"]["Amount"]=="100000"
+    assert full.request["Transaction"]["Mode"]=="Test"
+    assert full.request["Transaction"]["CardHolderPresence"]=="MIT,Recurring,SecureChannel"
+    for cap in ("outstanding_minor","installment_remaining_minor","mandate_remaining_minor"):
+        blocked=planned(repayment_fixture(**{cap:25000}))
+        assert blocked.outcome=="amount_change_requires_permission" and blocked.request is None
+        partial=planned(repayment_fixture(partial_amount_allowed=True,**{cap:25000}))
+        assert partial.planned_minor==25000 and partial.request["Transaction"]["Amount"]=="25000"
+    capped=planned(repayment_fixture(partial_amount_allowed=True),replace(mandate(),maximum_amount=Decimal("100")))
+    assert capped.planned_minor==10000
+
+
+@pytest.mark.parametrize("changes,outcome",[
+    ({"outstanding_minor":0},"nothing_due"),
+    ({"installment_remaining_minor":0},"nothing_due"),
+    ({"mandate_remaining_minor":0},"mandate_limit_reached"),
+    ({"reserved_minor":1},"reconcile_original"),
+    ({"prior_attempt":"pending"},"reconcile_original"),
+    ({"prior_attempt":"unknown"},"reconcile_original"),
+    ({"prior_attempt":"reported_approved"},"reconcile_original"),
+    ({"prior_attempt":"declined"},"retry_not_authorized"),
+    ({"prior_attempt":"reconciled_unpaid"},"retry_not_authorized"),
+    ({"prior_attempt":"reconciled_paid"},"refresh_loan_balance"),
+])
+def test_scheduled_repayment_blocks_unsafe_attempts(changes,outcome):
+    result=planned(repayment_fixture(**changes))
+    assert result.outcome==outcome and result.planned_minor==0 and result.request is None
+
+
+def test_scheduled_repayment_mandate_and_due_date():
+    assert planned(m=replace(mandate(),revoked=True)).outcome=="mandate_unavailable"
+    assert planned(expected_mandate_version=1).outcome=="mandate_unavailable"
+    assert planned(today=date(2027,2,1)).outcome=="outside_authorized_schedule"
+    with pytest.raises(ValueError):
+        planned(repayment_fixture(customer_id="another-customer"))
+    with pytest.raises(ValueError):
+        planned(trace="repayment-1")
+
+
+@pytest.mark.parametrize("changes",[
+    {"requested_minor":0},{"requested_minor":True},{"outstanding_minor":-1},
+    {"reserved_minor":1.5},{"mandate_remaining_minor":10000000000},
+    {"partial_amount_allowed":"yes"},{"prior_attempt":"try_again"}
+])
+def test_scheduled_repayment_rejects_invalid_values(changes):
+    with pytest.raises(ValueError):
+        repayment_fixture(**changes)
