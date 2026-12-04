@@ -17,6 +17,7 @@ from routers.iveri_settlements import ensure_scope
 from routers.collections import CollectionRoute
 from services.audit import write_audit
 from providers.iveri.billing_previews import prepare_billing_preview, retrieve_billing_preview
+from providers.iveri.billing_corrections import correct_preview
 from providers.iveri.billing_reviews import submit_review, decide_review, review_payload
 
 router=APIRouter(route_class=CollectionRoute,tags=["iVeri billing previews"])
@@ -35,7 +36,7 @@ class Review(BaseModel):
 
 
 def summary(row):
-    return {"id":row.id,"starts_on":row.starts_on.isoformat(),"ends_on":row.ends_on.isoformat(),
+    return {"id":row.id,"revision":row.revision,"starts_on":row.starts_on.isoformat(),"ends_on":row.ends_on.isoformat(),
         "quoted_count":row.quoted_count,"quoted_commission_minor":row.quoted_commission_minor,
         "evidence_sha256":row.evidence_sha256,"billable_minor":0,"invoice_issued":False,"posting_enabled":False}
 
@@ -45,7 +46,7 @@ def list_previews(merchant_id: UUID,application_id: UUID,db: Session=Depends(get
     mid,aid=str(merchant_id),str(application_id)
     ensure_scope(db,mid,aid)
     rows=db.scalars(select(IVeriBillingPreview).where(IVeriBillingPreview.application_id==aid)
-        .order_by(IVeriBillingPreview.starts_on.desc()).limit(100)).all()
+        .order_by(IVeriBillingPreview.starts_on.desc(),IVeriBillingPreview.revision.desc()).limit(100)).all()
     return JSONResponse([summary(row) for row in rows],headers={"Cache-Control":"no-store"})
 
 
@@ -131,7 +132,7 @@ def merchant_previews(merchant_id: UUID,application_id: UUID,db: Session=Depends
         .join(IVeriBillingReview,IVeriBillingReview.preview_id==IVeriBillingPreview.id)
         .where(IVeriBillingPreview.application_id==aid,IVeriBillingReview.state=="reviewed",
                IVeriBillingReview.evidence_sha256==IVeriBillingPreview.evidence_sha256)
-        .order_by(IVeriBillingPreview.starts_on.desc()).limit(100)).all()
+        .order_by(IVeriBillingPreview.starts_on.desc(),IVeriBillingPreview.revision.desc()).limit(100)).all()
     return JSONResponse([{**summary(row),"review_state":"reviewed","historical_preview":True}
         for row,review_row in rows],headers={"Cache-Control":"no-store"})
 
@@ -148,8 +149,33 @@ def merchant_preview_detail(merchant_id: UUID,application_id: UUID,preview_id: U
         if (review_row is None or review_row.state!="reviewed"
                 or review_row.evidence_sha256!=result["evidence_sha256"]):
             raise ValueError("Reviewed preview unavailable")
+        result.pop("supersedes_id",None)
         result["review_state"]="reviewed"
         result["historical_preview"]=True
         return JSONResponse(result,headers={"Cache-Control":"no-store"})
     except ValueError:
         raise HTTPException(404,"Reviewed preview unavailable") from None
+
+
+class Correction(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    expected_digest: str=Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@router.post(PATH+"/{preview_id}/correct")
+def correct(merchant_id: UUID,application_id: UUID,preview_id: UUID,data: Correction,
+            db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    mid,aid,pid=str(merchant_id),str(application_id),str(preview_id)
+    ensure_scope(db,mid,aid)
+    try:
+        row=correct_preview(db,merchant_id=mid,application_id=aid,preview_id=pid,
+            expected_digest=data.expected_digest)
+        result=summary(row)
+        write_audit(db,actor_type="user",actor_id=str(user.id),merchant_id=mid,
+            action="iveri.billing.correction_prepared",resource_type="iveri_billing_preview",
+            resource_id=row.id,metadata={"supersedes_id":pid,"revision":row.revision,"posting_enabled":False})
+        db.commit()
+        return result
+    except (ValueError,OverflowError):
+        db.rollback()
+        raise HTTPException(409,"Correction unavailable or quotation history conflicts") from None
