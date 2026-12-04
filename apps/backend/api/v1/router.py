@@ -61,3 +61,6 @@ api_router.include_router(iveri_admin_router)
 
 from routers.iveri_agreements import router as iveri_agreements_router
 api_router.include_router(iveri_agreements_router)
+
+from routers.payment_capabilities import router as payment_capabilities_router
+api_router.include_router(payment_capabilities_router)
