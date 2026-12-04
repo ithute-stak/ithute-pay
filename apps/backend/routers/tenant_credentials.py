@@ -24,13 +24,13 @@ router = APIRouter(prefix="/tenant-portal", tags=["Tenant POS Credentials"])
 
 # Do not issue payment/transfer/payout scopes before payment routing enforces
 # tenant KYC, shortcode activation and signed commercial agreement gates.
-SAFE_TEST_SCOPES = frozenset({"events:read", "webhooks:read", "payments:capabilities:read", "payments:collections:test"})
+SAFE_TEST_SCOPES = frozenset({"events:read", "webhooks:read", "payments:capabilities:read", "payments:collections:test", "payments:customers:test"})
 
 
 def _safe_scopes(scopes):
     return bool(scopes) and scopes.issubset(SAFE_TEST_SCOPES) and (
-        not scopes.intersection({"payments:capabilities:read", "payments:collections:test"})
-        or scopes in ({"payments:capabilities:read"}, {"payments:collections:test"}))
+        not scopes.intersection({"payments:capabilities:read", "payments:collections:test", "payments:customers:test"})
+        or scopes in ({"payments:capabilities:read"}, {"payments:collections:test"}, {"payments:customers:test"}))
 
 
 class TestCredentialCreate(BaseModel):
