@@ -66,6 +66,47 @@ def test_collection_api_real_authentication(monkeypatch):
     data={"amount":"2000.00","reference":"repayment-001",
           "instrument":{"type":"card","customer_id":customer_id,"payment_token":public_token}}
     with TestClient(api) as client:
+        preview_url=url+"/loan-repayment-preview"
+        from zoneinfo import ZoneInfo
+        snapshot={"loan_reference":"fixture-loan","installment_reference":"fixture-installment",
+            "snapshot_version":1,"currency":"LSL","outstanding_minor":75000,
+            "installment_remaining_minor":100000,"requested_minor":100000,
+            "mandate_remaining_minor":150000,"mandate_maximum_minor":100000,
+            "partial_amount_allowed":True,"prior_attempt":"none","mandate_state":"active",
+            "due_on":datetime.now(ZoneInfo("Africa/Maseru")).date().isoformat(),
+            "confirm_synthetic_only":True}
+        assert client.post(preview_url,json=snapshot).status_code==401
+        assert client.post(preview_url,json=snapshot,headers=headers[2]).status_code==403
+        preview=client.post(preview_url,json=snapshot,headers=headers[0])
+        assert preview.status_code==200,preview.text
+        result=preview.json()
+        assert result["planned_minor"]==75000 and result["outcome"]=="offline_plan_prepared"
+        assert result["source"]=="caller_supplied_synthetic_snapshot"
+        assert all(result[k] is False for k in ("balance_verified","mandate_verified",
+            "idempotency_reserved","provider_certified","dispatch_enabled","posting_enabled",
+            "retry_authorized","execution_authorized"))
+        assert preview.headers["cache-control"]=="no-store"
+        assert snapshot["loan_reference"] not in preview.text
+        assert snapshot["installment_reference"] not in preview.text
+        assert client.post(preview_url,json=snapshot,headers=headers[0]).json()==result
+        other=client.post(preview_url,json=snapshot,headers=headers[1]).json()
+        assert other["snapshot_fingerprint"]!=result["snapshot_fingerprint"]
+        assert client.post(preview_url,json={**snapshot,"snapshot_version":2},headers=headers[0]).json()["snapshot_fingerprint"]!=result["snapshot_fingerprint"]
+        for field,value,outcome in (
+            ("outstanding_minor",0,"nothing_due"),("mandate_state","revoked","mandate_unavailable"),
+            ("mandate_state","unverified","mandate_unavailable"),("prior_attempt","unknown","reconcile_original"),
+            ("prior_attempt","declined","retry_not_authorized"),("partial_amount_allowed",False,"amount_change_requires_permission"),
+            ("due_on","2000-01-01","outside_due_date"),("mandate_remaining_minor",0,"mandate_limit_reached")):
+            blocked=client.post(preview_url,json={**snapshot,field:value},headers=headers[0])
+            assert blocked.status_code==200,blocked.text
+            assert blocked.json()["outcome"]==outcome and blocked.json()["planned_minor"]==0
+        for invalid in ({"outstanding_minor":-1},{"requested_minor":True},{"due_on":"2027-02-31"},
+                        {"confirm_synthetic_only":False},{"payment_token":"private-fixture"}):
+            rejected=client.post(preview_url,json={**snapshot,**invalid},headers=headers[0])
+            assert rejected.status_code==422 and "private-fixture" not in rejected.text
+        with Session(engine) as db:
+            for model in (CollectionDraft,PaymentIntent,JournalEntry):
+                assert db.scalar(select(func.count()).select_from(model))==0
         assert client.get(url).status_code==401
         assert client.get(url,headers=headers[2]).status_code==403
         assert client.post("/api/v1/payment-intents",headers=headers[0]).status_code==403
