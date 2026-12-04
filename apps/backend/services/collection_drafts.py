@@ -57,6 +57,11 @@ def cancel_collection_draft(db, *, merchant_id, application_id, draft_id, expect
     if type(expected_version) is not int or expected_version<0:
         raise ValueError("Invalid draft version")
     model=CollectionDraft
+    # Serialize with card binding/reservation, then check holds in a fresh query.
+    locked=db.scalar(select(model.id).where(model.id==draft_id,model.application_id==application_id,
+        model.application_id.in_(_scope(merchant_id,application_id))).with_for_update(of=model))
+    if locked is None:
+        return False
     result=db.execute(update(model).where(model.id==draft_id,
         model.application_id==application_id,model.application_id.in_(_scope(merchant_id,application_id)),
         model.state=="draft",model.version==expected_version,
