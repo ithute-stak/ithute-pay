@@ -5,6 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from database.models import CardConsent, CardInstallment, PaymentToken, CollectionDraft
 from .payment_tokens import resolve_fixture, _customer
 from .card_consents import inspect_consent_fixture
+from database.models.collection import LoanRepaymentHold
 
 
 def plan_installment(db, *, merchant_id, application_id, customer_id, consent_id, due_on, amount_minor):
@@ -80,6 +81,8 @@ def cancel_installment(db, *, merchant_id, application_id, customer_id, installm
         ).with_for_update(of=CardInstallment).execution_options(populate_existing=True))
     if row is None or row.state not in {"planned","reserved"} or row.version!=expected_version:
         raise ValueError("Installment unavailable or version conflict")
+    if db.scalar(select(LoanRepaymentHold.id).where(LoanRepaymentHold.installment_id==row.id)) is not None:
+        raise ValueError("Loan-bound installment requires coordinated lifecycle cancellation")
     row.state="cancelled";row.version+=1
     db.flush()
     return row
