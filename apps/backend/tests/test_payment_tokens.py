@@ -1,4 +1,5 @@
 import pytest
+from services.card_pos import register_terminal_fixture, prepare_sale, revoke_terminal, preview_pos_fee
 from services.card_payment_requests import create_request, inspect_request, cancel_request, request_payload
 from services.card_batches import prepare_batch_run, get_batch
 from services.card_installments import plan_installment, reserve_installment, cancel_installment
@@ -38,6 +39,27 @@ def test_token_security(monkeypatch):
         cfg=ProviderConfiguration(**scope,provider="iveri",environment="sandbox",mode="disabled",enabled=False,
             api_key_ciphertext=seal_credentials(creds,**scope))
         db.add(cfg);db.flush()
+        terminal_terms=dict(**scope,device_make="Synthetic",device_model="Fixture",device_serial="TEST-001",terminal_code="POS01")
+        terminal=register_terminal_fixture(db,**terminal_terms)
+        assert register_terminal_fixture(db,**terminal_terms).id==terminal.id
+        sale_terms=dict(**scope,terminal_id=terminal.id,key="sale-one",reference="sale-one",amount_minor=100000)
+        sale=prepare_sale(db,**sale_terms)
+        assert prepare_sale(db,**sale_terms).id==sale.id
+        fees=preview_pos_fee(sale,provider_cost_minor=1500)
+        assert fees["commission_minor"]==750
+        assert fees["merchant_net_minor"]==97750
+        assert fees["execution_authorized"] is False
+        with pytest.raises(ValueError):
+            prepare_sale(db,**{**sale_terms,"amount_minor":1})
+        with pytest.raises(ValueError):
+            prepare_sale(db,**{**sale_terms,"merchant_id":"wrong"})
+        with pytest.raises(ValueError):
+            prepare_sale(db,**{**sale_terms,"key":"sale-two"})
+        revoke_terminal(db,**scope,terminal_id=terminal.id,expected_version=0)
+        with pytest.raises(ValueError):
+            prepare_sale(db,**{**sale_terms,"key":"sale-three","reference":"sale-three"})
+        with pytest.raises(ValueError):
+            revoke_terminal(db,**scope,terminal_id=terminal.id,expected_version=0)
         token=CardToken("33333333-3333-4333-8333-333333333333","1234........5678","1229")
         args=dict(**scope,customer_id=c.id)
         request_terms=dict(**args,key="link-one",reference="link-one",amount_minor=200000,
