@@ -111,6 +111,34 @@ def test_staged_profiles(monkeypatch):
         assert r.headers["cache-control"]=="no-store"
         for secret in (data["certificate_id"],data["provider_application_id"],data["digest_secret"],"report-secret","report-fixture"):
             assert secret not in r.text and secret not in client.get(test).text
+        rehearsal_url=test+"/authentication-rehearsal"
+        request={"expected_version":1,"confirm_offline_only":True}
+        def no_network(*args,**kwargs):
+            raise AssertionError("Offline rehearsal attempted network I/O")
+        monkeypatch.setattr(connectivity_probe,"_client",no_network)
+        actor.role="developer"
+        assert client.post(rehearsal_url,json=request).status_code==403
+        actor.role="platform_admin"
+        assert client.post(rehearsal_url,json={**request,"expected_version":2}).status_code==409
+        assert client.post(rehearsal_url,json={**request,"command":"Debit"}).status_code==422
+        assert client.post(rehearsal_url,json={**request,"confirm_offline_only":False}).status_code==422
+        rehearsal=client.post(rehearsal_url,json=request)
+        assert rehearsal.status_code==200,rehearsal.text
+        report=rehearsal.json()
+        assert report["profile_version"]==1 and report["authentication"]=="digest"
+        assert report["mode"]=="Test" and report["command"]=="TransactionStatus"
+        assert report["digest_signing"]=="passed_locally"
+        assert report["provider_authentication"]=="unverified"
+        assert all(report[k] is False for k in ("network_request_sent","authentication_verified","provider_certified","execution_authorized","dispatch_enabled","posting_enabled","live_enabled"))
+        assert rehearsal.headers["cache-control"]=="no-store"
+        for secret in (data["certificate_id"],data["provider_application_id"],data["digest_secret"],"report-secret"):
+            assert secret not in rehearsal.text
+        assert "offline-rehearsal-" not in rehearsal.text and "body" not in report and "digest" not in report
+        with Session(engine) as db:
+            log=db.get(AuditLog,report["audit_id"])
+            assert log.metadata_json["profile_version"]==1
+            assert log.metadata_json["network_request_sent"] is False
+            assert data["digest_secret"] not in str(log.metadata_json)
         assert client.put(test,json=data).status_code==409
         assert client.put(live,json=data).status_code==409
         production={**data,"provider_application_id":"33333333-3333-4333-8333-333333333333",
@@ -123,6 +151,14 @@ def test_staged_profiles(monkeypatch):
         assert client.put(live,json=production).status_code==409
         assert client.put(live,json={**production,"expected_version":2}).json()["version"]==3
         assert client.get(test).json()["version"]==1
+        assert client.post(live+"/authentication-rehearsal",json={**request,"expected_version":3}).status_code==409
+        legacy={**data,"expected_version":1,"authentication":"legacy","digest_secret":None}
+        assert client.put(test,json=legacy).status_code==200
+        assert client.post(rehearsal_url,json=request).status_code==409
+        legacy_report=client.post(rehearsal_url,json={**request,"expected_version":2})
+        assert legacy_report.status_code==200,legacy_report.text
+        assert legacy_report.json()["digest_signing"]=="not_applicable"
+        assert legacy_report.json()["network_request_sent"] is False
         with Session(engine) as db:
             rows=db.scalars(select(IVeriEnvironmentProfile)).all()
             assert len(rows)==2
@@ -138,6 +174,7 @@ def test_staged_profiles(monkeypatch):
         assert damaged["local_checks"]["scope_bound_envelope"]=="blocked"
         assert damaged["local_checks"]["credential_format"]=="blocked"
         assert damaged["activation_decision"]=="no_go"
+        assert client.post(rehearsal_url,json={**request,"expected_version":2}).status_code==409
         with monkeypatch.context() as patch:
             patch.setattr(settings,"DATA_ENCRYPTION_KEY","")
             unavailable=client.get(live).json()
