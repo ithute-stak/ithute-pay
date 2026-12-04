@@ -18,6 +18,8 @@ from providers.iveri.rehearsal_store import run_prepared_fixture
 
 NOW=datetime(2026,12,4,tzinfo=timezone.utc)
 APP="22222222-2222-4222-8222-222222222222"
+PROVISIONED_CERT="66666666-6666-4666-8666-666666666666"
+PROVISIONED_APP="77777777-7777-4777-8777-777777777777"
 REQ="44444444-4444-4444-8444-444444444444"
 TOKEN="33333333-3333-4333-8333-333333333333"
 
@@ -27,18 +29,26 @@ def test_prepared_fixture_persistence(monkeypatch):
     engine=create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
     calls=[]
+    wire={}
+    def assert_redacted_request(request):
+        for forbidden in (PROVISIONED_CERT,PROVISIONED_APP,"provisioned-private-secret","private-merchant-reference"):
+            assert forbidden.lower() not in request.content.decode().lower()
     def debit(request):
+        assert_redacted_request(request)
         tx=json.loads(request.content)["Transaction"]
+        wire.update(tx)
+        assert tx["MerchantReference"].startswith("fixture-") and tx["MerchantTrace"].startswith("trace-")
         calls.append(tx["Command"])
         assert tx["Mode"]=="Test" and tx["Amount"]=="2000"
         return httpx.Response(200,json={"Version":"2.0","Direction":"Response","Transaction":{
             **tx,"RequestID":REQ,"TransactionIndex":TOKEN,"Result":{"Status":"0","Code":"0"}}})
     def status(request):
+        assert_redacted_request(request)
         sent=json.loads(request.content)["Enquiry"]
         calls.append(sent["Command"])
         return httpx.Response(200,json={"Version":"2.0","Direction":"Response","Enquiry":{
-            **sent,"TransactionStatus":{"ApplicationID":APP,"Command":"Debit","MerchantReference":"fixture",
-            "MerchantTrace":trace,"Currency":"LSL","Amount":"2000","RequestID":REQ,
+            **sent,"TransactionStatus":{"ApplicationID":APP,"Command":"Debit","MerchantReference":wire["MerchantReference"],
+            "MerchantTrace":wire["MerchantTrace"],"Currency":"LSL","Amount":"2000","RequestID":REQ,
             "Result":{"Status":"0","Code":"0"}}}})
     with Session(engine) as db:
         m=Merchant(name="Rehearsal",slug="rehearsal-store")
@@ -46,11 +56,11 @@ def test_prepared_fixture_persistence(monkeypatch):
         a=Application(merchant_id=m.id,name="Test",environment="test")
         db.add(a);db.flush()
         scope=dict(merchant_id=m.id,application_id=a.id)
-        credentials=DigestCredentials(IVeriTestConfig("11111111-1111-4111-8111-111111111111",APP),"synthetic-secret")
+        credentials=DigestCredentials(IVeriTestConfig(PROVISIONED_CERT,PROVISIONED_APP),"provisioned-private-secret")
         cfg=ProviderConfiguration(**scope,provider="iveri",environment="sandbox",mode="disabled",
             enabled=False,api_key_ciphertext=seal_credentials(credentials,**scope))
         db.add(cfg);db.flush()
-        draft=create_draft(db,**scope,key="fixture",reference="fixture",amount=Decimal("20"))
+        draft=create_draft(db,**scope,key="fixture",reference="private-merchant-reference",amount=Decimal("20"))
         args=dict(**scope,draft_id=draft.id)
         def run(**extra):
             return run_prepared_fixture(db,**{**args,"now":NOW,
@@ -59,8 +69,6 @@ def test_prepared_fixture_persistence(monkeypatch):
             run()
         assert not calls
         prep=prepare_test_attempt(db,**args,estimated_provider_cost=Decimal("1"))
-        from database.models.iveri import IVeriAttempt
-        trace=db.get(IVeriAttempt,prep["attempt_id"]).trace
         result=run()
         assert result["outcome"]=="consistent_fixture_approval"
         assert result["source"]=="offline_fixture"
