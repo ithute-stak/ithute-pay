@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from core.access_control import MerchantContext, merchant_context, idempotency_key
 from database.models import CollectionDraft
-from database.schemas.collections import CollectionRequest
+from database.schemas.collections import CollectionRequest, LoanRepaymentPreview
 from database.session import get_db
 from services.collection_drafts import create_collection_draft, cancel_collection_draft, collection_payload, _scope
 
@@ -72,6 +72,18 @@ def list_drafts(limit: int=Query(50,ge=1,le=200),db: Session=Depends(get_db),
         CollectionDraft.application_id.in_(_scope(ctx.merchant.id,ctx.application.id))
     ).order_by(CollectionDraft.created_at.desc(),CollectionDraft.id).limit(limit)).all()
     return [collection_payload(row) for row in rows]
+
+
+@router.post("/loan-repayment-preview")
+def loan_repayment_preview(data: LoanRepaymentPreview, ctx: MerchantContext=Depends(collection_context)):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from services.collection_contract import preview_loan_repayment
+    try:
+        return preview_loan_repayment(data,merchant_id=ctx.merchant.id,application_id=ctx.application.id,
+            today=datetime.now(ZoneInfo("Africa/Maseru")).date())
+    except ValueError:
+        raise HTTPException(422,"Invalid synthetic repayment snapshot") from None
 
 
 @router.get("/{draft_id}")
