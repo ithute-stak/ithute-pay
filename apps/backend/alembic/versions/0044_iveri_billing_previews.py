@@ -29,11 +29,21 @@ def upgrade():
             *(sa.CheckConstraint(v,name=k) for k,v in CHECKS.items()))
     i=sa.inspect(op.get_bind())
     columns={x["name"]:x for x in i.get_columns(TABLE)}
-    if (set(columns)!={"id","application_id","starts_on","ends_on","evidence_sha256","snapshot_json","quoted_count","quoted_commission_minor","billable_minor","state","created_at","updated_at"}
-            or any(x["nullable"] for x in columns.values())
+    base={"id","application_id","starts_on","ends_on","evidence_sha256","snapshot_json","quoted_count","quoted_commission_minor","billable_minor","state","created_at","updated_at"}
+    uniques=[x["column_names"] for x in i.get_unique_constraints(TABLE)]
+    # The original bootstrap can create tables using current ORM metadata.
+    # Accept the exact later revision layout, never a partially upgraded table.
+    legacy=(set(columns)==base and ["application_id","starts_on"] in uniques)
+    revised=(set(columns)==base|{"revision","supersedes_id"}
+        and ["application_id","starts_on","revision"] in uniques
+        and ["supersedes_id"] in uniques and ["application_id","starts_on"] not in uniques
+        and "ck_iveri_billing_revision" in {x["name"] for x in i.get_check_constraints(TABLE)}
+        and any(x["constrained_columns"]==["supersedes_id"] and x["referred_table"]==TABLE
+            and x["referred_columns"]==["id"] for x in i.get_foreign_keys(TABLE)))
+    if (not (legacy or revised)
+            or any(x["nullable"]!=(k=="supersedes_id") for k,x in columns.items())
             or i.get_pk_constraint(TABLE)["constrained_columns"]!=["id"]
             or not set(CHECKS)<={x["name"] for x in i.get_check_constraints(TABLE)}
-            or not any(x["column_names"]==["application_id","starts_on"] for x in i.get_unique_constraints(TABLE))
             or not any(x["constrained_columns"]==["application_id"] and x["referred_table"]=="applications" and x["referred_columns"]==["id"] for x in i.get_foreign_keys(TABLE))):
         raise RuntimeError("Incompatible billing preview schema")
 
