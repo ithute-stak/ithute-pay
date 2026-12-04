@@ -5,6 +5,7 @@ import TenantCredentials from "@/components/business/tenant-credentials";
 import TenantReports from "@/components/business/tenant-reports";
 import IVeriDrafts from "@/components/business/iveri-drafts";
 import IVeriSettlementCases from "@/components/business/iveri-settlement-cases";
+import CommissionReport from "@/components/business/iveri-commission-report";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Building2, CreditCard, FileText, RefreshCw, ShieldCheck } from "lucide-react";
 
@@ -242,6 +243,7 @@ export default function TenantPortalPage() {
         </section>
         <IVeriDrafts key={`iveri-${merchantId}`} merchantId={merchantId} />
         <IVeriSettlementCases key={`iveri-settlement-${merchantId}`} merchantId={merchantId} />
+        {tenants.some(t=>t.merchant_id===merchantId&&["owner","manager","finance"].includes(t.role))&&overview.contract.custody_mode==="own_shortcode"&&<CommissionReport key={`iveri-commissions-${merchantId}`} merchantId={merchantId} applications={applications}/> }
         <TenantReports key={`report-${merchantId}`} merchantId={merchantId}
           role={tenants.find((t) => t.merchant_id === merchantId)?.role ?? "viewer"} />
         <section className="rounded-2xl border border-border bg-card p-5 md:col-span-2">
