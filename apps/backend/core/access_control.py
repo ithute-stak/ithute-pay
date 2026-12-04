@@ -149,6 +149,8 @@ async def get_merchant_context(
         route in {('GET', '/api/v1/customers'), ('POST', '/api/v1/customers')}
         or (route[0] == 'GET' and re.fullmatch(r'/api/v1/customers/[0-9a-f-]{36}', route[1]) is not None)
         or (route[0] == 'POST' and re.fullmatch(r'/api/v1/customers/[0-9a-f-]{36}/disable', route[1]) is not None)
+        or (route[0] == 'GET' and re.fullmatch(r'/api/v1/customers/[0-9a-f-]{36}/payment-methods', route[1]) is not None)
+        or (route[0] == 'POST' and re.fullmatch(r'/api/v1/customers/[0-9a-f-]{36}/payment-methods/tok_[A-Za-z0-9_-]{24,64}/revoke', route[1]) is not None)
     )
     if customer_scope in scopes:
         if scopes != {customer_scope} or not customer_route:
