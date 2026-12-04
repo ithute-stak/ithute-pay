@@ -182,3 +182,39 @@ def revoke_profile(db, *, merchant_id, application_id, environment, expected_ver
     row.state="revoked"
     db.flush()
     return summary(row,environment,merchant_id)
+
+
+def rehearse_sandbox_authentication(db, *, merchant_id, application_id, environment, expected_version, now):
+    """Exercise the staged sandbox credential format and signing locally, never on the network."""
+    from uuid import uuid4
+    from .config import IVeriTestConfig
+    from .authentication import DigestCredentials, prepare_signed_enquiry
+    from .outbound_guard import validate_test_enquiry
+    from .connectivity_probe import prepare_legacy_test_enquiry
+
+    if environment!="sandbox":
+        raise ValueError("Only sandbox authentication rehearsal is supported")
+    row=scope(db,merchant_id,application_id,environment)
+    if row is None or row.state!="staged" or row.version!=expected_version:
+        raise ValueError("Current staged sandbox profile required")
+    profile=_decode(row,merchant_id)
+    cfg=IVeriTestConfig(str(profile.certificate_id),str(profile.provider_application_id))
+    reference="offline-rehearsal-"+uuid4().hex
+    if profile.authentication=="digest":
+        credentials=DigestCredentials(cfg,profile.digest_secret.get_secret_value())
+        prepared=prepare_signed_enquiry(credentials,reference=reference,now=now)
+        validate_test_enquiry(credentials,prepared,reference=reference,now=now)
+        signing="passed_locally"
+    else:
+        body=prepare_legacy_test_enquiry(cfg,reference)
+        enquiry=json.loads(body)["Enquiry"]
+        if enquiry["Mode"]!="Test" or enquiry["Command"]!="TransactionStatus":
+            raise ValueError("Invalid legacy enquiry")
+        signing="not_applicable"
+    return {"schema_version":1,"environment":"sandbox","profile_version":row.version,
+        "authentication":profile.authentication,"command":"TransactionStatus","mode":"Test",
+        "credential_format":"passed_locally","enquiry_preparation":"passed_locally",
+        "digest_signing":signing,"outcome":"offline_rehearsal_passed",
+        "provider_authentication":"unverified","network_request_sent":False,
+        "authentication_verified":False,"provider_certified":False,"execution_authorized":False,
+        "dispatch_enabled":False,"posting_enabled":False,"live_enabled":False}
