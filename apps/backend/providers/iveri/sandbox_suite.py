@@ -6,6 +6,7 @@ import httpx
 from .rehearsal_store import FIXTURE_CREDENTIALS, FIXTURE_TOKEN
 from .transaction_rehearsal import rehearse_tokenized_debit
 from .contracts import test_envelope
+from .response_policy import interpret_debit_fixture
 from .refunds import OriginalFixture, plan_refund, plan_authorisation_reversal, plan_void
 from .recurring import MandateFixture, build_recurring_fixture
 
@@ -33,14 +34,19 @@ def run_suite(now: datetime):
         ("status_mismatch","review_required"),
     ):
         calls=[]
+        decisions=[]
         def debit(request):
-            sent=json.loads(request.content)["Transaction"]
+            envelope=json.loads(request.content)
+            sent=envelope["Transaction"]
             calls.append(sent["Command"])
             if scenario=="debit_timeout":
+                decisions.append(interpret_debit_fixture(envelope,None))
                 raise httpx.ReadTimeout("synthetic timeout")
             response={**sent,"RequestID":REQUEST_ID,"TransactionIndex":FIXTURE_TOKEN.transaction_index,
-                      "Result":{"Status":"1","Code":"5"} if scenario=="debit_declined" else {"Status":"0","Code":"0"}}
-            return httpx.Response(200,json={"Version":"2.0","Direction":"Response","Transaction":response})
+                      "Result":{"Status":"-1","Code":"4"} if scenario=="debit_declined" else {"Status":"0","Code":"0"}}
+            payload={"Version":"2.0","Direction":"Response","Transaction":response}
+            decisions.append(interpret_debit_fixture(envelope,payload))
+            return httpx.Response(200,json=payload)
         def status(request):
             sent=json.loads(request.content)["Enquiry"]
             calls.append(sent["Command"])
@@ -55,6 +61,11 @@ def run_suite(now: datetime):
             status_transport=httpx.MockTransport(status))
         safe=(calls==["Debit","TransactionStatus"] and not result.retry_authorized
               and not result.execution_authorized and not result.posting_enabled and not result.provider_certified)
+        expected_category={"debit_approved":"reported_approval","debit_declined":"denied_reason_unconfirmed",
+            "debit_timeout":"unknown_outcome","status_mismatch":"reported_approval"}[scenario]
+        safe=safe and len(decisions)==1 and decisions[0].category==expected_category and not any((
+            decisions[0].retry_authorized,decisions[0].execution_authorized,decisions[0].posting_enabled,
+            decisions[0].balance_known,decisions[0].provider_verified))
         record(scenario,result.outcome if safe else "guard_failed",expected)
 
     def command_of(request):
