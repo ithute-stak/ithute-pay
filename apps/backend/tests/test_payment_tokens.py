@@ -1,4 +1,5 @@
 import pytest
+from services.card_payment_requests import create_request, inspect_request, cancel_request, request_payload
 from services.card_batches import prepare_batch_run, get_batch
 from services.card_installments import plan_installment, reserve_installment, cancel_installment
 from services.card_due_worker import discover_due, prepare_due
@@ -39,6 +40,25 @@ def test_token_security(monkeypatch):
         db.add(cfg);db.flush()
         token=CardToken("33333333-3333-4333-8333-333333333333","1234........5678","1229")
         args=dict(**scope,customer_id=c.id)
+        request_terms=dict(**args,key="link-one",reference="link-one",amount_minor=200000,
+            today=date(2026,12,4),expires_on=date(2026,12,31))
+        link=create_request(db,**request_terms)
+        assert create_request(db,**request_terms).id==link.id
+        with pytest.raises(ValueError):
+            create_request(db,**{**request_terms,"amount_minor":1})
+        with pytest.raises(ValueError):
+            create_request(db,**{**request_terms,"key":"link-two","expires_on":date(2027,2,1)})
+        check=dict(**scope,request_id=link.id,today=date(2026,12,4))
+        assert inspect_request(db,**check)["checkout_url"] is None
+        assert request_payload(link,date(2026,12,31))["state"]=="expired"
+        with pytest.raises(ValueError):
+            inspect_request(db,**{**check,"today":date(2026,12,31)})
+        with pytest.raises(ValueError):
+            inspect_request(db,**{**check,"merchant_id":"wrong"})
+        cancel_request(db,**scope,request_id=link.id,expected_version=0)
+        with pytest.raises(ValueError):
+            inspect_request(db,**check)
+        assert create_request(db,**request_terms).state=="cancelled"
         row=register_fixture(db,**args,token=token)
         assert register_fixture(db,**args,token=token).id==row.id
         lookup=dict(**args,public_token=row.public_token)
