@@ -6,7 +6,8 @@ Current lifecycle state is displayed, not reconstructed as of the period end.
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 from sqlalchemy import select, literal, union_all
-from database.models import CardPOSSale, CardPOSTerminal, CardRefundDraft, CardRefundOriginal
+from database.models import CardPOSSale, CardPOSTerminal, CardRefundDraft, CardRefundOriginal, CardInstallment, CardConsent, PaymentToken, CollectionDraft
+from database.models.card_installment import CardInstallmentFeeSnapshot
 from database.models.card_pos import CardPOSFeeSnapshot
 from database.models.card_refund import CardRefundFeeSnapshot
 from database.models.iveri import IVeriPricingSnapshot, IVeriTransactionDraft
@@ -27,7 +28,7 @@ def commission_statement(db, *, merchant_id, application_id, starts_on, ends_on)
     end=datetime.combine(ends_on+timedelta(days=1),time.min,zone).astimezone(timezone.utc)
 
     def columns(operation,identity,snapshot,principal,state,source_amount,currency):
-        return (literal(operation).label("operation"),identity.label("source_id"),
+        return ((literal(operation) if isinstance(operation,str) else operation).label("operation"),identity.label("source_id"),
             snapshot.created_at.label("quoted_at"),principal.label("principal_minor"),
             snapshot.provider_cost_minor.label("provider_cost_minor"),snapshot.commission_minor.label("commission_minor"),
             state.label("state"),source_amount.label("source_amount"),currency.label("currency"),
@@ -43,6 +44,9 @@ def commission_statement(db, *, merchant_id, application_id, starts_on, ends_on)
     refund=CardRefundFeeSnapshot
     rd=CardRefundDraft
     original=CardRefundOriginal
+    installment=CardInstallment
+    installment_fee=CardInstallmentFeeSnapshot
+    collection=CollectionDraft
     queries=[
         select(*columns("card_collection",draft.id,card,card.amount_minor,draft.state,draft.amount_minor,draft.currency))
             .select_from(card).join(draft,draft.id==card.draft_id)
@@ -54,6 +58,13 @@ def commission_statement(db, *, merchant_id, application_id, starts_on, ends_on)
         select(*columns("refund",rd.id,refund,refund.principal_minor,rd.state,rd.amount_minor,original.currency))
             .select_from(refund).join(rd,rd.id==refund.refund_id).join(original,original.id==rd.original_id)
             .where(original.application_id.in_(_scope(merchant_id,application_id)),refund.created_at>=start,refund.created_at<end),
+        select(*columns(installment_fee.operation,installment.id,installment_fee,installment_fee.principal_minor,
+            case((collection.state=="cancelled","cancelled"),else_=installment.state),installment.amount_minor,collection.currency))
+            .select_from(installment_fee).join(installment,installment.id==installment_fee.installment_id)
+            .join(collection,collection.id==installment_fee.draft_id)
+            .join(CardConsent,CardConsent.id==installment.consent_id).join(PaymentToken,PaymentToken.id==CardConsent.token_id)
+            .where(collection.application_id.in_(_scope(merchant_id,application_id)),
+                PaymentToken.application_id==collection.application_id,installment_fee.created_at>=start,installment_fee.created_at<end),
     ]
     history=union_all(*queries).subquery()
     rows=db.execute(select(history).order_by(history.c.quoted_at,history.c.operation,history.c.source_id)
@@ -63,11 +74,11 @@ def commission_statement(db, *, merchant_id, application_id, starts_on, ends_on)
     lines=[]
     totals={}
     states={"card_collection":{"draft","review","cancelled"},"pos":{"blocked","terminal_revoked"},
-            "refund":{"blocked","cancelled"}}
+            "refund":{"blocked","cancelled"},"recurring":{"reserved","cancelled"},"batch":{"reserved","cancelled"}}
     for row in rows:
         principal,cost,commission=(row[k] for k in ("principal_minor","provider_cost_minor","commission_minor"))
         if (row["source"]!="offline_fixture" or row["currency"]!="LSL"
-                or row["state"] not in states[row["operation"]]
+                or row["state"] not in states.get(row["operation"],set())
                 or any(type(v) is not int for v in (principal,cost,commission))
                 or not 1<=principal<=MAX_MINOR or not 0<=cost<=MAX_MINOR
                 or not 0<=commission<=999999999999 or principal!=row["source_amount"]
@@ -93,7 +104,7 @@ def commission_statement(db, *, merchant_id, application_id, starts_on, ends_on)
         "timezone":"Africa/Maseru","period_basis":"quotation_creation","state_basis":"current",
         "currency":"LSL","source":"offline_fixture","lines":lines,
         "summary":[totals[k] for k in sorted(totals)],"quoted_count":len(lines),
-        "covered_operations":["card_collection","pos","refund"],
-        "uncovered_operations":["recurring","batch"],
+        "covered_operations":["card_collection","pos","refund","recurring","batch"],
+        "uncovered_operations":[],
         "billable_minor":0,"recognized_revenue_minor":0,"invoice_issued":False,
         "posting_enabled":False,"execution_authorized":False}
