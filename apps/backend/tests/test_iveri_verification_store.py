@@ -50,6 +50,13 @@ def test_observations_never_authorize_posting(monkeypatch):
         result = observe_fixture(db, **args, now=now, transport=transport)
         assert result.outcome == "unverified_reported_approval"
         assert result.source == "offline_fixture"
+        assert result.request_id == REQ
+        response["Enquiry"]["TransactionStatus"]["RequestID"] = "55555555-5555-4555-8555-555555555555"
+        mismatch = observe_fixture(db, **args, now=now, transport=transport)
+        assert mismatch.outcome == "correlation_mismatch"
+        assert mismatch.request_id is None
+        response["Enquiry"]["TransactionStatus"]["RequestID"] = REQ
+        assert observe_fixture(db, **args, now=now, transport=transport).request_id == REQ
         def timeout(r):
             raise httpx.ReadTimeout("fixture")
         assert observe_fixture(db, **args, now=now, transport=httpx.MockTransport(timeout)).outcome == "unknown"
@@ -60,7 +67,7 @@ def test_observations_never_authorize_posting(monkeypatch):
         db.commit()
     with Session(engine) as db:
         rows = db.scalars(select(IVeriVerificationObservation)).all()
-        assert len(rows) == 2
-        assert {r.outcome for r in rows} == {"unknown","unverified_reported_approval"}
+        assert len(rows) == 4
+        assert {r.outcome for r in rows} == {"unknown","unverified_reported_approval","correlation_mismatch"}
         assert not posting_eligibility().eligible
     engine.dispose()
