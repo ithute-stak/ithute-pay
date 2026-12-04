@@ -85,6 +85,44 @@ def test_staged_profiles(monkeypatch):
         assert failed.status_code==200,failed.text
         assert failed.json()["transport_reachable"] is False and failed.json()["http_status"] is None
         assert failed.json()["environment"]=="production" and failed.json()["live_enabled"] is False
+        # Synthetic suite is available before acquirer credentials are provisioned.
+        suite_url=test+"/transaction-suite"
+        suite_request={"confirm_synthetic_only":True}
+        actor.role="developer"
+        assert client.post(suite_url,json=suite_request).status_code==403
+        assert client.get(suite_url).status_code==403
+        actor.role="platform_admin"
+        assert client.post(live+"/transaction-suite",json=suite_request).status_code==409
+        assert client.get(live+"/transaction-suite").status_code==409
+        assert client.post(path(aid,"sandbox",oid)+"/transaction-suite",json=suite_request).status_code==404
+        assert client.get(path(aid,"sandbox",oid)+"/transaction-suite").status_code==404
+        assert client.post(suite_url,json={**suite_request,"pan":"private-sentinel"}).status_code==422
+        assert client.post(suite_url,json={"confirm_synthetic_only":False}).status_code==422
+        assert client.get(suite_url).json()["history"]==[]
+        import httpx
+        def no_real_transport(*args,**kwargs):
+            raise AssertionError("Real HTTP transport forbidden during fixture test")
+        with monkeypatch.context() as patch:
+            patch.setattr(httpx.HTTPTransport,"handle_request",no_real_transport)
+            suite=client.post(suite_url,json=suite_request)
+        assert suite.status_code==200,suite.text
+        report=suite.json()
+        assert report["source"]=="offline_fixture" and report["fixture_amount_minor"]==2000
+        assert report["passed"]==report["total"]==11
+        assert all(row["passed"] for row in report["results"])
+        assert all(report[k] is False for k in ("network_request_sent","provider_certified","execution_authorized","dispatch_enabled","posting_enabled","live_enabled"))
+        assert suite.headers["cache-control"]=="no-store"
+        assert all(secret not in suite.text for secret in ("synthetic-rehearsal-secret","1234........5678","synthetic-suite-reference"))
+        history=client.get(suite_url).json()
+        assert len(history["history"])==1
+        assert history["history"][0]["audit_id"]==report["audit_id"]
+        assert history["history"][0]["passed"]==11
+        with Session(engine) as db:
+            audit=db.get(AuditLog,report["audit_id"])
+            assert audit.metadata_json["source"]=="offline_fixture"
+            assert audit.metadata_json["network_request_sent"] is False
+            for model in (IVeriEnvironmentProfile,ProviderConfiguration,GatewayProviderConfiguration,JournalEntry):
+                assert db.scalar(select(func.count()).select_from(model))==0
         initial=client.get(test).json()
         assert initial["state"]=="not_configured"
         assert initial["local_checks"]["dedicated_encryption_key"]=="pass"
