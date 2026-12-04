@@ -4,6 +4,7 @@ from .agreement_store import freeze_approved_test_pricing
 from .attempts import reserve_attempt
 from .pricing_store import frozen_preview
 from .pricing import _money
+from .journal_preparation import prepare_journal
 
 
 def prepare_test_attempt(db, *, merchant_id, application_id, draft_id,
@@ -17,7 +18,8 @@ def prepare_test_attempt(db, *, merchant_id, application_id, draft_id,
             raise ValueError("Existing snapshot has different estimated cost")
         attempt = reserve_attempt(db, **scope)
         preview = frozen_preview(db, **scope)
-    return {"draft_id":draft_id,"attempt_id":attempt.id,
+        journal = prepare_journal(db, **scope)
+    return {**journal,"draft_id":draft_id,"attempt_id":attempt.id,
             "agreement_version":snapshot.agreement_version,
             "commission":format(Decimal(snapshot.commission_minor)/100,".2f"),
             "estimated_provider_cost":format(cost,".2f"),
