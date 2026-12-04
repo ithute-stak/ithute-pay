@@ -1,3 +1,4 @@
+from database.models.card_batch import CardBatch, CardBatchItem
 from database.models.card_installment import CardInstallment
 from database.models.card_consent import CardConsent
 from database.models.payment_token import PaymentToken
@@ -53,6 +54,7 @@ from database.models.user import User
 from database.models.webhook import Event, WebhookDelivery, WebhookEndpoint
 
 __all__ = [
+    'CardBatch', 'CardBatchItem',
     'CardInstallment',
     'CardConsent',
     'PaymentToken',
