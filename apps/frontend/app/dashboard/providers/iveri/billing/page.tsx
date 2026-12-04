@@ -20,21 +20,22 @@ export default function BillingPage(){
  const [notice,setNotice]=useState("");
  const scoped=!!merchant.trim()&&!!application.trim();
  function reset(){setRows(null);setDetail(null);setNotice("");}
- async function run(action:"list"|"prepare"|"detail"|"submit"|"review",id?:string,reason?:typeof reasons[number]){
+ async function run(action:"list"|"prepare"|"detail"|"submit"|"review"|"correct",id?:string,reason?:typeof reasons[number]){
   if(!scoped||busy)return;
   const version=detail?.review?.version;
+  const expectedDigest=detail?.evidence_sha256;
   setBusy(true);setNotice("");setDetail(null);
   const base=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+"/applications/"+encodeURIComponent(application.trim())+"/billing-previews";
   const options={credentials:"include" as const,cache:"no-store" as const,headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()}};
   try{
    let selected=id;
-   if(action==="prepare"||action==="submit"||action==="review"){
+   if(action==="prepare"||action==="submit"||action==="review"||action==="correct"){
     const suffix=action==="prepare"?"":"/"+encodeURIComponent(id??"")+"/"+action;
-    const body=action==="prepare"?JSON.stringify({month:month+"-01"}):action==="review"?JSON.stringify({version,reason}):undefined;
+    const body=action==="prepare"?JSON.stringify({month:month+"-01"}):action==="review"?JSON.stringify({version,reason}):action==="correct"?JSON.stringify({expected_digest:expectedDigest}):undefined;
     const response=await fetch(base+suffix,{...options,method:"POST",body});
     if(!response.ok)throw new Error(response.status===409?"Conflict: check closed month, evidence history and independent reviewer requirements.":"Billing operation rejected.");
     const result=await response.json();
-    if(action==="prepare"){
+    if(action==="prepare"||action==="correct"){
      if(!isPreview(result))throw new Error("Unexpected preview response.");
      selected=result.id;
     }else if(result.preview_id!==id||result.invoice_issued!==false||result.posting_enabled!==false||result.billable_minor!==0){
@@ -69,8 +70,9 @@ export default function BillingPage(){
  <div className="flex flex-wrap gap-2"><button type="button" disabled={!scoped||busy} className="rounded-xl border px-4 py-2 text-sm" onClick={()=>void run("list")}>Load previews</button><button type="button" disabled={!scoped||busy||!month} className="rounded-xl border px-4 py-2 text-sm" onClick={()=>void run("prepare")}>Prepare monthly preview</button></div>
  {notice&&<p role="status" className="text-sm">{notice}</p>}
  </section>
- {rows&&<section className="rounded-2xl border border-border bg-card p-5 space-y-2"><h2 className="font-semibold">Latest 100 previews</h2>{!rows.length&&<p className="text-sm">No previews available.</p>}{rows.map(row=><div key={row.id} className="flex flex-wrap justify-between gap-2 border-t border-border py-3 text-sm"><span>{row.starts_on} to {row.ends_on} · {row.quoted_count} quotations · {money(row.quoted_commission_minor)} quoted</span><button type="button" className="rounded-lg border px-3 py-1" disabled={busy} onClick={()=>void run("detail",row.id)}>View frozen preview</button></div>)}</section>}
+ {rows&&<section className="rounded-2xl border border-border bg-card p-5 space-y-2"><h2 className="font-semibold">Latest 100 previews</h2>{!rows.length&&<p className="text-sm">No previews available.</p>}{rows.map(row=><div key={row.id} className="flex flex-wrap justify-between gap-2 border-t border-border py-3 text-sm"><span>{row.starts_on} to {row.ends_on} · Revision {row.revision} · {row.quoted_count} quotations · {money(row.quoted_commission_minor)} quoted</span><button type="button" className="rounded-lg border px-3 py-1" disabled={busy} onClick={()=>void run("detail",row.id)}>View frozen preview</button></div>)}</section>}
  {detail&&<section className="space-y-3"><BillingPreview detail={detail}/>
+ {detail.review?.state==="rejected"&&detail.review.decision_reason==="history_changed"&&<button type="button" disabled={busy} className="rounded-lg border px-4 py-2 text-sm" onClick={()=>{if(window.confirm("Prepare a new non-billable revision from current quotation history? The rejected original is retained and the new revision requires independent review."))void run("correct",detail.id);}}>Prepare correction revision</button>}
  {!detail.review&&<button type="button" disabled={busy} className="rounded-lg border px-4 py-2 text-sm" onClick={()=>void run("submit",detail.id)}>Submit for independent review</button>}
  {detail.review?.state==="submitted"&&<div className="flex flex-wrap gap-2">{reasons.map(reason=><button type="button" key={reason} disabled={busy} className="rounded-lg border px-3 py-2 text-sm capitalize" onClick={()=>{if(window.confirm("Record independent review: "+reason.replaceAll("_"," ")+"? This does not issue an invoice."))void run("review",detail.id,reason);}}>{reason.replaceAll("_"," ")}</button>)}</div>}
  </section>}
