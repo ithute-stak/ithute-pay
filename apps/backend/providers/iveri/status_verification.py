@@ -9,6 +9,7 @@ import httpx
 
 from .authentication import DigestCredentials, prepare_signed_enquiry
 from .cards import minor_units
+from .outbound_guard import validate_test_enquiry
 
 MAX_RESPONSE = 131072
 
@@ -43,6 +44,7 @@ def rehearse_status(credentials: DigestCredentials, *, reference: str, trace: st
     if expected is not None and not expected.int:
         raise ValueError("Invalid expected request identity")
     prepared = prepare_signed_enquiry(credentials, reference=reference, now=now)
+    validate_test_enquiry(credentials, prepared, reference=reference, now=now)
     try:
         with httpx.Client(transport=transport, timeout=httpx.Timeout(5),
                           follow_redirects=False, trust_env=False) as client:
