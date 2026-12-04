@@ -37,7 +37,7 @@ export default function ReviewedStatements({merchantId,applications}:{merchantId
  <button type="button" className="rounded-xl border px-4 py-2 text-sm" disabled={!ready||busy} onClick={()=>void load()}>Load reviewed statements</button>
  </div>
  {error&&<p role="alert" className="text-sm">{error}</p>}
- {rows&&<div className="space-y-2"><p className="text-sm">{rows.length} displayed previews (latest 100)</p>{!rows.length&&<p className="text-sm">No reviewed statements available.</p>}{rows.map(row=><div key={row.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-border py-3 text-sm"><span>{row.starts_on} to {row.ends_on} · {money(row.quoted_commission_minor)} quoted</span><button type="button" disabled={busy} className="rounded-lg border px-3 py-1" onClick={()=>void load(row.id)}>View reviewed preview</button></div>)}</div>}
+ {rows&&<div className="space-y-2"><p className="text-sm">{rows.length} displayed previews (latest 100)</p>{!rows.length&&<p className="text-sm">No reviewed statements available.</p>}{rows.map(row=><div key={row.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-border py-3 text-sm"><span>{row.starts_on} to {row.ends_on} · Revision {row.revision} · {money(row.quoted_commission_minor)} quoted</span><button type="button" disabled={busy} className="rounded-lg border px-3 py-1" onClick={()=>void load(row.id)}>View reviewed preview</button></div>)}</div>}
  {detail&&<BillingPreview detail={detail}/>}
  </section>;
 }
