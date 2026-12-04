@@ -1,0 +1,380 @@
+"use client";
+
+import { useRef, useState, type FormEvent } from "react";
+import Link from "next/link";
+import { PageHeader } from "@/components/dashboard/page-header";
+
+const API = process.env.NEXT_PUBLIC_API_BASE ?? "/api/v1";
+const field = "mt-1 h-11 w-full rounded-xl border border-border bg-background px-3 text-sm";
+const button = "rounded-xl border border-border px-4 py-2 text-sm font-semibold disabled:opacity-50";
+const products = ["collections","recurring","batch","refunds","payment_links","pos"] as const;
+type Environment = "sandbox" | "production";
+type Summary = {
+  assessment_schema: 1; activation_decision: "no_go";
+  authentication_verified: false; network_verified: false;
+  local_checks: Record<string,"pass"|"blocked"|"not_configured">;
+  external_checks: Record<string,"unverified">;
+  environment: Environment; provider_mode: "Test" | "Live"; gateway: string;
+  version: number; state: "not_configured" | "staged" | "revoked"; configuration_valid: boolean;
+  authentication: "legacy" | "digest" | null; currency: "LSL" | "ZAR" | null;
+  products: string[]; reporting_configured: boolean; callback_configured: boolean;
+  three_ds_return_configured: boolean; limit_configured: boolean;
+  provider_certified: false; dispatch_enabled: false; posting_enabled: false; live_enabled: false;
+};
+function csrf() {
+  const cookie = document.cookie.split(";").map(x=>x.trim()).find(x=>x.startsWith("ipb_csrf="));
+  return cookie ? decodeURIComponent(cookie.slice(9)) : "";
+}
+const localNames = ["dedicated_encryption_key","staged_profile","scope_bound_envelope","credential_format","requested_products","callback_registration","three_ds_return_registration","reporting_configuration","transaction_limit"];
+const externalNames = ["gateway_https_transport","provider_credential_authentication","environment_assignment","currency_and_product_permissions","callback_authentication","three_ds_policy","reporting_access","acquirer_certification","production_release_approval"];
+function checkMap(value: unknown, names: string[], states: string[]): boolean {
+  return !!value && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === names.length &&
+    names.every(name=>Object.hasOwn(value,name) && states.includes((value as Record<string,string>)[name]));
+}
+function validSummary(value: Summary, environment: Environment): boolean {
+  return !!value && value.assessment_schema === 1 && value.activation_decision === "no_go" &&
+    value.authentication_verified === false && value.network_verified === false &&
+    checkMap(value.local_checks,localNames,["pass","blocked","not_configured"]) &&
+    checkMap(value.external_checks,externalNames,["unverified"]) &&
+    value.environment === environment &&
+    value.provider_mode === (environment === "sandbox" ? "Test" : "Live") &&
+    value.gateway === "https://portal.nedsecure.co.za" && Number.isSafeInteger(value.version) && value.version >= 0 &&
+    ["not_configured","staged","revoked"].includes(value.state) &&
+    typeof value.configuration_valid === "boolean" &&
+    [null,"legacy","digest"].includes(value.authentication) &&
+    [null,"LSL","ZAR"].includes(value.currency) &&
+    Array.isArray(value.products) && value.products.every(p=>products.some(x=>x===p)) &&
+    [value.reporting_configured,value.callback_configured,value.three_ds_return_configured,value.limit_configured].every(v=>typeof v==="boolean") &&
+    value.provider_certified === false && value.dispatch_enabled === false &&
+    value.posting_enabled === false && value.live_enabled === false;
+}
+type TransportResult = {schema_version:1; environment:Environment; shared_gateway:true; endpoint:string; method:"HEAD";
+  outcome:"https_reachable"|"transport_unavailable"; http_status:number|null; observed_at:string; audit_id:string;
+  transport_reachable:boolean; authentication_verified:false; provider_certified:false; execution_authorized:false;
+  dispatch_enabled:false; posting_enabled:false; live_enabled:false};
+function validTransport(value:TransportResult,environment:Environment){
+  return !!value && value.schema_version===1 && value.environment===environment && value.shared_gateway===true &&
+    value.endpoint==="https://portal.nedsecure.co.za/api/transactions" && value.method==="HEAD" &&
+    typeof value.observed_at==="string" && Number.isFinite(Date.parse(value.observed_at)) && typeof value.audit_id==="string" &&
+    ((value.outcome==="https_reachable" && value.transport_reachable===true && typeof value.http_status==="number" &&
+      Number.isInteger(value.http_status) && value.http_status>=200 && value.http_status<=599) ||
+      (value.outcome==="transport_unavailable" && value.transport_reachable===false && value.http_status===null)) &&
+    value.authentication_verified===false && value.provider_certified===false && value.execution_authorized===false &&
+    value.dispatch_enabled===false && value.posting_enabled===false && value.live_enabled===false;
+}
+type RehearsalResult = {schema_version:1; environment:"sandbox"; profile_version:number;
+  authentication:"digest"|"legacy"; command:"TransactionStatus"; mode:"Test";
+  credential_format:"passed_locally"; enquiry_preparation:"passed_locally"; digest_signing:"passed_locally"|"not_applicable";
+  outcome:"offline_rehearsal_passed"; provider_authentication:"unverified"; network_request_sent:false;
+  authentication_verified:false; provider_certified:false; execution_authorized:false; dispatch_enabled:false;
+  posting_enabled:false; live_enabled:false; observed_at:string; audit_id:string};
+function validRehearsal(value:RehearsalResult,profile:Summary){
+  return !!value && value.schema_version===1 && value.environment==="sandbox" &&
+    value.profile_version===profile.version && value.authentication===profile.authentication &&
+    value.command==="TransactionStatus" && value.mode==="Test" &&
+    value.credential_format==="passed_locally" && value.enquiry_preparation==="passed_locally" &&
+    value.digest_signing===(value.authentication==="digest"?"passed_locally":"not_applicable") &&
+    value.outcome==="offline_rehearsal_passed" && value.provider_authentication==="unverified" &&
+    value.network_request_sent===false && value.authentication_verified===false && value.provider_certified===false &&
+    value.execution_authorized===false && value.dispatch_enabled===false && value.posting_enabled===false &&
+    value.live_enabled===false && typeof value.observed_at==="string" && Number.isFinite(Date.parse(value.observed_at)) &&
+    typeof value.audit_id==="string";
+}
+const suiteScenarios=["debit_approved","debit_declined","debit_timeout","status_mismatch","authorisation_envelope","refund_plan","excess_refund_block","authorisation_reversal_plan","void_plan","recurring_plan","revoked_mandate_block"];
+type SuiteRow={scenario:string;observed:string;expected:string;passed:boolean};
+type SuiteSafety={source:"offline_fixture";environment:"sandbox";network_request_sent:false;provider_certified:false;execution_authorized:false;dispatch_enabled:false;posting_enabled:false;live_enabled:false};
+type SuiteHistoryRow={audit_id:string;observed_at:string;passed:number;total:number;suite_version:1};
+type SuiteReport=SuiteSafety & SuiteHistoryRow & {currency:"LSL";fixture_amount_minor:2000;results:SuiteRow[]};
+function safeSuite(value:SuiteSafety){
+  return !!value&&value.source==="offline_fixture"&&value.environment==="sandbox"&&value.network_request_sent===false&&
+    value.provider_certified===false&&value.execution_authorized===false&&value.dispatch_enabled===false&&value.posting_enabled===false&&value.live_enabled===false;
+}
+function validHistoryRow(row:SuiteHistoryRow){
+  return !!row&&row.suite_version===1&&row.total===suiteScenarios.length&&Number.isInteger(row.passed)&&row.passed>=0&&row.passed<=row.total&&
+    typeof row.audit_id==="string"&&typeof row.observed_at==="string"&&Number.isFinite(Date.parse(row.observed_at));
+}
+function validSuite(report:SuiteReport){
+  return safeSuite(report)&&validHistoryRow(report)&&report.currency==="LSL"&&report.fixture_amount_minor===2000&&
+    Array.isArray(report.results)&&report.results.length===suiteScenarios.length&&
+    report.results.every((r,i)=>!!r&&r.scenario===suiteScenarios[i]&&typeof r.expected==="string"&&typeof r.observed==="string"&&
+      typeof r.passed==="boolean"&&r.passed===(r.expected===r.observed))&&report.results.filter(r=>r.passed).length===report.passed;
+}
+function EnvironmentPanel({ environment }: { environment: Environment }) {
+  const [merchant,setMerchant] = useState("");
+  const [application,setApplication] = useState("");
+  const [summary,setSummary] = useState<Summary|null>(null);
+  const [transport,setTransport] = useState<TransportResult|null>(null);
+  const [rehearsal,setRehearsal] = useState<RehearsalResult|null>(null);
+  const [gatewayReference,setGatewayReference] = useState("");
+  const [gatewayEvidence,setGatewayEvidence] = useState<{outcome:string;http_status:number|null;audit_id:string}|null>(null);
+  const [suite,setSuite] = useState<SuiteReport|null>(null);
+  const [history,setHistory] = useState<SuiteHistoryRow[]|null>(null);
+  const [busy,setBusy] = useState(false);
+  const [message,setMessage] = useState("");
+  const [authentication,setAuthentication] = useState<"legacy"|"digest">("digest");
+  const [reporting,setReporting] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
+  const inFlight = useRef(false);
+  const scoped = !!merchant.trim() && !!application.trim();
+  function clearForm() {
+    form.current?.reset();
+    setAuthentication("digest");
+    setReporting(false);
+  }
+  function clearScope() {
+    setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
+  }
+  async function run(action: "load" | "save" | "revoke", values?: FormData) {
+    if (!scoped || inFlight.current || (action !== "load" && !summary)) return;
+    inFlight.current=true; setBusy(true); setMessage(""); setRehearsal(null); setGatewayReference(""); setGatewayEvidence(null);
+    const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
+      "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/"+environment;
+    try {
+      let body: string | undefined;
+      if(action==="save" && values && summary){
+        const get=(key:string)=>String(values.get(key)??"");
+        body=JSON.stringify({
+          expected_version:summary.version,
+          certificate_id:get("certificate").trim(),
+          provider_application_id:get("providerApplication").trim(),
+          authentication,
+          digest_secret:authentication==="digest"?get("digest"):null,
+          currency:get("currency"),
+          products:values.getAll("product"),
+          callback_url:get("callback").trim()||null,
+          three_ds_return_url:get("returnUrl").trim()||null,
+          max_amount_minor:get("limit")?Number(get("limit")):null,
+          reporting:reporting?{
+            user_group:get("userGroup").trim(), username:get("username"),
+            password:get("password"), acquirer:get("acquirer").trim(),
+            merchant_usn:get("merchantUsn").trim()
+          }:null
+        });
+      } else if(action==="revoke" && summary) {
+        body=JSON.stringify({expected_version:summary.version});
+      }
+      const response=await fetch(url+(action==="revoke"?"/revoke":""),{
+        method:action==="load"?"GET":action==="save"?"PUT":"POST",
+        credentials:"include",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},body
+      });
+      if(!response.ok) {
+        setMessage(response.status===409?"Configuration conflict or encryption unavailable. Reload status before retrying.":response.status===422?"Invalid configuration. Verify the bank-issued values and format.":"Unable to complete operation. Check application scope and administrator permissions.");
+        setSummary(null); return;
+      }
+      const data:Summary=await response.json();
+      if(!validSummary(data,environment)){setSummary(null);setMessage("Unexpected configuration status. No activation is permitted.");return;}
+      setSummary(data);
+      setMessage(action==="save"?"Encrypted profile staged. No transactions authorized.":action==="revoke"?"Staged credentials revoked.":"Configuration status loaded.");
+    } catch {
+      setSummary(null);setMessage("Configuration request failed. Reload status before retrying.");
+    } finally {
+      clearForm();setBusy(false);inFlight.current=false;
+    }
+  }
+  async function testTransport(){
+    if(!scoped||inFlight.current)return;
+    inFlight.current=true;setBusy(true);setTransport(null);setMessage("");
+    try{
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
+        "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/"+environment+"/transport-probe";
+      const response=await fetch(url,{method:"POST",credentials:"include",cache:"no-store",
+        headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},body:JSON.stringify({confirm_transport_only:true})});
+      if(!response.ok){setMessage(response.status===429?"Gateway probe cooldown. Retry after one minute.":"Transport probe rejected. Check application scope and administrator access.");return;}
+      const data:TransportResult=await response.json();
+      if(!validTransport(data,environment)){setMessage("Invalid diagnostic response.");return;}
+      setTransport(data);setMessage("Gateway transport diagnostic completed. Credentials and payment permissions are unverified.");
+    }catch{setMessage("Unable to complete transport diagnostic.");}
+    finally{setBusy(false);inFlight.current=false;}
+  }
+  async function rehearseAuthentication(){
+    if(environment!=="sandbox"||!summary?.configuration_valid||summary.state!=="staged"||!scoped||inFlight.current)return;
+    inFlight.current=true;setBusy(true);setRehearsal(null);setMessage("");
+    try{
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
+        "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/sandbox/authentication-rehearsal";
+      const response=await fetch(url,{method:"POST",credentials:"include",cache:"no-store",
+        headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},
+        body:JSON.stringify({expected_version:summary.version,confirm_offline_only:true})});
+      if(!response.ok){setSummary(null);setMessage("Offline rehearsal rejected. Reload the current sandbox profile.");return;}
+      const data:RehearsalResult=await response.json();
+      if(!validRehearsal(data,summary)){setSummary(null);setMessage("Unexpected rehearsal response.");return;}
+      setRehearsal(data);setMessage("Offline rehearsal passed. Nedbank authentication remains unverified.");
+    }catch{setSummary(null);setMessage("Authentication rehearsal unavailable. Reload profile status.");}
+    finally{setBusy(false);inFlight.current=false;}
+  }
+  async function gatewayEnquiry(){
+    if(environment!=="sandbox"||!summary?.configuration_valid||summary.state!=="staged"||
+       summary.authentication!=="legacy"||!scoped||inFlight.current||!/^[A-Za-z0-9_.-]{1,64}$/.test(gatewayReference))return;
+    if(!window.confirm("Confirm Nedbank has approved this Test application, legacy authentication and the supplied test transaction reference. Send a single read-only status enquiry? No payment will be executed."))return;
+    inFlight.current=true;setBusy(true);setGatewayEvidence(null);setMessage("");
+    try{
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
+        "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/sandbox/gateway-enquiry";
+      const response=await fetch(url,{method:"POST",credentials:"include",cache:"no-store",
+        headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},
+        body:JSON.stringify({expected_version:summary.version,reference:gatewayReference,
+          confirm_acquirer_test_application:true,confirm_legacy_authentication:true,confirm_readonly_only:true})});
+      if(!response.ok){setMessage(response.status===429?"Gateway enquiry cooldown.":"Gateway enquiry rejected. Verify administrator opt-in and current legacy sandbox configuration.");return;}
+      const data=await response.json();
+      if(!data||data.schema_version!==1||data.source!=="sandbox_readonly_gateway_enquiry"||data.environment!=="sandbox"||
+         data.profile_version!==summary.version||data.authentication!=="legacy"||data.command!=="TransactionStatus"||
+         !["correlated_test_response","http_review_required","response_review_required","transport_unavailable"].includes(data.outcome)||
+         data.correlated_response!==(data.outcome==="correlated_test_response")||
+         (data.http_status!==null&&(!Number.isInteger(data.http_status)||data.http_status<200||data.http_status>599))||
+         (data.correlated_response&&data.http_status!==200)||typeof data.audit_id!=="string"||
+         [data.authentication_verified,data.provider_certified,data.payment_verified,data.execution_authorized,
+          data.dispatch_enabled,data.posting_enabled,data.live_enabled].some(v=>v!==false)){
+        setMessage("Unexpected gateway evidence. No authorization inferred.");return;
+      }
+      setGatewayEvidence({outcome:data.outcome,http_status:data.http_status,audit_id:data.audit_id});
+    }catch{setMessage("Gateway enquiry outcome unavailable. Do not infer payment success.");}
+    finally{setGatewayReference("");setBusy(false);inFlight.current=false;}
+  }
+  async function runSuite(action:"run"|"history"){
+    if(environment!=="sandbox"||!scoped||inFlight.current)return;
+    inFlight.current=true;setBusy(true);setMessage("");
+    if(action==="run")setSuite(null);
+    setHistory(null);
+    try{
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
+        "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/sandbox/transaction-suite";
+      const response=await fetch(url,{method:action==="run"?"POST":"GET",credentials:"include",cache:"no-store",
+        headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},
+        body:action==="run"?JSON.stringify({confirm_synthetic_only:true}):undefined});
+      if(!response.ok){setMessage("Synthetic suite operation rejected. Verify active test application and administrator access.");return;}
+      if(action==="run"){
+        const report:SuiteReport=await response.json();
+        if(!validSuite(report)){setMessage("Unexpected synthetic suite response.");return;}
+        setSuite(report);setMessage("Synthetic transaction suite completed. No provider transaction occurred.");
+      }else{
+        const data:SuiteSafety & {history:SuiteHistoryRow[]}=await response.json();
+        if(!safeSuite(data)||!Array.isArray(data.history)||data.history.length>20||!data.history.every(validHistoryRow)){
+          setMessage("Unexpected synthetic suite history.");return;
+        }
+        setHistory(data.history);
+      }
+    }catch{setMessage("Synthetic suite operation unavailable.");}
+    finally{setBusy(false);inFlight.current=false;}
+  }
+  function submit(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(!summary)return;
+    if((summary.state==="staged" || environment==="production")&&!window.confirm(environment==="production"?"Store or replace the entire inactive production profile? Omitted optional settings will be cleared. This does not enable payments.":"Replace this entire staged profile? Re-enter all required credentials; omitted optional settings will be cleared."))return;
+    void run("save",new FormData(event.currentTarget));
+  }
+  return <section className="rounded-2xl border border-border bg-card p-5 space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="text-lg font-semibold">{environment==="sandbox"?"Sandbox / Test":"Production / Live"}</h2>
+      <span className="rounded-lg border border-border px-3 py-1 text-xs font-semibold">Dispatch locked</span>
+    </div>
+    <div className="grid gap-3 md:grid-cols-2">
+      <label className="text-sm font-medium">Merchant ID<input className={field} value={merchant} disabled={busy} onChange={e=>{setMerchant(e.target.value);clearScope();}} autoComplete="off"/></label>
+      <label className="text-sm font-medium">Internal {environment==="sandbox"?"test":"live"} application ID<input className={field} value={application} disabled={busy} onChange={e=>{setApplication(e.target.value);clearScope();}} autoComplete="off"/></label>
+    </div>
+    <div className="flex flex-wrap gap-2">
+      <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void run("load")}>Load profile status</button>
+      <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void testTransport()}>Test gateway HTTPS</button>
+    </div>
+    {environment==="sandbox"&&<section className="rounded-xl border border-border p-4 space-y-3" aria-label="Synthetic sandbox transaction testing">
+      <h3 className="font-semibold">Synthetic transaction testing</h3>
+      <p className="text-sm text-muted-foreground">Eleven fixed offline scenarios using synthetic tokens and LSL 20.00 fixture principal. No bank credentials, customer cards, ledger posting or real payments. Authorisation, cancellation and recurring cases check local request planning only.</p>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void runSuite("run")}>Run synthetic suite</button>
+        <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void runSuite("history")}>Load test history</button>
+      </div>
+      {suite&&<div className="space-y-2" role="status">
+        <p className="font-semibold">{suite.passed}/{suite.total} local scenarios passed</p>
+        <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="border-b border-border"><th className="p-2">Scenario</th><th className="p-2">Expected</th><th className="p-2">Observed</th><th className="p-2">Result</th></tr></thead><tbody>{suite.results.map(row=><tr key={row.scenario} className="border-b border-border"><td className="p-2 capitalize">{row.scenario.replaceAll("_"," ")}</td><td className="p-2">{row.expected.replaceAll("_"," ")}</td><td className="p-2">{row.observed.replaceAll("_"," ")}</td><td className="p-2 font-medium">{row.passed?"Passed locally":"Failed"}</td></tr>)}</tbody></table></div>
+        <p className="text-xs break-all text-muted-foreground">Audit reference: {suite.audit_id} · No provider certification.</p>
+      </div>}
+      {history&&<div className="space-y-2"><h4 className="text-sm font-semibold">Recent synthetic runs</h4>
+        {history.length===0?<p className="text-sm">No test history.</p>:<div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr><th className="p-2">Observed</th><th className="p-2">Passed</th><th className="p-2">Audit reference</th></tr></thead><tbody>{history.map(row=><tr key={row.audit_id} className="border-t border-border"><td className="p-2">{new Date(row.observed_at).toLocaleString()}</td><td className="p-2">{row.passed}/{row.total}</td><td className="p-2 break-all">{row.audit_id}</td></tr>)}</tbody></table></div>}
+      </div>}
+    </section>}
+    {transport&&<section className="rounded-xl border border-border p-4 space-y-2" aria-label="Gateway transport diagnostic">
+      <h3 className="text-sm font-semibold">{transport.transport_reachable?"HTTPS reachable":"HTTPS unavailable"}</h3>
+      <p className="text-sm">{transport.endpoint} · HEAD{transport.http_status!==null?" · HTTP "+transport.http_status:""}</p>
+      <p className="text-sm">Observed {new Date(transport.observed_at).toLocaleString()} · Shared gateway, not an environment credential test.</p>
+      <p className="text-sm text-muted-foreground">{transport.transport_reachable?"An HTTP response confirms HTTPS reachability only; even 405 does not validate credentials.":"Check server DNS, TLS and outbound network access."} No payment instructions sent.</p>
+      <p className="text-xs break-all text-muted-foreground">Audit reference: {transport.audit_id}</p>
+    </section>}
+    {message&&<p role="status" className="text-sm">{message}</p>}
+    {summary&&<>
+      <dl className="grid gap-2 rounded-xl border border-border p-3 text-sm md:grid-cols-2">
+        <div><dt className="text-muted-foreground">Gateway</dt><dd className="break-all">{summary.gateway}</dd></div><div><dt className="text-muted-foreground">State / version</dt><dd className="font-semibold">{summary.state.replaceAll("_"," ")} / {summary.version}</dd></div>
+        <div><dt className="text-muted-foreground">Local validation</dt><dd>{summary.configuration_valid?"Valid staged profile":"Not validated"}</dd></div>
+        <div><dt className="text-muted-foreground">Authentication / currency</dt><dd>{summary.authentication??"—"} / {summary.currency??"—"}</dd></div>
+        <div><dt className="text-muted-foreground">Requested products</dt><dd>{summary.products.join(", ")||"None"}</dd></div>
+        <div><dt className="text-muted-foreground">Reporting / callback</dt><dd>{summary.reporting_configured?"Set":"Not set"} / {summary.callback_configured?"Set":"Not set"}</dd></div>
+        <div><dt className="text-muted-foreground">3DS return / amount limit</dt><dd>{summary.three_ds_return_configured?"Set":"Not set"} / {summary.limit_configured?"Set":"Not set"}</dd></div>
+      </dl>
+      <details className="rounded-xl border border-border p-4" open>
+        <summary className="cursor-pointer text-sm font-semibold">Validation and release assessment — No go</summary>
+        <p className="mt-2 text-sm text-muted-foreground">Local checks validate stored configuration only. Optional entries may be absent. No bank authentication or network request is performed by loading this status.</p>
+        <div className="mt-3 grid gap-4 lg:grid-cols-2">
+          {[{title:"Local validation",checks:summary.local_checks},{title:"External bank verification",checks:summary.external_checks}].map(group=><div key={group.title}>
+            <h3 className="text-sm font-semibold">{group.title}</h3>
+            <dl className="divide-y divide-border">{Object.entries(group.checks).map(([name,state])=><div key={name} className="flex justify-between gap-3 py-2 text-sm"><dt className="capitalize">{name.replaceAll("_"," ")}</dt><dd className="font-medium">{state==="pass"?"Passed locally":state==="blocked"?"Blocked":state==="not_configured"?"Not configured":"Unverified"}</dd></div>)}</dl>
+          </div>)}
+        </div>
+      </details>
+      {environment==="sandbox"&&<section className="rounded-xl border border-border p-4 space-y-3" aria-label="Sandbox authentication rehearsal">
+        <h3 className="text-sm font-semibold">Offline authentication rehearsal</h3>
+        <p className="text-sm text-muted-foreground">Use stored sandbox credentials to prepare a test status enquiry locally. This does not send any request to Nedbank.</p>
+        <button type="button" className={button} disabled={busy||!summary.configuration_valid||summary.state!=="staged"} onClick={()=>void rehearseAuthentication()}>Rehearse sandbox authentication</button>
+        {rehearsal&&<div className="space-y-1 text-sm" role="status">
+          <p className="font-semibold">Local rehearsal passed · Profile version {rehearsal.profile_version}</p>
+          <p>Credential format and test enquiry preparation: passed locally.</p>
+          <p>Digest signing: {rehearsal.digest_signing==="passed_locally"?"Passed locally":"Not applicable (legacy)"}</p>
+          <p>Bank authentication: unverified. Network request: not sent.</p>
+          <p className="text-xs break-all text-muted-foreground">Audit reference: {rehearsal.audit_id}</p>
+        </div>}
+      </section>}
+      {environment==="sandbox"&&<section className="rounded-xl border border-border p-4 space-y-3">
+        <h3 className="text-sm font-semibold">Acquirer-approved read-only gateway enquiry</h3>
+        <p className="text-sm text-muted-foreground">Requires server opt-in, a valid legacy sandbox profile and a bank-approved test reference. This is a real read-only network request, not a debit or proof of authentication. Digest profiles are not supported by this action.</p>
+        <label className="text-sm font-medium">Approved test transaction reference<input className={field} value={gatewayReference} maxLength={64} autoComplete="off" disabled={busy} onChange={e=>{setGatewayReference(e.target.value);setGatewayEvidence(null);}}/></label>
+        <button type="button" className={button} disabled={busy||!summary.configuration_valid||summary.authentication!=="legacy"||summary.state!=="staged"||!/^[A-Za-z0-9_.-]{1,64}$/.test(gatewayReference)} onClick={()=>void gatewayEnquiry()}>Send approved read-only enquiry</button>
+        {gatewayEvidence&&<div role="status" className="space-y-1 text-sm"><p>{gatewayEvidence.outcome.replaceAll("_"," ")}{gatewayEvidence.http_status!==null?" · HTTP "+gatewayEvidence.http_status:""}</p><p>Payment verification and provider certification remain unverified.</p><p className="text-xs break-all">Audit: {gatewayEvidence.audit_id}</p></div>}
+      </section>}
+      <form ref={form} onSubmit={submit} autoComplete="off" className="space-y-4">
+        <fieldset disabled={busy} className="space-y-4">
+          <p className="text-sm text-muted-foreground">Full replacement only. Stored credentials are never returned. Enter all bank-issued values for this environment.</p>
+          <div className="grid gap-3 md:grid-cols-2">
+            <label className="text-sm font-medium">Certificate ID<input name="certificate" type="password" className={field} required maxLength={36} autoComplete="off"/></label>
+            <label className="text-sm font-medium">iVeri application ID<input name="providerApplication" type="password" className={field} required maxLength={36} autoComplete="off"/></label>
+            <label className="text-sm font-medium">Authentication<select className={field} value={authentication} onChange={e=>setAuthentication(e.target.value as "legacy"|"digest")}><option value="digest">Digest</option><option value="legacy">Legacy (only if approved)</option></select></label>
+            <label className="text-sm font-medium">Currency<select className={field} name="currency" defaultValue="LSL"><option value="LSL">LSL</option><option value="ZAR">ZAR</option></select></label>
+            {authentication==="digest"&&<label className="text-sm font-medium md:col-span-2">Digest secret<input name="digest" type="password" className={field} required maxLength={512} autoComplete="new-password"/></label>}
+            <label className="text-sm font-medium">Callback registration URL<input type="url" name="callback" className={field} placeholder="https://..." maxLength={512}/></label>
+            <label className="text-sm font-medium">3D Secure return URL<input type="url" name="returnUrl" className={field} placeholder="https://..." maxLength={512}/></label>
+            <label className="text-sm font-medium">Maximum transaction amount (minor units)<input name="limit" type="number" min={1} max={9999999999} step={1} className={field} placeholder="10000 = 100.00"/></label>
+          </div>
+          <div className="space-y-2"><h3 className="text-sm font-semibold">Requested products (not permissions)</h3><div className="flex flex-wrap gap-4">{products.map(product=><label key={product} className="flex items-center gap-2 text-sm"><input name="product" type="checkbox" value={product}/>{product.replaceAll("_"," ")}</label>)}</div></div>
+          <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={reporting} onChange={e=>setReporting(e.target.checked)}/>Configure reporting credentials</label>
+          {reporting&&<div className="grid gap-3 md:grid-cols-2">
+            <label className="text-sm font-medium">User group<input name="userGroup" required pattern="[0-9]{1,10}" className={field}/></label>
+            <label className="text-sm font-medium">Username<input name="username" type="password" required maxLength={16} autoComplete="off" className={field}/></label>
+            <label className="text-sm font-medium">Password<input name="password" type="password" required maxLength={32} autoComplete="new-password" className={field}/></label>
+            <label className="text-sm font-medium">Acquirer<input name="acquirer" required pattern="[A-Za-z0-9]{3,32}" className={field}/></label>
+            <label className="text-sm font-medium">Merchant USN<input name="merchantUsn" required pattern="[0-9]{5,20}" className={field}/></label>
+          </div>}
+          <div className="flex flex-wrap gap-2">
+            <button className={button} type="submit">Save encrypted {environment} profile</button>
+            <button className={button} type="button" disabled={summary.state!=="staged"} onClick={()=>{if(window.confirm("Revoke this staged profile and erase its stored credential payload?"))void run("revoke");}}>Revoke staged profile</button>
+          </div>
+        </fieldset>
+      </form>
+    </>}
+  </section>;
+}
+export default function EnvironmentProfilesPage(){
+  return <div className="w-full space-y-5">
+    <PageHeader title="Nedbank / iVeri environment profiles" description="Stage independent sandbox and production settings securely. No network dispatch, financial posting or payment activation."/>
+    <div className="flex flex-wrap gap-4"><Link className="text-sm underline" href="/dashboard/providers/iveri">Existing test configuration</Link><Link className="text-sm underline" href="/dashboard/providers/iveri/certification">Certification evidence and release assessment</Link></div>
+    <p className="rounded-xl border border-border p-4 text-sm">The Nedbank gateway is fixed by the server. Use separate internal test and live applications. Saving a profile does not provision an executable payment provider, grant product permissions, or replace existing test credentials. Do not enter real card numbers or cardholder data here.</p>
+    <EnvironmentPanel environment="sandbox"/>
+    <EnvironmentPanel environment="production"/>
+  </div>;
+}

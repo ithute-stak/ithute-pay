@@ -1,5 +1,5 @@
 """Non-dispatchable iVeri transaction rehearsal records."""
-from sqlalchemy import CheckConstraint, ForeignKey, Integer, BigInteger, String, UniqueConstraint, DateTime, Numeric
+from sqlalchemy import CheckConstraint, ForeignKey, Integer, BigInteger, String, Text, UniqueConstraint, DateTime, Numeric
 from datetime import datetime
 from decimal import Decimal
 from sqlalchemy.orm import Mapped, mapped_column
@@ -160,4 +160,18 @@ class IVeriRehearsalRecord(Base, TimestampMixin):
         CheckConstraint("source = 'offline_fixture'",name="ck_iveri_rehearsal_source"),
         CheckConstraint("debit_outcome IN ('unknown','reported_approved','review_required') AND status_outcome IN ('unknown','correlation_mismatch','review_required','unverified_reported_approval')",name="ck_iveri_rehearsal_observations"),
         CheckConstraint("(outcome = 'consistent_fixture_approval' AND debit_outcome = 'reported_approved' AND status_outcome = 'unverified_reported_approval') OR (outcome = 'ambiguous_debit_status_review' AND debit_outcome = 'unknown' AND status_outcome = 'unverified_reported_approval') OR (outcome = 'review_required' AND NOT (debit_outcome IN ('unknown','reported_approved') AND status_outcome = 'unverified_reported_approval'))",name="ck_iveri_rehearsal_outcome"),
+    )
+
+
+class IVeriEnvironmentProfile(Base, TimestampMixin):
+    """Encrypted staging only; deliberately not an executable provider configuration."""
+    __tablename__ = "iveri_environment_profiles"
+    application_id: Mapped[str] = mapped_column(ForeignKey("applications.id",ondelete="RESTRICT"),primary_key=True)
+    environment: Mapped[str] = mapped_column(String(16),nullable=False)
+    ciphertext: Mapped[str] = mapped_column(Text,nullable=False)
+    version: Mapped[int] = mapped_column(Integer,nullable=False,default=1)
+    state: Mapped[str] = mapped_column(String(16),nullable=False,default="staged")
+    __table_args__ = (
+        CheckConstraint("environment IN ('sandbox','production')",name="ck_iveri_profile_environment"),
+        CheckConstraint("version > 0 AND ((state = 'staged' AND ciphertext <> '') OR (state = 'revoked' AND ciphertext = ''))",name="ck_iveri_profile_staged"),
     )

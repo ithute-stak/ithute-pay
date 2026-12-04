@@ -10,6 +10,12 @@ ADDITIONAL_BLOCKERS=(
     "certified_financial_posting",
     "independent_security_assessment",
     "production_release_approval",
+    # Additional controls identified in the supplied Nedbank merchant pack.
+    # Applicable local terms must be confirmed by the acquiring bank.
+    "acquirer_3ds_and_card_not_present_policy",
+    "pci_dss_and_incident_response_assessment",
+    "transaction_retention_and_dispute_controls",
+    "lesotho_multi_merchant_acquiring_authority",
 )
 
 

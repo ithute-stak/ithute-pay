@@ -1,7 +1,7 @@
 """Administrative configuration only. Does not enable routing or issue API keys."""
 from uuid import UUID
 from decimal import Decimal
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, SecretStr, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from database.config.config import settings
-from database.models import Application, Merchant, ProviderConfiguration, User
+from database.models import Application, AuditLog, Merchant, ProviderConfiguration, User
 from database.session import get_db
 from routers.merchant_network_admin import _network_admin
 from providers.iveri.credential_binding import seal_credentials, open_credentials, credential_revision
@@ -267,3 +267,353 @@ def release_assessment_route(merchant_id: str, application_id: str, db: Session 
     from providers.iveri.release_gate import release_assessment
     _application(db, merchant_id, application_id)
     return release_assessment(db,merchant_id=merchant_id,application_id=application_id)
+
+
+from providers.iveri import environment_profiles as profiles
+
+PROFILE_PATH="/merchants/{merchant_id}/applications/{application_id}/environment-profiles/{environment}"
+
+
+class RevokeProfile(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    expected_version: int=Field(gt=0,le=2147483646,strict=True)
+
+
+@router.get(PROFILE_PATH)
+def retrieve_profile(merchant_id: str, application_id: str, environment: profiles.Environment,
+                     db: Session=Depends(get_db), user: User=Depends(_network_admin)):
+    try:
+        row=profiles.scope(db,merchant_id,application_id,environment,active=False)
+        return profiles.summary(row,environment,merchant_id)
+    except LookupError:
+        raise HTTPException(404,"Application unavailable") from None
+    except ValueError:
+        raise HTTPException(409,"Profile unavailable") from None
+
+
+@router.put(PROFILE_PATH)
+def save_environment_profile(merchant_id: str, application_id: str, environment: profiles.Environment,
+                            data: profiles.ProfileInput, db: Session=Depends(get_db), user: User=Depends(_network_admin)):
+    try:
+        result=profiles.save_profile(db,merchant_id=merchant_id,application_id=application_id,environment=environment,data=data)
+        write_audit(db,actor_type="user",actor_id=str(user.id),action="iveri.environment_profile.staged",
+            resource_type="iveri_environment_profile",resource_id=application_id,merchant_id=merchant_id,
+            metadata={"environment":environment,"version":result["version"],"dispatch_enabled":False})
+        db.commit()
+        return result
+    except LookupError:
+        db.rollback()
+        raise HTTPException(404,"Application unavailable") from None
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409,"Profile rejected: check configuration, encryption and version") from None
+
+
+@router.post(PROFILE_PATH+"/revoke")
+def revoke_environment_profile(merchant_id: str, application_id: str, environment: profiles.Environment,
+                              data: RevokeProfile, db: Session=Depends(get_db), user: User=Depends(_network_admin)):
+    try:
+        result=profiles.revoke_profile(db,merchant_id=merchant_id,application_id=application_id,
+            environment=environment,expected_version=data.expected_version)
+        write_audit(db,actor_type="user",actor_id=str(user.id),action="iveri.environment_profile.revoked",
+            resource_type="iveri_environment_profile",resource_id=application_id,merchant_id=merchant_id,
+            metadata={"environment":environment,"version":result["version"]})
+        db.commit()
+        return result
+    except LookupError:
+        db.rollback()
+        raise HTTPException(404,"Application unavailable") from None
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409,"Profile unavailable or stale") from None
+
+
+# This is a shared gateway transport diagnostic, not a credential or payment test.
+class TransportProbeRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    confirm_transport_only: Literal[True]
+
+
+@router.post(PROFILE_PATH+"/transport-probe")
+def probe_environment_transport(merchant_id: str, application_id: str, environment: profiles.Environment,
+                                data: TransportProbeRequest, db: Session=Depends(get_db),
+                                user: User=Depends(_network_admin)):
+    from providers.iveri import connectivity_probe
+    from providers.iveri.contracts import NEDBANK_PORTAL, TRANSACTION_PATH
+
+    # Reserve one attempt per merchant per minute across both environments.
+    # The scope locks serialize reservations on PostgreSQL; commit before I/O.
+    action="iveri.environment_transport.probe"
+    try:
+        profiles.scope(db,merchant_id,application_id,environment)
+    except LookupError:
+        db.rollback()
+        raise HTTPException(404,"Application unavailable") from None
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409,"Profile scope unavailable") from None
+    now=datetime.now(timezone.utc)
+    recent=db.scalar(select(AuditLog.id).where(AuditLog.merchant_id==merchant_id,
+        AuditLog.action==action,AuditLog.created_at>=now-timedelta(seconds=60)).limit(1))
+    if recent:
+        db.rollback()
+        raise HTTPException(429,"Transport probe cooldown; retry after one minute",headers={"Retry-After":"60"})
+    audit=write_audit(db,actor_type="user",actor_id=str(user.id),action=action,
+        resource_type="iveri_environment_transport",resource_id=application_id,merchant_id=merchant_id,
+        metadata={"environment":environment,"method":"HEAD","outcome":"started"})
+    audit_id=audit.id
+    db.commit()
+
+    # No credentials, user-defined endpoint, redirects, request body or payment commands.
+    try:
+        result=connectivity_probe.tls_probe()
+        code=result.http_status
+        if result.outcome=="https_reachable" and type(code) is int and 200<=code<=599:
+            outcome="https_reachable"
+        else:
+            outcome="transport_unavailable"
+            code=None
+    except Exception:
+        outcome="transport_unavailable"
+        code=None
+    observed_at=datetime.now(timezone.utc).isoformat()
+    audit=db.get(AuditLog,audit_id)
+    if audit is None:
+        raise HTTPException(500,"Transport evidence unavailable")
+    audit.metadata_json={"environment":environment,"method":"HEAD","outcome":outcome,
+        "http_status":code,"observed_at":observed_at,"authentication_verified":False}
+    db.commit()
+    return {"schema_version":1,"environment":environment,"shared_gateway":True,
+        "endpoint":NEDBANK_PORTAL+TRANSACTION_PATH,"method":"HEAD","outcome":outcome,
+        "http_status":code,"observed_at":observed_at,"audit_id":audit_id,
+        "transport_reachable":outcome=="https_reachable","authentication_verified":False,
+        "provider_certified":False,"execution_authorized":False,"dispatch_enabled":False,
+        "posting_enabled":False,"live_enabled":False}
+
+
+class SandboxAuthenticationRehearsal(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    expected_version: int=Field(gt=0,le=2147483647,strict=True)
+    confirm_offline_only: Literal[True]
+
+
+@router.post(PROFILE_PATH+"/authentication-rehearsal")
+def sandbox_authentication_rehearsal(merchant_id: str, application_id: str, environment: profiles.Environment,
+                                     data: SandboxAuthenticationRehearsal, db: Session=Depends(get_db),
+                                     user: User=Depends(_network_admin)):
+    now=datetime.now(timezone.utc)
+    try:
+        result=profiles.rehearse_sandbox_authentication(db,merchant_id=merchant_id,
+            application_id=application_id,environment=environment,expected_version=data.expected_version,now=now)
+        audit=write_audit(db,actor_type="user",actor_id=str(user.id),
+            action="iveri.sandbox_authentication.rehearsed",resource_type="iveri_environment_profile",
+            resource_id=application_id,merchant_id=merchant_id,
+            metadata={"environment":"sandbox","profile_version":result["profile_version"],
+                "authentication":result["authentication"],"outcome":result["outcome"],
+                "network_request_sent":False,"authentication_verified":False})
+        audit_id=audit.id
+        db.commit()
+        return {**result,"observed_at":now.isoformat(),"audit_id":audit_id}
+    except LookupError:
+        db.rollback()
+        raise HTTPException(404,"Application unavailable") from None
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409,"Offline rehearsal requires a current valid sandbox profile") from None
+
+
+class OfflineSuiteRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    confirm_synthetic_only: Literal[True]
+
+
+SUITE_ACTION="iveri.sandbox_suite.completed"
+
+
+def _suite_scope(db,merchant_id,application_id,environment):
+    if environment!="sandbox":
+        raise HTTPException(409,"Synthetic suite is sandbox only")
+    try:
+        profiles.scope(db,merchant_id,application_id,environment)
+    except LookupError:
+        raise HTTPException(404,"Application unavailable") from None
+    except ValueError:
+        raise HTTPException(409,"Application scope unavailable") from None
+
+
+@router.post(PROFILE_PATH+"/transaction-suite")
+def sandbox_transaction_suite(merchant_id: str, application_id: str, environment: profiles.Environment,
+                              data: OfflineSuiteRequest, db: Session=Depends(get_db),
+                              user: User=Depends(_network_admin)):
+    from providers.iveri.sandbox_suite import run_suite
+    _suite_scope(db,merchant_id,application_id,environment)
+    now=datetime.now(timezone.utc)
+    result=run_suite(now)
+    audit=write_audit(db,actor_type="user",actor_id=str(user.id),action=SUITE_ACTION,
+        resource_type="iveri_environment_profile",resource_id=application_id,merchant_id=merchant_id,
+        metadata={"suite_version":result["suite_version"],"source":"offline_fixture",
+            "environment":"sandbox","passed":result["passed"],"total":result["total"],
+            "observed_at":now.isoformat(),"network_request_sent":False})
+    audit_id=audit.id
+    db.commit()
+    return {**result,"audit_id":audit_id,"observed_at":now.isoformat()}
+
+
+@router.get(PROFILE_PATH+"/transaction-suite")
+def sandbox_transaction_suite_history(merchant_id: str, application_id: str, environment: profiles.Environment,
+                                      db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    from providers.iveri.sandbox_suite import SUITE_VERSION, CASE_NAMES
+    _suite_scope(db,merchant_id,application_id,environment)
+    rows=db.scalars(select(AuditLog).where(AuditLog.merchant_id==merchant_id,
+        AuditLog.resource_id==application_id,AuditLog.resource_type=="iveri_environment_profile",
+        AuditLog.action==SUITE_ACTION).order_by(AuditLog.created_at.desc(),AuditLog.id.desc()).limit(20)).all()
+    history=[]
+    for row in rows:
+        meta=row.metadata_json
+        if (not isinstance(meta,dict) or meta.get("source")!="offline_fixture"
+                or meta.get("environment")!="sandbox" or meta.get("suite_version")!=SUITE_VERSION
+                or meta.get("network_request_sent") is not False
+                or type(meta.get("passed")) is not int or meta.get("total")!=len(CASE_NAMES)
+                or not 0<=meta["passed"]<=len(CASE_NAMES)):
+            continue
+        stamp=row.created_at
+        if stamp.tzinfo is None:
+            stamp=stamp.replace(tzinfo=timezone.utc)
+        history.append({"audit_id":row.id,"observed_at":stamp.isoformat(),
+            "passed":meta["passed"],"total":len(CASE_NAMES),"suite_version":SUITE_VERSION})
+    return {"source":"offline_fixture","environment":"sandbox","history":history,
+        "network_request_sent":False,"provider_certified":False,"execution_authorized":False,
+        "dispatch_enabled":False,"posting_enabled":False,"live_enabled":False}
+
+
+@router.get(PROFILE_PATH+"/operations")
+def environment_operations(merchant_id: str, application_id: str, environment: profiles.Environment,
+                           db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    from providers.iveri.operations_monitor import operational_snapshot
+    try:
+        return operational_snapshot(db,merchant_id=merchant_id,application_id=application_id,environment=environment)
+    except LookupError:
+        raise HTTPException(404,"Application unavailable") from None
+    except ValueError:
+        raise HTTPException(409,"Operational snapshot unavailable") from None
+
+
+LOAN_HOLDS_PATH="/merchants/{merchant_id}/applications/{application_id}/loan-holds"
+
+
+class LoanHoldTransition(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    expected_version: int=Field(ge=0,le=1,strict=True)
+    event: Literal["review_required","cancelled_offline"]
+    reason: Literal["unknown_outcome","conflicting_evidence","operator_cancelled"]
+    confirm_offline_only: Literal[True]
+
+
+@router.get(LOAN_HOLDS_PATH)
+def loan_hold_lifecycles(merchant_id: str, application_id: str,
+                         limit: int=100, offset: int=0,
+                         db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    from services.loan_repayment_holds import list_loan_lifecycles
+    _application(db,merchant_id,application_id)
+    try:
+        return list_loan_lifecycles(db,merchant_id=merchant_id,application_id=application_id,
+            limit=limit,offset=offset)
+    except ValueError:
+        raise HTTPException(409,"Loan lifecycle listing unavailable") from None
+
+
+@router.post(LOAN_HOLDS_PATH+"/{hold_id}/transition")
+def transition_loan_hold(merchant_id: str, application_id: str, hold_id: UUID,
+                         data: LoanHoldTransition, db: Session=Depends(get_db),
+                         user: User=Depends(_network_admin)):
+    from services.loan_repayment_holds import transition_loan_fixture
+    _application(db,merchant_id,application_id)
+    try:
+        result=transition_loan_fixture(db,merchant_id=merchant_id,application_id=application_id,
+            hold_id=str(hold_id),expected_version=data.expected_version,event=data.event,reason=data.reason)
+        write_audit(db,actor_type="user",actor_id=str(user.id),action="iveri.loan_hold.transitioned",
+            resource_type="loan_repayment_hold",resource_id=str(hold_id),merchant_id=merchant_id,
+            metadata={"event":data.event,"reason":data.reason,"lifecycle_version":result["lifecycle_version"],
+                "loan_hold_released":False,"dispatch_enabled":False})
+        db.commit()
+        return result
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409,"Loan hold unavailable or lifecycle conflict") from None
+
+
+class SandboxGatewayEnquiry(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    expected_version: int=Field(gt=0,le=2147483647,strict=True)
+    reference: str=Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")
+    confirm_acquirer_test_application: Literal[True]
+    confirm_legacy_authentication: Literal[True]
+    confirm_readonly_only: Literal[True]
+
+
+@router.post(PROFILE_PATH+"/gateway-enquiry")
+def sandbox_gateway_enquiry(merchant_id: str, application_id: str, environment: profiles.Environment,
+                           data: SandboxGatewayEnquiry, db: Session=Depends(get_db),
+                           user: User=Depends(_network_admin)):
+    """Explicit one-shot read-only status request, never a payment command."""
+    from providers.iveri import connectivity_probe
+    if not settings.IVERI_SANDBOX_READONLY_ENABLED:
+        raise HTTPException(409,"Sandbox gateway enquiries are disabled")
+    if environment!="sandbox":
+        raise HTTPException(409,"Only sandbox gateway enquiries are supported")
+    action="iveri.sandbox_gateway.enquiry"
+    try:
+        row=profiles.scope(db,merchant_id,application_id,environment)
+        if row is None or row.state!="staged" or row.version!=data.expected_version:
+            raise ValueError("Current sandbox profile required")
+        profile=profiles._decode(row,merchant_id)
+        if profile.authentication!="legacy":
+            raise ValueError("Confirmed legacy authentication required; no digest fallback")
+        cfg=IVeriTestConfig(str(profile.certificate_id),str(profile.provider_application_id))
+        now=datetime.now(timezone.utc)
+        if db.scalar(select(AuditLog.id).where(AuditLog.merchant_id==merchant_id,
+                AuditLog.action==action,AuditLog.created_at>=now-timedelta(seconds=60)).limit(1)):
+            raise HTTPException(429,"Sandbox enquiry cooldown",headers={"Retry-After":"60"})
+        audit=write_audit(db,actor_type="user",actor_id=str(user.id),action=action,
+            resource_type="iveri_environment_profile",resource_id=application_id,merchant_id=merchant_id,
+            metadata={"environment":"sandbox","profile_version":row.version,"outcome":"started",
+                "command":"TransactionStatus","authentication":"legacy","posting_enabled":False})
+        audit_id=audit.id
+        db.commit()
+    except LookupError:
+        db.rollback()
+        raise HTTPException(404,"Application unavailable") from None
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409,"Current valid legacy sandbox profile required") from None
+    except HTTPException:
+        db.rollback()
+        raise
+
+    # No provider response body, card details, reference or credentials are retained.
+    try:
+        result=connectivity_probe.legacy_test_enquiry(cfg,reference=data.reference,
+            operator_confirmed_test=True,legacy_confirmed=True)
+        outcome=result.outcome
+        if outcome not in ("correlated_test_response","http_review_required","response_review_required","transport_unavailable"):
+            outcome="response_review_required"
+        code=result.http_status
+        if type(code) is not int or not 200<=code<=599:
+            code=None
+        if outcome=="correlated_test_response" and code!=200:
+            outcome="response_review_required"
+    except Exception:
+        outcome="transport_unavailable"
+        code=None
+    audit=db.get(AuditLog,audit_id)
+    if audit is None:
+        raise HTTPException(500,"Sandbox enquiry evidence unavailable")
+    observed_at=datetime.now(timezone.utc).isoformat()
+    audit.metadata_json={**audit.metadata_json,"outcome":outcome,"http_status":code,"observed_at":observed_at}
+    db.commit()
+    return {"schema_version":1,"source":"sandbox_readonly_gateway_enquiry","environment":"sandbox",
+        "profile_version":data.expected_version,"authentication":"legacy","command":"TransactionStatus",
+        "outcome":outcome,"http_status":code,"observed_at":observed_at,"audit_id":audit_id,
+        "correlated_response":outcome=="correlated_test_response","authentication_verified":False,
+        "provider_certified":False,"payment_verified":False,"execution_authorized":False,
+        "dispatch_enabled":False,"posting_enabled":False,"live_enabled":False}

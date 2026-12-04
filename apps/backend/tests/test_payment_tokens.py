@@ -210,3 +210,141 @@ def test_token_security(monkeypatch):
         with pytest.raises(ValueError):
             inspect_bound_collection(db,**bound)
     engine.dispose()
+
+
+def test_durable_loan_hold(monkeypatch,tmp_path):
+    from datetime import date
+    from sqlalchemy import select,func
+    from database.models.collection import LoanRepaymentHold
+    from database.schemas.collections import LoanRepaymentPreview
+    from services.loan_repayment_holds import reserve_loan_fixture,list_loan_holds
+    monkeypatch.setattr(settings,"DATA_ENCRYPTION_KEY","synthetic-test-encryption-key-only-12345")
+    engine=create_engine("sqlite:///"+str(tmp_path/"loan-holds.sqlite"))
+    Base.metadata.create_all(engine)
+    day=date(2026,12,4)
+    with Session(engine) as db:
+        merchant=Merchant(name="Loan fixture",slug="loan-hold-fixture")
+        db.add(merchant);db.flush()
+        app=Application(merchant_id=merchant.id,name="Loan test",environment="test")
+        db.add(app);db.flush()
+        scope=dict(merchant_id=merchant.id,application_id=app.id)
+        customer=register_customer(db,**scope,key="fixture-customer",external_reference="fixture-customer")
+        creds=DigestCredentials(IVeriTestConfig("11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222"),"synthetic-secret")
+        db.add(ProviderConfiguration(**scope,provider="iveri",environment="sandbox",mode="disabled",
+            enabled=False,api_key_ciphertext=seal_credentials(creds,**scope)))
+        db.flush()
+        token=register_fixture(db,**scope,customer_id=customer.id,
+            token=CardToken("33333333-3333-4333-8333-333333333333","1234........5678","1229"))
+        consent=register_consent_fixture(db,**scope,customer_id=customer.id,public_token=token.public_token,
+            reference="fixture-loan-consent",evidence_sha256="a"*64,maximum_minor=1000,
+            starts_on=day,ends_on=date(2027,12,4),frequency="monthly")
+        def prepare(due,ref):
+            installment=plan_installment(db,**scope,customer_id=customer.id,consent_id=consent.id,
+                due_on=due,amount_minor=750)
+            draft=create_collection_draft(db,**scope,key=ref,request=CollectionRequest.model_validate({
+                "amount":"7.50","reference":ref,"instrument":{"type":"card",
+                "customer_id":customer.id,"payment_token":token.public_token}}))
+            return installment,draft
+        item,draft=prepare(day,"fixture-one")
+        snapshot=LoanRepaymentPreview.model_validate(dict(loan_reference="fixture-loan",
+            installment_reference="fixture-one",snapshot_version=1,currency="LSL",
+            outstanding_minor=750,installment_remaining_minor=1000,requested_minor=1000,
+            mandate_remaining_minor=1500,mandate_maximum_minor=1000,partial_amount_allowed=True,
+            prior_attempt="none",mandate_state="active",due_on=day.isoformat(),confirm_synthetic_only=True))
+        args=dict(**scope,installment_id=item.id,draft_id=draft.id,snapshot=snapshot,today=day,expected_version=0)
+        with pytest.raises(ValueError):
+            reserve_loan_fixture(db,**{**args,"merchant_id":"other"})
+        result=reserve_loan_fixture(db,**args)
+        assert result["amount_minor"]==750 and result["state"]=="held"
+        assert not any(result[k] for k in ("balance_verified","mandate_verified","dispatch_enabled",
+            "posting_enabled","execution_authorized","retry_authorized"))
+        assert item.state=="reserved"
+        with pytest.raises(ValueError):
+            reserve_loan_fixture(db,**args)
+        later=date(2027,1,4)
+        second,second_draft=prepare(later,"fixture-two")
+        changed=LoanRepaymentPreview.model_validate({**snapshot.model_dump(),"due_on":later.isoformat(),
+            "installment_reference":"fixture-two","snapshot_version":2})
+        with pytest.raises(ValueError):
+            reserve_loan_fixture(db,**{**args,"installment_id":second.id,"draft_id":second_draft.id,
+                "snapshot":changed,"today":later})
+        assert second.state=="planned"
+        from services.loan_repayment_holds import transition_loan_fixture,inspect_loan_lifecycle
+        from services.collection_drafts import cancel_collection_draft
+        lifecycle=dict(**scope,hold_id=result["id"])
+        assert not cancel_collection_draft(db,**scope,draft_id=draft.id,expected_version=0)
+        with pytest.raises(ValueError):
+            cancel_installment(db,**scope,customer_id=customer.id,installment_id=item.id,expected_version=1)
+        assert inspect_loan_lifecycle(db,**lifecycle)["lifecycle_state"]=="held"
+        with pytest.raises(ValueError):
+            transition_loan_fixture(db,**{**lifecycle,"merchant_id":"other"},expected_version=0,
+                event="review_required",reason="unknown_outcome")
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from types import SimpleNamespace
+        from database.session import get_db
+        from core.access_control import get_current_active_user
+        from routers.iveri_admin import router
+        from database.models import AuditLog,JournalEntry,PaymentIntent
+        api=FastAPI()
+        api.include_router(router)
+        actor=SimpleNamespace(id="synthetic-admin",role="developer")
+        def session():
+            with Session(engine) as other:
+                yield other
+        api.dependency_overrides[get_db]=session
+        api.dependency_overrides[get_current_active_user]=lambda:actor
+        url=f'/admin/iveri/merchants/{scope["merchant_id"]}/applications/{scope["application_id"]}/loan-holds'
+        transition=url+"/"+result["id"]+"/transition"
+        review_data=dict(expected_version=0,event="review_required",reason="unknown_outcome",confirm_offline_only=True)
+        db.commit()
+        with TestClient(api) as client:
+            assert client.get(url).status_code==403
+            assert client.post(transition,json=review_data).status_code==403
+            actor.role="platform_admin"
+            assert client.get(url.replace(scope["merchant_id"],"other")).status_code==404
+            first=client.get(url+"?limit=50&offset=0")
+            assert first.status_code==200,first.text
+            assert first.headers["cache-control"]=="no-store"
+            assert first.json()["items"][0]["lifecycle_state"]=="held"
+            assert "fixture-loan" not in first.text and "fixture-one" not in first.text
+            assert client.get(url+"?limit=50&offset=1").json()["items"]==[]
+            assert client.get(url+"?limit=101").status_code==409
+            assert client.post(transition,json={**review_data,"confirm_offline_only":False}).status_code==422
+            assert client.post(transition,json={**review_data,"private_field":"private-fixture"}).status_code==422
+            review_response=client.post(transition,json=review_data)
+            assert review_response.status_code==200,review_response.text
+            review=review_response.json()
+            assert client.post(transition,json=review_data).status_code==409
+            assert client.get(url).json()["items"]==[review]
+        db.expire_all()
+        assert review["lifecycle_version"]==1 and not review["payment_verified"]
+        assert db.scalar(select(func.count()).select_from(AuditLog).where(
+            AuditLog.action=="iveri.loan_hold.transitioned"))==1
+        assert db.scalar(select(func.count()).select_from(JournalEntry))==0
+        assert db.scalar(select(func.count()).select_from(PaymentIntent))==0
+        with pytest.raises(ValueError):
+            transition_loan_fixture(db,**lifecycle,expected_version=0,
+                event="cancelled_offline",reason="operator_cancelled")
+        cancelled=transition_loan_fixture(db,**lifecycle,expected_version=1,
+            event="cancelled_offline",reason="operator_cancelled")
+        assert cancelled["lifecycle_state"]=="cancelled_offline"
+        assert cancelled["lifecycle_version"]==2 and len(cancelled["history"])==2
+        assert item.state=="cancelled" and draft.state=="cancelled"
+        assert not any(cancelled[k] for k in ("loan_hold_released","payment_verified",
+            "execution_authorized","retry_authorized","posting_enabled"))
+        with pytest.raises(ValueError):
+            transition_loan_fixture(db,**lifecycle,expected_version=1,
+                event="cancelled_offline",reason="operator_cancelled")
+        with pytest.raises(ValueError):
+            reserve_loan_fixture(db,**{**args,"installment_id":second.id,"draft_id":second_draft.id,
+                "snapshot":changed,"today":later})
+        db.commit()
+    with Session(engine) as db:
+        assert list_loan_holds(db,**scope)==[result]
+        assert inspect_loan_lifecycle(db,**lifecycle)==cancelled
+        assert db.scalar(select(func.count()).select_from(LoanRepaymentHold))==1
+        with pytest.raises(ValueError):
+            list_loan_holds(db,**{**scope,"merchant_id":"other"})
+    engine.dispose()

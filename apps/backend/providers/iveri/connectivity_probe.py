@@ -47,7 +47,8 @@ def _unique_pairs(pairs):
     return result
 
 
-def _read_enquiry(client, config, reference):
+def prepare_legacy_test_enquiry(config, reference):
+    """Prepare the existing legacy enquiry shape without transmitting it."""
     if type(config) is not IVeriTestConfig or config.live_enabled is not False or config.portal!=NEDBANK_PORTAL:
         raise ValueError("Test configuration required")
     if not isinstance(reference,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",reference):
@@ -58,9 +59,14 @@ def _read_enquiry(client, config, reference):
           "ProductType":"Enterprise","Direction":"Request","Enquiry":{
           "ApplicationID":guid(config.test_application_id),"Command":"TransactionStatus",
           "Mode":"Test","OriginalMerchantReference":reference}}
+    return json.dumps(body,separators=(",",":")).encode("ascii")
+
+
+def _read_enquiry(client, config, reference):
+    body=prepare_legacy_test_enquiry(config,reference)
     try:
         with client.stream("POST",NEDBANK_PORTAL+TRANSACTION_PATH,
-                content=json.dumps(body,separators=(",",":")).encode("ascii"),
+                content=body,
                 headers={"Content-Type":"application/json","Accept":"application/json","Accept-Encoding":"identity"}) as response:
             status=response.status_code
             if status!=200:

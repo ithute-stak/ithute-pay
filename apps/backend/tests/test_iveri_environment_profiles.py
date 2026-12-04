@@ -1,0 +1,303 @@
+from types import SimpleNamespace
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine,select,func
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+from database.base import Base
+from database.config.config import settings
+from database.models import Merchant,Application,AuditLog,ProviderConfiguration,GatewayProviderConfiguration,JournalEntry
+from database.models.iveri import IVeriEnvironmentProfile
+from database.session import get_db
+from core.access_control import get_current_active_user
+from routers.iveri_admin import router
+
+def test_staged_profiles(monkeypatch):
+    monkeypatch.setattr(settings,"DATA_ENCRYPTION_KEY","synthetic-test-encryption-key-only-12345")
+    engine=create_engine("sqlite://",poolclass=StaticPool,connect_args={"check_same_thread":False})
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        m=Merchant(name="Fixture",slug="environment-profile")
+        other=Merchant(name="Other",slug="environment-other")
+        db.add_all([m,other]);db.flush()
+        a=Application(merchant_id=m.id,name="Test",environment="test")
+        b=Application(merchant_id=m.id,name="Live",environment="live")
+        db.add_all([a,b]);db.commit()
+        mid,aid,bid,oid=m.id,a.id,b.id,other.id
+    api=FastAPI()
+    api.include_router(router)
+    def session():
+        with Session(engine) as db:
+            yield db
+    actor=SimpleNamespace(id="synthetic-admin",role="platform_admin")
+    api.dependency_overrides[get_db]=session
+    api.dependency_overrides[get_current_active_user]=lambda:actor
+    path=lambda app,env,merchant=mid:f"/admin/iveri/merchants/{merchant}/applications/{app}/environment-profiles/{env}"
+    test=path(aid,"sandbox")
+    live=path(bid,"production")
+    data={"expected_version":0,"certificate_id":"11111111-1111-4111-8111-111111111111",
+          "provider_application_id":"22222222-2222-4222-8222-222222222222",
+          "authentication":"digest","digest_secret":"synthetic-private-secret","currency":"LSL",
+          "products":["collections","recurring"],"max_amount_minor":100000,
+          "callback_url":"https://merchant.example/notify","three_ds_return_url":"https://merchant.example/return",
+          "reporting":{"user_group":"12345","username":"report-fixture","password":"report-secret",
+                       "acquirer":"Nedbank","merchant_usn":"0012345"}}
+    from providers.iveri import connectivity_probe
+    calls=[]
+    def fake_probe():
+        calls.append("HEAD")
+        return connectivity_probe.ProbeResult("https_reachable",405)
+    monkeypatch.setattr(connectivity_probe,"tls_probe",fake_probe)
+    probe_url=test+"/transport-probe"
+    confirm={"confirm_transport_only":True}
+    with TestClient(api) as client:
+        actor.role="developer"
+        assert client.get(live).status_code==403
+        assert client.post(probe_url,json=confirm).status_code==403
+        actor.role="platform_admin"
+        assert client.post(path(aid,"production")+"/transport-probe",json=confirm).status_code==404
+        assert client.post(path(aid,"sandbox",oid)+"/transport-probe",json=confirm).status_code==404
+        assert client.post(probe_url,json={**confirm,"url":"https://private-sentinel.invalid"}).status_code==422
+        assert client.post(probe_url,json={"confirm_transport_only":False}).status_code==422
+        assert calls==[]
+        # Reachability works before credentials are provisioned; not authentication.
+        response=client.post(probe_url,json=confirm)
+        assert response.status_code==200,response.text
+        evidence=response.json()
+        assert evidence["environment"]=="sandbox" and evidence["shared_gateway"] is True
+        assert evidence["transport_reachable"] is True and evidence["http_status"]==405
+        assert evidence["method"]=="HEAD" and evidence["endpoint"]=="https://portal.nedsecure.co.za/api/transactions"
+        assert all(evidence[k] is False for k in ("authentication_verified","provider_certified","execution_authorized","dispatch_enabled","posting_enabled","live_enabled"))
+        assert response.headers["cache-control"]=="no-store"
+        assert client.post(live+"/transport-probe",json=confirm).status_code==429
+        assert calls==["HEAD"]
+        with Session(engine) as db:
+            audit=db.get(AuditLog,evidence["audit_id"])
+            assert audit.metadata_json["outcome"]=="https_reachable"
+            assert audit.metadata_json["http_status"]==405
+            assert audit.metadata_json["environment"]=="sandbox"
+            assert db.scalar(select(func.count()).select_from(IVeriEnvironmentProfile))==0
+            from datetime import timedelta
+            audit.created_at-=timedelta(minutes=2)
+            db.commit()
+        monkeypatch.setattr(connectivity_probe,"tls_probe",lambda:connectivity_probe.ProbeResult("transport_unavailable"))
+        failed=client.post(live+"/transport-probe",json=confirm)
+        assert failed.status_code==200,failed.text
+        assert failed.json()["transport_reachable"] is False and failed.json()["http_status"] is None
+        assert failed.json()["environment"]=="production" and failed.json()["live_enabled"] is False
+        # Synthetic suite is available before acquirer credentials are provisioned.
+        suite_url=test+"/transaction-suite"
+        suite_request={"confirm_synthetic_only":True}
+        actor.role="developer"
+        assert client.post(suite_url,json=suite_request).status_code==403
+        assert client.get(suite_url).status_code==403
+        actor.role="platform_admin"
+        assert client.post(live+"/transaction-suite",json=suite_request).status_code==409
+        assert client.get(live+"/transaction-suite").status_code==409
+        assert client.post(path(aid,"sandbox",oid)+"/transaction-suite",json=suite_request).status_code==404
+        assert client.get(path(aid,"sandbox",oid)+"/transaction-suite").status_code==404
+        assert client.post(suite_url,json={**suite_request,"pan":"private-sentinel"}).status_code==422
+        assert client.post(suite_url,json={"confirm_synthetic_only":False}).status_code==422
+        assert client.get(suite_url).json()["history"]==[]
+        import httpx
+        def no_real_transport(*args,**kwargs):
+            raise AssertionError("Real HTTP transport forbidden during fixture test")
+        with monkeypatch.context() as patch:
+            patch.setattr(httpx.HTTPTransport,"handle_request",no_real_transport)
+            suite=client.post(suite_url,json=suite_request)
+        assert suite.status_code==200,suite.text
+        report=suite.json()
+        assert report["source"]=="offline_fixture" and report["fixture_amount_minor"]==2000
+        assert report["passed"]==report["total"]==11
+        assert all(row["passed"] for row in report["results"])
+        assert all(report[k] is False for k in ("network_request_sent","provider_certified","execution_authorized","dispatch_enabled","posting_enabled","live_enabled"))
+        assert suite.headers["cache-control"]=="no-store"
+        assert all(secret not in suite.text for secret in ("synthetic-rehearsal-secret","1234........5678","synthetic-suite-reference"))
+        history=client.get(suite_url).json()
+        assert len(history["history"])==1
+        assert history["history"][0]["audit_id"]==report["audit_id"]
+        assert history["history"][0]["passed"]==11
+        with Session(engine) as db:
+            audit=db.get(AuditLog,report["audit_id"])
+            assert audit.metadata_json["source"]=="offline_fixture"
+            assert audit.metadata_json["network_request_sent"] is False
+            for model in (IVeriEnvironmentProfile,ProviderConfiguration,GatewayProviderConfiguration,JournalEntry):
+                assert db.scalar(select(func.count()).select_from(model))==0
+        # Operations snapshots are read-only and distinct by environment.
+        from database.models.iveri import IVeriTransactionDraft, IVeriNotificationReceipt
+        operations=test+"/operations"
+        actor.role="developer"
+        assert client.get(operations).status_code==403
+        actor.role="platform_admin"
+        assert client.get(path(aid,"sandbox",oid)+"/operations").status_code==404
+        assert client.get(path(aid,"production")+"/operations").status_code==404
+        with Session(engine) as db:
+            # A draft belonging to another internal application cannot enter the test totals.
+            another=Application(merchant_id=mid,name="Another test",environment="test")
+            db.add(another);db.flush()
+            own=IVeriTransactionDraft(application_id=aid,idempotency_key="monitor-own",
+                reference="private-monitor-reference",amount_minor=2000,currency="LSL",state="draft")
+            other_draft=IVeriTransactionDraft(application_id=another.id,idempotency_key="monitor-other",
+                reference="private-other-reference",amount_minor=3000,currency="LSL",state="review")
+            db.add_all([own,other_draft]);db.flush()
+            db.add(IVeriNotificationReceipt(draft_id=own.id,
+                provider_identity="private-monitor-identity",fingerprint="a"*64,
+                outcome="unverified_success",conflict_count=1))
+            db.commit()
+        ops=client.get(operations)
+        assert ops.status_code==200,ops.text
+        assert ops.headers["cache-control"]=="no-store"
+        report=ops.json()
+        assert report["environment"]=="sandbox" and report["profile_state"]=="not_configured"
+        assert report["latest_transport"]["http_status"]==405
+        assert report["latest_suite"]["passed"]==11
+        assert report["offline_counts"]["drafts"]=={"draft":1,"review":0,"cancelled":0}
+        assert report["offline_counts"]["notification_receipts"]=={"unverified_success":1,"unverified_review":0}
+        assert report["offline_counts"]["receipts_with_conflicts"]==1
+        assert all(report[k] is False for k in ("live_metrics_available","isolated_queue_metrics_available",
+            "loan_balance_metrics_available","provider_certified","authentication_verified","dispatch_enabled",
+            "posting_enabled","live_enabled"))
+        assert "private-monitor" not in ops.text and "private-other" not in ops.text
+        production=client.get(live+"/operations")
+        assert production.status_code==200,production.text
+        assert production.json()["offline_counts"] is None and production.json()["latest_suite"] is None
+        assert production.json()["latest_transport"]["outcome"]=="transport_unavailable"
+        assert production.json()["release_decision"]=="no_go"
+        assert calls==["HEAD"]
+        initial=client.get(test).json()
+        assert initial["state"]=="not_configured"
+        assert initial["local_checks"]["dedicated_encryption_key"]=="pass"
+        assert initial["local_checks"]["staged_profile"]=="blocked"
+        assert initial["local_checks"]["scope_bound_envelope"]=="blocked"
+        assert initial["local_checks"]["requested_products"]=="not_configured"
+        assert initial["activation_decision"]=="no_go"
+        assert all(value=="unverified" for value in initial["external_checks"].values())
+        assert client.put(path(aid,"production"),json=data).status_code==404
+        assert client.put(path(aid,"sandbox",oid),json=data).status_code==404
+        assert client.put(test,json={**data,"live_enabled":True}).status_code==422
+        assert client.put(test,json={**data,"callback_url":"http://merchant.example"}).status_code==422
+        r=client.put(test,json=data)
+        assert r.status_code==200,r.text
+        assert r.json()["version"]==1 and r.json()["configuration_valid"]
+        assessment=r.json()
+        assert assessment["assessment_schema"]==1
+        assert len(assessment["local_checks"])==9
+        assert all(v=="pass" for v in assessment["local_checks"].values())
+        assert len(assessment["external_checks"])==9
+        assert all(v=="unverified" for v in assessment["external_checks"].values())
+        assert assessment["activation_decision"]=="no_go"
+        assert assessment["authentication_verified"] is False and assessment["network_verified"] is False
+        assert r.headers["cache-control"]=="no-store"
+        for secret in (data["certificate_id"],data["provider_application_id"],data["digest_secret"],"report-secret","report-fixture"):
+            assert secret not in r.text and secret not in client.get(test).text
+        rehearsal_url=test+"/authentication-rehearsal"
+        request={"expected_version":1,"confirm_offline_only":True}
+        def no_network(*args,**kwargs):
+            raise AssertionError("Offline rehearsal attempted network I/O")
+        monkeypatch.setattr(connectivity_probe,"_client",no_network)
+        actor.role="developer"
+        assert client.post(rehearsal_url,json=request).status_code==403
+        actor.role="platform_admin"
+        assert client.post(rehearsal_url,json={**request,"expected_version":2}).status_code==409
+        assert client.post(rehearsal_url,json={**request,"command":"Debit"}).status_code==422
+        assert client.post(rehearsal_url,json={**request,"confirm_offline_only":False}).status_code==422
+        rehearsal=client.post(rehearsal_url,json=request)
+        assert rehearsal.status_code==200,rehearsal.text
+        report=rehearsal.json()
+        assert report["profile_version"]==1 and report["authentication"]=="digest"
+        assert report["mode"]=="Test" and report["command"]=="TransactionStatus"
+        assert report["digest_signing"]=="passed_locally"
+        assert report["provider_authentication"]=="unverified"
+        assert all(report[k] is False for k in ("network_request_sent","authentication_verified","provider_certified","execution_authorized","dispatch_enabled","posting_enabled","live_enabled"))
+        assert rehearsal.headers["cache-control"]=="no-store"
+        for secret in (data["certificate_id"],data["provider_application_id"],data["digest_secret"],"report-secret"):
+            assert secret not in rehearsal.text
+        assert "offline-rehearsal-" not in rehearsal.text and "body" not in report and "digest" not in report
+        with Session(engine) as db:
+            log=db.get(AuditLog,report["audit_id"])
+            assert log.metadata_json["profile_version"]==1
+            assert log.metadata_json["network_request_sent"] is False
+            assert data["digest_secret"] not in str(log.metadata_json)
+        assert client.put(test,json=data).status_code==409
+        assert client.put(live,json=data).status_code==409
+        production={**data,"provider_application_id":"33333333-3333-4333-8333-333333333333",
+            "authentication":"legacy","digest_secret":None}
+        r=client.put(live,json=production)
+        assert r.status_code==200,r.text
+        assert r.json()["provider_mode"]=="Live" and r.json()["state"]=="staged"
+        assert all(r.json()[k] is False for k in ("provider_certified","dispatch_enabled","posting_enabled","live_enabled"))
+        assert client.post(live+"/revoke",json={"expected_version":1}).json()["version"]==2
+        assert client.put(live,json=production).status_code==409
+        assert client.put(live,json={**production,"expected_version":2}).json()["version"]==3
+        assert client.get(test).json()["version"]==1
+        assert client.post(live+"/authentication-rehearsal",json={**request,"expected_version":3}).status_code==409
+        enquiry_url=test+"/gateway-enquiry"
+        enquiry_request={"expected_version":1,"reference":"fixture-approved-reference",
+            "confirm_acquirer_test_application":True,"confirm_legacy_authentication":True,
+            "confirm_readonly_only":True}
+        gateway_calls=[]
+        def fake_enquiry(cfg,**kwargs):
+            gateway_calls.append((cfg.test_application_id,kwargs))
+            return connectivity_probe.ProbeResult("correlated_test_response",200,"0")
+        monkeypatch.setattr(connectivity_probe,"legacy_test_enquiry",fake_enquiry)
+        monkeypatch.setattr(settings,"IVERI_SANDBOX_READONLY_ENABLED",False)
+        assert client.post(enquiry_url,json=enquiry_request).status_code==409
+        monkeypatch.setattr(settings,"IVERI_SANDBOX_READONLY_ENABLED",True)
+        assert client.post(enquiry_url,json=enquiry_request).status_code==409 # digest never falls back
+        assert client.post(live+"/gateway-enquiry",json={**enquiry_request,"expected_version":3}).status_code==409
+        assert client.post(path(aid,"sandbox",oid)+"/gateway-enquiry",json=enquiry_request).status_code==404
+        actor.role="developer"
+        assert client.post(enquiry_url,json=enquiry_request).status_code==403
+        actor.role="platform_admin"
+        assert client.post(enquiry_url,json={**enquiry_request,"command":"Debit"}).status_code==422
+        assert client.post(enquiry_url,json={**enquiry_request,"confirm_acquirer_test_application":False}).status_code==422
+        assert not gateway_calls
+        legacy={**data,"expected_version":1,"authentication":"legacy","digest_secret":None}
+        assert client.put(test,json=legacy).status_code==200
+        assert client.post(rehearsal_url,json=request).status_code==409
+        legacy_report=client.post(rehearsal_url,json={**request,"expected_version":2})
+        assert legacy_report.status_code==200,legacy_report.text
+        assert legacy_report.json()["digest_signing"]=="not_applicable"
+        assert legacy_report.json()["network_request_sent"] is False
+        assert client.post(enquiry_url,json=enquiry_request).status_code==409
+        assert not gateway_calls
+        enquiry_request["expected_version"]=2
+        response=client.post(enquiry_url,json=enquiry_request)
+        assert response.status_code==200,response.text
+        evidence=response.json()
+        assert evidence["correlated_response"] is True and evidence["http_status"]==200
+        assert all(evidence[k] is False for k in ("authentication_verified","provider_certified","payment_verified",
+            "execution_authorized","dispatch_enabled","posting_enabled","live_enabled"))
+        assert len(gateway_calls)==1 and gateway_calls[0][0]==data["provider_application_id"]
+        assert client.post(enquiry_url,json=enquiry_request).status_code==429
+        assert len(gateway_calls)==1
+        assert enquiry_request["reference"] not in response.text and data["certificate_id"] not in response.text
+        with Session(engine) as db:
+            audit=db.get(AuditLog,evidence["audit_id"])
+            assert audit.metadata_json["command"]=="TransactionStatus"
+            assert audit.metadata_json["outcome"]=="correlated_test_response"
+            assert enquiry_request["reference"] not in str(audit.metadata_json)
+        monkeypatch.setattr(settings,"IVERI_SANDBOX_READONLY_ENABLED",False)
+        with Session(engine) as db:
+            rows=db.scalars(select(IVeriEnvironmentProfile)).all()
+            assert len(rows)==2
+            assert all("report-secret" not in x.ciphertext for x in rows)
+            for model in (ProviderConfiguration,GatewayProviderConfiguration,JournalEntry):
+                assert db.scalar(select(func.count()).select_from(model))==0
+            a=db.get(IVeriEnvironmentProfile,aid)
+            b=db.get(IVeriEnvironmentProfile,bid)
+            a.ciphertext=b.ciphertext
+            db.commit()
+        damaged=client.get(test).json()
+        assert damaged["configuration_valid"] is False
+        assert damaged["local_checks"]["scope_bound_envelope"]=="blocked"
+        assert damaged["local_checks"]["credential_format"]=="blocked"
+        assert damaged["activation_decision"]=="no_go"
+        assert client.post(rehearsal_url,json={**request,"expected_version":2}).status_code==409
+        with monkeypatch.context() as patch:
+            patch.setattr(settings,"DATA_ENCRYPTION_KEY","")
+            unavailable=client.get(live).json()
+            assert unavailable["local_checks"]["dedicated_encryption_key"]=="blocked"
+            assert unavailable["local_checks"]["scope_bound_envelope"]=="blocked"
+            assert unavailable["activation_decision"]=="no_go"
+    engine.dispose()

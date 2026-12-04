@@ -135,7 +135,8 @@ async def get_merchant_context(
             raise HTTPException(status_code=403, detail='Discovery requires a test application')
     collection_scope = 'payments:collections:test'
     collection_route = (
-        route in {('GET', '/api/v1/payments/collections'), ('POST', '/api/v1/payments/collections')}
+        route in {('GET', '/api/v1/payments/collections'), ('POST', '/api/v1/payments/collections'),
+                  ('POST', '/api/v1/payments/collections/loan-repayment-preview')}
         or (route[0] == 'GET' and re.fullmatch(r'/api/v1/payments/collections/[0-9a-f-]{36}', route[1]) is not None)
         or (route[0] == 'POST' and re.fullmatch(r'/api/v1/payments/collections/[0-9a-f-]{36}/cancel', route[1]) is not None)
     )
