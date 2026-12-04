@@ -4,7 +4,7 @@ from datetime import date
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -33,6 +33,13 @@ class PayoutQuoteRequest(BaseModel):
     amount: Decimal = Field(gt=0)
     currency: str = Field(default="LSL", min_length=3, max_length=3)
     provider: str = "mpesa"
+
+    @field_validator("provider")
+    @classmethod
+    def approved_provider(cls, value: str) -> str:
+        if value.strip().lower() != "mpesa":
+            raise ValueError("Only M-PESA is an approved payout provider")
+        return "mpesa"
 
 
 def _owned_or_404(db: Session, model, public_id_value: str, ctx: MerchantContext):
