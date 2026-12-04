@@ -174,7 +174,9 @@ class CertificationReview(BaseModel):
 
 
 def _cert_revision(db, merchant_id, application_id):
-    _application(db, merchant_id, application_id)
+    app = _application(db, merchant_id, application_id)
+    if app.status != "active":
+        raise HTTPException(409, "Active test application required")
     row = _configuration(db, merchant_id, application_id)
     if not row or not row.api_key_ciphertext or row.environment != "sandbox" or row.mode != "disabled" or row.enabled:
         raise HTTPException(409, "Disabled scoped test configuration required")
