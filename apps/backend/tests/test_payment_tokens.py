@@ -1,0 +1,62 @@
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from database.base import Base
+from database.config.config import settings
+from database.models import Merchant,Application,ProviderConfiguration
+from providers.iveri.authentication import DigestCredentials
+from providers.iveri.config import IVeriTestConfig
+from providers.iveri.cards import CardToken
+from providers.iveri.credential_binding import seal_credentials
+from services.payment_customers import register_customer,disable_customer
+from services.payment_tokens import register_fixture,resolve_fixture,revoke_fixture,token_payload
+
+
+def test_token_security(monkeypatch):
+    monkeypatch.setattr(settings,"DATA_ENCRYPTION_KEY","synthetic-test-encryption-key-only-12345")
+    engine=create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        m=Merchant(name="Synthetic",slug="token-fixture")
+        db.add(m);db.flush()
+        a=Application(merchant_id=m.id,name="Test",environment="test")
+        db.add(a);db.flush()
+        scope=dict(merchant_id=m.id,application_id=a.id)
+        c=register_customer(db,**scope,key="one",external_reference="one")
+        d=register_customer(db,**scope,key="two",external_reference="two")
+        creds=DigestCredentials(IVeriTestConfig("11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222"),"synthetic-secret")
+        cfg=ProviderConfiguration(**scope,provider="iveri",environment="sandbox",mode="disabled",enabled=False,
+            api_key_ciphertext=seal_credentials(creds,**scope))
+        db.add(cfg);db.flush()
+        token=CardToken("33333333-3333-4333-8333-333333333333","1234........5678","1229")
+        args=dict(**scope,customer_id=c.id)
+        row=register_fixture(db,**args,token=token)
+        assert register_fixture(db,**args,token=token).id==row.id
+        lookup=dict(**args,public_token=row.public_token)
+        assert resolve_fixture(db,**lookup)==token
+        assert token.transaction_index not in row.ciphertext
+        assert token.masked_pan not in str(token_payload(row))
+        assert token_payload(row)["payment_enabled"] is False
+        with pytest.raises(ValueError):
+            register_fixture(db,**{**args,"customer_id":d.id},token=token)
+        with pytest.raises(ValueError):
+            resolve_fixture(db,**{**lookup,"customer_id":d.id})
+        original=row.ciphertext
+        row.ciphertext="invalid";db.flush()
+        with pytest.raises(ValueError):
+            resolve_fixture(db,**lookup)
+        row.ciphertext=original;db.flush()
+        old=cfg.api_key_ciphertext
+        cfg.api_key_ciphertext=seal_credentials(creds,**scope);db.flush()
+        with pytest.raises(ValueError):
+            resolve_fixture(db,**lookup)
+        cfg.api_key_ciphertext=old;db.flush()
+        assert disable_customer(db,**args,expected_version=0)
+        with pytest.raises(ValueError):
+            resolve_fixture(db,**lookup)
+        assert revoke_fixture(db,**lookup,expected_version=0).ciphertext is None
+        with pytest.raises(ValueError):
+            revoke_fixture(db,**lookup,expected_version=0)
+        assert row.state=="revoked"
+    engine.dispose()
