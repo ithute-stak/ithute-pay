@@ -18,7 +18,7 @@ def test_canonical_mobile_collection():
 
 
 def test_card_collection():
-    request=CollectionRequest(**{**BASE,"instrument":{"type":"card","payment_token":"tok_"+"a"*24}})
+    request=CollectionRequest(**{**BASE,"instrument":{"type":"card","customer_id":"11111111-1111-4111-8111-111111111111","payment_token":"tok_"+"a"*24}})
     result=prepare_collection_contract(request,**SCOPE)
     assert result["provider"]=="iveri"
     assert result["dispatch_enabled"] is False
@@ -27,8 +27,8 @@ def test_card_collection():
 
 @pytest.mark.parametrize("changes",[
     {"provider":"iveri"},{"currency":"USD"},{"amount":"0"},{"amount":"1.001"},
-    {"instrument":{"type":"card","payment_token":"4111111111111111"}},
-    {"instrument":{"type":"card","payment_token":"tok_"+"a"*24,"cvv":"123"}},
+    {"instrument":{"type":"card","customer_id":"11111111-1111-4111-8111-111111111111","payment_token":"4111111111111111"}},
+    {"instrument":{"type":"card","customer_id":"11111111-1111-4111-8111-111111111111","payment_token":"tok_"+"a"*24,"cvv":"123"}},
     {"instrument":{"type":"mobile_money","phone":"+27000000000"}},
     {"confirm":True},{"provider":"golink"},
 ])
