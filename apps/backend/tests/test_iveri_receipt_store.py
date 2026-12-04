@@ -1,0 +1,51 @@
+from decimal import Decimal
+import base64
+import json
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+from database.base import Base
+from database.models import Merchant, Application
+from database.models.iveri import IVeriTransactionDraft, IVeriNotificationReceipt
+from providers.iveri.draft_service import create_draft
+from providers.iveri.receipt_store import record_fixture
+
+APP = "22222222-2222-4222-8222-222222222222"
+REQ = "44444444-4444-4444-8444-444444444444"
+
+
+def body(code="0", status="0", amount="200000"):
+    xml = (f'<V_XML Version="2.0" Direction="Response"><Transaction ApplicationID="{APP}" '
+           f'Command="Debit" Mode="Test" RequestID="{REQ}"><Result Status="{status}" Code="{code}"/>'
+           '<MerchantReference>ref-1</MerchantReference><MerchantTrace>attempt-1</MerchantTrace>'
+           f'<Amount>{amount}</Amount><Currency>LSL</Currency><PAN>synthetic-private</PAN>'
+           '</Transaction></V_XML>')
+    return json.dumps({"Response":base64.b64encode(xml.encode()).decode()}).encode()
+
+
+def test_persistent_receipt_deduplication():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine, tables=[Merchant.__table__, Application.__table__,
+        IVeriTransactionDraft.__table__, IVeriNotificationReceipt.__table__])
+    with Session(engine) as db:
+        m = Merchant(name="Synthetic", slug="receipt-fixture")
+        db.add(m); db.flush()
+        a = Application(merchant_id=m.id, name="Test", environment="test")
+        db.add(a); db.flush()
+        d = create_draft(db, merchant_id=m.id, application_id=a.id, key="key-1",
+                         reference="ref-1", amount=Decimal("2000"))
+        args = dict(merchant_id=m.id, application_id=a.id, draft_id=d.id,
+                    provider_application_id=APP, trace="attempt-1")
+        assert record_fixture(db, **args, body=body()) == "recorded_unverified"
+        db.commit()
+    with Session(engine) as db:
+        assert record_fixture(db, **args, body=body()) == "duplicate"
+        assert record_fixture(db, **args, body=body("4","-1")) == "conflict"
+        assert record_fixture(db, **args, body=body(amount="1")) == "correlation_mismatch"
+        with pytest.raises(ValueError):
+            record_fixture(db, **{**args,"merchant_id":"other"}, body=body())
+        row = db.scalar(select(IVeriNotificationReceipt))
+        assert row.outcome == "unverified_success" and row.conflict_count == 1
+        assert db.get(IVeriTransactionDraft, args["draft_id"]).state == "draft"
+        db.commit()
+    engine.dispose()

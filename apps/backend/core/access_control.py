@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import time
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -121,6 +122,93 @@ async def get_merchant_context(
     merchant = db.get(Merchant, application.merchant_id)
     if not merchant or merchant.status != 'active':
         raise HTTPException(status_code=401, detail='Merchant inactive')
+    # Dedicated discovery keys must never inherit legacy unrestricted payment
+    # access. Keep this new scope exclusive to the read-only endpoint.
+    discovery_scope = 'payments:capabilities:read'
+    discovery_route = ('GET', '/api/v1/payments/capabilities')
+    route = (request.method.upper(), request.url.path)
+    scopes = set(key.scopes or [])
+    if discovery_scope in scopes:
+        if scopes != {discovery_scope} or route != discovery_route:
+            raise HTTPException(status_code=403, detail='Discovery key is read-only')
+        if application.environment != 'test' or not token.startswith('ipb_test_'):
+            raise HTTPException(status_code=403, detail='Discovery requires a test application')
+    collection_scope = 'payments:collections:test'
+    collection_route = (
+        route in {('GET', '/api/v1/payments/collections'), ('POST', '/api/v1/payments/collections')}
+        or (route[0] == 'GET' and re.fullmatch(r'/api/v1/payments/collections/[0-9a-f-]{36}', route[1]) is not None)
+        or (route[0] == 'POST' and re.fullmatch(r'/api/v1/payments/collections/[0-9a-f-]{36}/cancel', route[1]) is not None)
+    )
+    if collection_scope in scopes:
+        if scopes != {collection_scope} or not collection_route:
+            raise HTTPException(status_code=403, detail='Collection rehearsal key is restricted')
+        if application.environment != 'test' or not token.startswith('ipb_test_'):
+            raise HTTPException(status_code=403, detail='Collection rehearsal requires a test application')
+    customer_scope = 'payments:customers:test'
+    customer_route = (
+        route in {('GET', '/api/v1/customers'), ('POST', '/api/v1/customers')}
+        or (route[0] == 'GET' and re.fullmatch(r'/api/v1/customers/[0-9a-f-]{36}', route[1]) is not None)
+        or (route[0] == 'POST' and re.fullmatch(r'/api/v1/customers/[0-9a-f-]{36}/disable', route[1]) is not None)
+        or (route[0] == 'GET' and re.fullmatch(r'/api/v1/customers/[0-9a-f-]{36}/payment-methods', route[1]) is not None)
+        or (route[0] == 'POST' and re.fullmatch(r'/api/v1/customers/[0-9a-f-]{36}/payment-methods/tok_[A-Za-z0-9_-]{24,64}/revoke', route[1]) is not None)
+    )
+    if customer_scope in scopes:
+        if scopes != {customer_scope} or not customer_route:
+            raise HTTPException(status_code=403, detail='Customer rehearsal key is restricted')
+        if application.environment != 'test' or not token.startswith('ipb_test_'):
+            raise HTTPException(status_code=403, detail='Customer rehearsal requires a test application')
+    batch_scope = 'payments:batches:test'
+    batch_route = (
+        route in {('GET', '/api/v1/payments/batches'), ('POST', '/api/v1/payments/batches')}
+        or (route[0] == 'GET' and re.fullmatch(r'/api/v1/payments/batches/[0-9a-f-]{36}', route[1]) is not None)
+    )
+    if batch_scope in scopes:
+        if scopes != {batch_scope} or not batch_route:
+            raise HTTPException(status_code=403, detail='Batch rehearsal key is restricted')
+        if application.environment != 'test' or not token.startswith('ipb_test_'):
+            raise HTTPException(status_code=403, detail='Batch rehearsal requires a test application')
+    refund_scope = 'payments:refunds:test'
+    refund_route = (
+        route == ('GET', '/api/v1/payments/refund-fixtures')
+        or (route[0] in {'GET','POST'} and re.fullmatch(r'/api/v1/payments/refund-fixtures/[0-9a-f-]{36}/refunds', route[1]) is not None)
+        or (route[0] == 'POST' and re.fullmatch(r'/api/v1/payments/refund-fixtures/[0-9a-f-]{36}/refunds/[0-9a-f-]{36}/cancel', route[1]) is not None)
+    )
+    if refund_scope in scopes:
+        if scopes != {refund_scope} or not refund_route:
+            raise HTTPException(status_code=403, detail='Refund rehearsal key is restricted')
+        if application.environment != 'test' or not token.startswith('ipb_test_'):
+            raise HTTPException(status_code=403, detail='Refund rehearsal requires a test application')
+    request_scope = 'payments:requests:test'
+    payment_request_route = (
+        route in {('GET', '/api/v1/payments/card-requests'), ('POST', '/api/v1/payments/card-requests')}
+        or (route[0] == 'GET' and re.fullmatch(r'/api/v1/payments/card-requests/[0-9a-f-]{36}', route[1]) is not None)
+        or (route[0] == 'POST' and re.fullmatch(r'/api/v1/payments/card-requests/[0-9a-f-]{36}/cancel', route[1]) is not None)
+    )
+    if request_scope in scopes:
+        if scopes != {request_scope} or not payment_request_route:
+            raise HTTPException(status_code=403, detail='Payment request rehearsal key is restricted')
+        if application.environment != 'test' or not token.startswith('ipb_test_'):
+            raise HTTPException(status_code=403, detail='Payment request rehearsal requires a test application')
+    pos_scope = 'payments:pos:test'
+    pos_route = (
+        route == ('GET', '/api/v1/payments/pos-terminals')
+        or (route[0] in {'GET','POST'} and re.fullmatch(r'/api/v1/payments/pos-terminals/[0-9a-f-]{36}/sales', route[1]) is not None)
+        or (route[0] == 'POST' and re.fullmatch(r'/api/v1/payments/pos-terminals/[0-9a-f-]{36}/revoke', route[1]) is not None)
+    )
+    if pos_scope in scopes:
+        if scopes != {pos_scope} or not pos_route:
+            raise HTTPException(status_code=403, detail='POS rehearsal key is restricted')
+        if application.environment != 'test' or not token.startswith('ipb_test_'):
+            raise HTTPException(status_code=403, detail='POS rehearsal requires a test application')
+    settlement_scope = 'payments:settlements:test'
+    settlement_route = route[0] == 'GET' and (
+        route[1] == '/api/v1/payments/settlement-cases'
+        or re.fullmatch(r'/api/v1/payments/settlement-cases/[0-9a-f-]{36}', route[1]) is not None)
+    if settlement_scope in scopes:
+        if scopes != {settlement_scope} or not settlement_route:
+            raise HTTPException(status_code=403, detail='Settlement rehearsal key is restricted')
+        if application.environment != 'test' or not token.startswith('ipb_test_'):
+            raise HTTPException(status_code=403, detail='Settlement rehearsal requires a test application')
     # Tenant API credentials have a separate fail-closed policy. Legacy
     # merchant applications without a tenant contract retain existing behavior.
     tenant = db.scalar(select(TenantMerchantContract).where(
@@ -150,10 +238,18 @@ async def get_merchant_context(
             if application.environment != 'test' or not token.startswith('ipb_test_'):
                 raise HTTPException(status_code=403, detail='Tenant live credentials are not enabled')
             allowed_reads = {
+                discovery_route: discovery_scope,
                 ('GET', '/api/v1/developer/events'): 'events:read',
                 ('GET', '/api/v1/developer/webhook-endpoints'): 'webhooks:read',
             }
-            required = allowed_reads.get(route)
+            if route == discovery_route or collection_route or customer_route or batch_route or refund_route or payment_request_route or pos_route or settlement_route:
+                now = datetime.now(timezone.utc)
+                def utc(value):
+                    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+                if (tenant.effective_at is not None and utc(tenant.effective_at) > now
+                        or tenant.expires_at is not None and utc(tenant.expires_at) <= now):
+                    raise HTTPException(status_code=403, detail='Tenant contract not effective')
+            required = settlement_scope if settlement_route else pos_scope if pos_route else request_scope if payment_request_route else refund_scope if refund_route else batch_scope if batch_route else customer_scope if customer_route else collection_scope if collection_route else allowed_reads.get(route)
             if required is None or '*' in scopes or not scopes or required not in scopes:
                 raise HTTPException(status_code=403, detail='Tenant API action is not authorized')
     await _verify_request_signature(request, token, application.id)

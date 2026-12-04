@@ -341,3 +341,60 @@ def disable_tenant_application(
     )
     db.commit()
     return {"id": row.id, "status": row.status, "keys_revoked": len(keys)}
+
+
+@router.get("/merchants/{merchant_id}/iveri/drafts")
+def list_card_drafts(merchant_id: str, db: Session = Depends(get_db),
+                     user: User = Depends(get_current_active_user)):
+    """Read-only rehearsal workspace; no credentials or payment dispatch."""
+    from database.models import IVeriTransactionDraft
+    from routers.iveri_drafts import payload
+    _allowed_tenant(db, user, merchant_id)
+    rows = db.execute(select(IVeriTransactionDraft, Application.name)
+        .join(Application, Application.id == IVeriTransactionDraft.application_id)
+        .where(Application.merchant_id == merchant_id, Application.environment == "test")
+        .order_by(IVeriTransactionDraft.created_at.desc(), IVeriTransactionDraft.id)
+        .limit(101)).all()
+    return {"dispatch_enabled": False, "truncated": len(rows) > 100,
+            "drafts": [{**payload(row), "application_name": name} for row, name in rows[:100]]}
+
+
+def _financial_reporting_access(db, user, merchant_id):
+    """Shared browser reporting authorization, independent of payment API keys."""
+    from datetime import datetime, timezone
+    _allowed_tenant(db, user, merchant_id)
+    membership = db.scalar(select(TenantUserMembership).where(
+        TenantUserMembership.user_id == user.id,
+        TenantUserMembership.merchant_id == merchant_id,
+        TenantUserMembership.status == "active"))
+    contract = db.scalar(select(TenantMerchantContract).where(
+        TenantMerchantContract.tenant_merchant_id == merchant_id,
+        TenantMerchantContract.status == "approved",
+        TenantMerchantContract.kyc_status == "verified"))
+    now = datetime.now(timezone.utc)
+    def utc(value):
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+    if (membership is None or membership.role not in {"owner", "manager", "finance"}
+            or contract is None or contract.custody_mode != "own_shortcode"
+            or (contract.effective_at is not None and utc(contract.effective_at) > now)
+            or (contract.expires_at is not None and utc(contract.expires_at) <= now)):
+        raise HTTPException(403, "Financial reporting access unavailable")
+
+
+@router.get("/merchants/{merchant_id}/iveri/settlement-cases")
+def list_card_settlement_cases(merchant_id: str, db: Session = Depends(get_db),
+                               user: User = Depends(get_current_active_user)):
+    from fastapi.responses import JSONResponse
+    from database.models import IVeriSettlementCase
+    from providers.iveri.settlement_cases import case_payload
+    _financial_reporting_access(db, user, merchant_id)
+    rows = db.execute(select(IVeriSettlementCase, Application.name)
+        .join(Application, Application.id == IVeriSettlementCase.application_id)
+        .where(Application.merchant_id == merchant_id, Application.environment == "test",
+               Application.status == "active")
+        .order_by(IVeriSettlementCase.created_at.desc(), IVeriSettlementCase.id)
+        .limit(101)).all()
+    return JSONResponse({"posting_enabled": False, "settlement_verified": False,
+        "truncated": len(rows) > 100,
+        "cases": [{**case_payload(row), "application_name": name} for row, name in rows[:100]]},
+        headers={"Cache-Control":"no-store"})

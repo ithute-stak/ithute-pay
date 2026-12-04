@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Integer,
@@ -61,6 +62,7 @@ class GatewayProviderConfiguration(Base, TimestampMixin):
 
     __table_args__ = (
         UniqueConstraint("provider", "environment", name="uq_gateway_provider_environment"),
+        CheckConstraint("lower(trim(provider)) <> 'iveri' OR (provider = 'iveri' AND environment = 'sandbox' AND mode = 'disabled' AND enabled = false AND active = false)",name="ck_iveri_gateway_isolation"),
     )
 
 

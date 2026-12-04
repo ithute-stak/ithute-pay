@@ -1,0 +1,212 @@
+import pytest
+from services.card_installment_fees import freeze_installment_fee
+from providers.iveri.commission_reporting import commission_statement
+from datetime import datetime, timezone
+from decimal import Decimal
+from database.models.iveri import IVeriAgreement
+from zoneinfo import ZoneInfo
+from services.card_pos_fees import freeze_pos_fee, fee_payload
+from database.models.collection import CollectionTokenBinding
+from services.card_pos import register_terminal_fixture, prepare_sale, revoke_terminal, preview_pos_fee
+from services.card_payment_requests import create_request, inspect_request, cancel_request, request_payload
+from services.card_batches import prepare_batch_run, get_batch
+from services.card_installments import plan_installment, reserve_installment, cancel_installment
+from services.card_due_worker import discover_due, prepare_due
+from datetime import date
+from database.schemas.collections import CollectionRequest
+from services.collection_drafts import create_collection_draft
+from services.collection_binding import inspect_bound_collection
+from services.card_consents import register_consent_fixture,inspect_consent_fixture,revoke_consent_fixture
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from database.base import Base
+from database.config.config import settings
+from database.models import Merchant,Application,ProviderConfiguration
+from providers.iveri.authentication import DigestCredentials
+from providers.iveri.config import IVeriTestConfig
+from providers.iveri.cards import CardToken
+from providers.iveri.credential_binding import seal_credentials
+from services.payment_customers import register_customer,disable_customer
+from services.payment_tokens import register_fixture,resolve_fixture,revoke_fixture,token_payload
+
+
+def test_token_security(monkeypatch):
+    monkeypatch.setattr(settings,"DATA_ENCRYPTION_KEY","synthetic-test-encryption-key-only-12345")
+    engine=create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        m=Merchant(name="Synthetic",slug="token-fixture")
+        db.add(m);db.flush()
+        a=Application(merchant_id=m.id,name="Test",environment="test")
+        db.add(a);db.flush()
+        scope=dict(merchant_id=m.id,application_id=a.id)
+        c=register_customer(db,**scope,key="one",external_reference="one")
+        d=register_customer(db,**scope,key="two",external_reference="two")
+        creds=DigestCredentials(IVeriTestConfig("11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222"),"synthetic-secret")
+        cfg=ProviderConfiguration(**scope,provider="iveri",environment="sandbox",mode="disabled",enabled=False,
+            api_key_ciphertext=seal_credentials(creds,**scope))
+        db.add(cfg);db.flush()
+        terminal_terms=dict(**scope,device_make="Synthetic",device_model="Fixture",device_serial="TEST-001",terminal_code="POS01")
+        terminal=register_terminal_fixture(db,**terminal_terms)
+        assert register_terminal_fixture(db,**terminal_terms).id==terminal.id
+        sale_terms=dict(**scope,terminal_id=terminal.id,key="sale-one",reference="sale-one",amount_minor=100000)
+        sale=prepare_sale(db,**sale_terms)
+        assert prepare_sale(db,**sale_terms).id==sale.id
+        fees=preview_pos_fee(sale,provider_cost_minor=1500)
+        assert fees["commission_minor"]==750
+        assert fees["merchant_net_minor"]==97750
+        assert fees["execution_authorized"] is False
+        with pytest.raises(ValueError):
+            prepare_sale(db,**{**sale_terms,"amount_minor":1})
+        with pytest.raises(ValueError):
+            prepare_sale(db,**{**sale_terms,"merchant_id":"wrong"})
+        with pytest.raises(ValueError):
+            prepare_sale(db,**{**sale_terms,"key":"sale-two"})
+        quote_terms=dict(**scope,terminal_id=terminal.id,sale_id=sale.id,provider_cost_minor=1500)
+        snapshot=freeze_pos_fee(db,**quote_terms)
+        assert fee_payload(snapshot)["merchant_net_minor"]==97750
+        assert snapshot.commission_minor==750
+        assert freeze_pos_fee(db,**quote_terms).sale_id==sale.id
+        with pytest.raises(ValueError):
+            freeze_pos_fee(db,**{**quote_terms,"provider_cost_minor":1501})
+        with pytest.raises(ValueError):
+            freeze_pos_fee(db,**{**quote_terms,"merchant_id":"wrong"})
+        revoke_terminal(db,**scope,terminal_id=terminal.id,expected_version=0)
+        assert freeze_pos_fee(db,**quote_terms).commission_minor==750
+        with pytest.raises(ValueError):
+            prepare_sale(db,**{**sale_terms,"key":"sale-three","reference":"sale-three"})
+        with pytest.raises(ValueError):
+            revoke_terminal(db,**scope,terminal_id=terminal.id,expected_version=0)
+        token=CardToken("33333333-3333-4333-8333-333333333333","1234........5678","1229")
+        args=dict(**scope,customer_id=c.id)
+        request_terms=dict(**args,key="link-one",reference="link-one",amount_minor=200000,
+            today=date(2026,12,4),expires_on=date(2026,12,31))
+        link=create_request(db,**request_terms)
+        assert create_request(db,**request_terms).id==link.id
+        with pytest.raises(ValueError):
+            create_request(db,**{**request_terms,"amount_minor":1})
+        with pytest.raises(ValueError):
+            create_request(db,**{**request_terms,"key":"link-two","expires_on":date(2027,2,1)})
+        check=dict(**scope,request_id=link.id,today=date(2026,12,4))
+        assert inspect_request(db,**check)["checkout_url"] is None
+        assert request_payload(link,date(2026,12,31))["state"]=="expired"
+        with pytest.raises(ValueError):
+            inspect_request(db,**{**check,"today":date(2026,12,31)})
+        with pytest.raises(ValueError):
+            inspect_request(db,**{**check,"merchant_id":"wrong"})
+        cancel_request(db,**scope,request_id=link.id,expected_version=0)
+        with pytest.raises(ValueError):
+            inspect_request(db,**check)
+        assert create_request(db,**request_terms).state=="cancelled"
+        row=register_fixture(db,**args,token=token)
+        assert register_fixture(db,**args,token=token).id==row.id
+        lookup=dict(**args,public_token=row.public_token)
+        assert resolve_fixture(db,**lookup)==token
+        draft=create_collection_draft(db,**scope,key="collection-one",request=CollectionRequest.model_validate({
+            "amount":"10.00","reference":"collection-one","instrument":{"type":"card",
+            "customer_id":c.id,"payment_token":row.public_token}}))
+        bound=dict(**scope,draft_id=draft.id)
+        assert inspect_bound_collection(db,**bound)["execution_authorized"] is False
+        alternate=register_fixture(db,**{**args,"customer_id":d.id},
+            token=CardToken("44444444-4444-4444-8444-444444444444","4321........8765","1229"))
+        binding=db.get(CollectionTokenBinding,draft.id)
+        binding.token_id=alternate.id;db.flush()
+        with pytest.raises(ValueError,match="binding mismatch"):
+            inspect_bound_collection(db,**bound)
+        binding.token_id=row.id;db.flush()
+        assert inspect_bound_collection(db,**bound)["local_binding_valid"]
+        consent=register_consent_fixture(db,**lookup,reference="consent-one",evidence_sha256="a"*64,
+            maximum_minor=1000,starts_on=date(2026,12,1),ends_on=date(2027,12,1),frequency="monthly")
+        inspection=dict(**bound,consent_id=consent.id,due_on=date(2026,12,4))
+        assert inspect_consent_fixture(db,**inspection)["consent_verified"] is False
+        with pytest.raises(ValueError):
+            inspect_consent_fixture(db,**{**inspection,"due_on":date(2028,1,1)})
+        terms=dict(**args,consent_id=consent.id,due_on=date(2026,12,4),amount_minor=1000)
+        installment=plan_installment(db,**terms)
+        assert plan_installment(db,**terms).id==installment.id
+        with pytest.raises(ValueError):
+            plan_installment(db,**{**terms,"due_on":date(2026,12,5)})
+        with pytest.raises(ValueError):
+            plan_installment(db,**{**terms,"amount_minor":1001})
+        future=plan_installment(db,**{**terms,"due_on":date(2027,1,4)})
+        assert discover_due(db,**scope,today=date(2026,12,3))==[]
+        batch=prepare_batch_run(db,**scope,key="batch-one",today=date(2026,12,4),limit=200)
+        assert batch["reserved_count"]==1 and batch["reserved_minor"]==1000
+        assert batch["execution_authorized"] is False
+        assert prepare_batch_run(db,**scope,key="batch-one",today=date(2026,12,4),limit=200)==batch
+        assert get_batch(db,**scope,batch_id=batch["id"])==batch
+        with pytest.raises(ValueError):
+            prepare_batch_run(db,**scope,key="batch-one",today=date(2026,12,4),limit=100)
+        with pytest.raises(ValueError):
+            get_batch(db,**{**scope,"merchant_id":"wrong"},batch_id=batch["id"])
+        assert prepare_batch_run(db,**scope,key="batch-two",today=date(2026,12,4))["reserved_count"]==0
+        result={"execution_authorized":False,"items":[{"state":x["outcome"]} for x in batch["items"]]}
+        assert result["execution_authorized"] is False
+        assert result["items"][0]["state"]=="reserved"
+        assert len(result["items"])==1
+        assert prepare_due(db,**scope,today=date(2026,12,4))["items"]==[]
+        assert future.state=="planned"
+        fee_args=dict(**scope,installment_id=installment.id,provider_cost_minor=5)
+        batch_fee=freeze_installment_fee(db,**fee_args)
+        assert batch_fee.operation=="batch" and batch_fee.commission_minor==10
+        assert batch_fee.batch_item_id is not None
+        assert freeze_installment_fee(db,**fee_args).installment_id==installment.id
+        with pytest.raises(ValueError):
+            freeze_installment_fee(db,**{**fee_args,"provider_cost_minor":6})
+        with pytest.raises(ValueError):
+            freeze_installment_fee(db,**{**fee_args,"merchant_id":"wrong"})
+        agreement=IVeriAgreement(merchant_id=m.id,version=1,status="approved",
+            card_rate=Decimal("0.6"),recurring_rate=Decimal("0.5"),batch_rate=Decimal("0.8"),
+            pos_rate=Decimal("0.4"),refund_fee=Decimal("7.25"),
+            proposed_by="fixture-proposer",approved_by="fixture-reviewer",
+            approved_at=datetime.now(timezone.utc))
+        db.add(agreement);db.flush()
+        assert prepare_due(db,**scope,today=date(2027,1,4))["items"][0]["state"]=="reserved"
+        recurring_fee=freeze_installment_fee(db,**scope,installment_id=future.id,provider_cost_minor=5)
+        assert recurring_fee.operation=="recurring" and recurring_fee.batch_item_id is None
+        assert recurring_fee.commission_minor==5
+        assert recurring_fee.agreement_id==agreement.id and recurring_fee.agreement_version==1
+        assert freeze_installment_fee(db,**fee_args).commission_minor==10
+        stamp=batch_fee.created_at
+        local_day=(stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)).astimezone(ZoneInfo("Africa/Maseru")).date()
+        report=commission_statement(db,**scope,starts_on=local_day,ends_on=local_day)
+        assert sorted(x["operation"] for x in report["lines"])==["batch","pos","recurring"]
+        assert report["billable_minor"]==0 and report["recognized_revenue_minor"]==0
+        with pytest.raises(ValueError):
+            reserve_installment(db,**scope,installment_id=installment.id,draft_id=draft.id,
+                today=date(2026,12,4),expected_version=0)
+        cancel_installment(db,**args,installment_id=installment.id,expected_version=1)
+        assert installment.state=="cancelled"
+        assert freeze_installment_fee(db,**fee_args).operation=="batch"
+        revoke_consent_fixture(db,**args,consent_id=consent.id,expected_version=0)
+        assert discover_due(db,**scope,today=date(2027,1,4))==[]
+        with pytest.raises(ValueError):
+            inspect_consent_fixture(db,**inspection)
+        assert token.transaction_index not in row.ciphertext
+        assert token.masked_pan not in str(token_payload(row))
+        assert token_payload(row)["payment_enabled"] is False
+        with pytest.raises(ValueError):
+            register_fixture(db,**{**args,"customer_id":d.id},token=token)
+        with pytest.raises(ValueError):
+            resolve_fixture(db,**{**lookup,"customer_id":d.id})
+        original=row.ciphertext
+        row.ciphertext="invalid";db.flush()
+        with pytest.raises(ValueError):
+            resolve_fixture(db,**lookup)
+        row.ciphertext=original;db.flush()
+        old=cfg.api_key_ciphertext
+        cfg.api_key_ciphertext=seal_credentials(creds,**scope);db.flush()
+        with pytest.raises(ValueError):
+            resolve_fixture(db,**lookup)
+        cfg.api_key_ciphertext=old;db.flush()
+        assert disable_customer(db,**args,expected_version=0)
+        with pytest.raises(ValueError):
+            resolve_fixture(db,**lookup)
+        assert revoke_fixture(db,**lookup,expected_version=0).ciphertext is None
+        with pytest.raises(ValueError):
+            revoke_fixture(db,**lookup,expected_version=0)
+        assert row.state=="revoked"
+        with pytest.raises(ValueError):
+            inspect_bound_collection(db,**bound)
+    engine.dispose()

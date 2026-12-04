@@ -24,7 +24,13 @@ router = APIRouter(prefix="/tenant-portal", tags=["Tenant POS Credentials"])
 
 # Do not issue payment/transfer/payout scopes before payment routing enforces
 # tenant KYC, shortcode activation and signed commercial agreement gates.
-SAFE_TEST_SCOPES = frozenset({"events:read", "webhooks:read"})
+SAFE_TEST_SCOPES = frozenset({"events:read", "webhooks:read", "payments:capabilities:read", "payments:collections:test", "payments:customers:test", "payments:batches:test", "payments:refunds:test", "payments:requests:test", "payments:pos:test", "payments:settlements:test"})
+
+
+def _safe_scopes(scopes):
+    return bool(scopes) and scopes.issubset(SAFE_TEST_SCOPES) and (
+        not scopes.intersection({"payments:capabilities:read", "payments:collections:test", "payments:customers:test", "payments:batches:test", "payments:refunds:test", "payments:requests:test", "payments:pos:test", "payments:settlements:test"})
+        or scopes in ({"payments:capabilities:read"}, {"payments:collections:test"}, {"payments:customers:test"}, {"payments:batches:test"}, {"payments:refunds:test"}, {"payments:requests:test"}, {"payments:pos:test"}, {"payments:settlements:test"}))
 
 
 class TestCredentialCreate(BaseModel):
@@ -84,8 +90,8 @@ def issue_inactive_test_credential(merchant_id: str, application_id: str,
     if app.environment != "test" or app.status != "inactive":
         raise HTTPException(status_code=409, detail="Only inactive test applications are eligible")
     scopes = set(payload.scopes)
-    if len(scopes) != len(payload.scopes) or not scopes.issubset(SAFE_TEST_SCOPES):
-        raise HTTPException(status_code=422, detail="Only explicit read-only test scopes are permitted")
+    if len(scopes) != len(payload.scopes) or not _safe_scopes(scopes):
+        raise HTTPException(status_code=422, detail="Only approved nonfinancial test scopes are permitted")
     secret = generate_secret("ipb_test_", 32)
     row = ApiKey(
         application_id=app.id, name=payload.name.strip(),
@@ -153,7 +159,7 @@ def rotate_inactive_test_credential(merchant_id: str, application_id: str,
         if expiry <= now:
             raise HTTPException(status_code=409, detail="Credential has expired")
     scopes = set(old.scopes or [])
-    if not scopes or "*" in scopes or not scopes.issubset(SAFE_TEST_SCOPES):
+    if not scopes or "*" in scopes or not _safe_scopes(scopes):
         raise HTTPException(status_code=409, detail="Credential scopes are not eligible for rotation")
     secret = generate_secret("ipb_test_", 32)
     replacement = ApiKey(

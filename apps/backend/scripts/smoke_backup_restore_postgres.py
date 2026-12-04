@@ -76,6 +76,34 @@ TABLES_TO_COMPARE = (
     "alembic_version",
     "reconciliation_items",
     "provider_transactions",
+    "iveri_transaction_drafts",
+    "iveri_notification_receipts",
+    "iveri_attempts",
+    "iveri_verification_observations",
+    "iveri_pricing_snapshots",
+    "iveri_agreements",
+    "iveri_certification_records",
+    "iveri_journal_preparations",
+    "collection_drafts",
+    "payment_customers",
+    "payment_tokens",
+    "collection_token_bindings",
+    "card_consents",
+    "card_installments",
+    "card_batches",
+    "card_batch_items",
+    "card_refund_originals",
+    "card_refund_drafts",
+    "card_refund_fee_snapshots",
+    "card_payment_requests",
+    "card_pos_terminals",
+    "card_pos_sales",
+    "card_pos_fee_snapshots",
+    "iveri_settlement_cases",
+    "card_installment_fee_snapshots",
+    "iveri_billing_previews",
+    "iveri_billing_reviews",
+    "iveri_rehearsal_records",
     "tenant_reconciliation_push_deliveries",
 )
 
@@ -220,8 +248,10 @@ with create_engine(dest, pool_pre_ping=True).connect() as db:
         "ithutepay-postgresql-backup-integrity"
     )
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0020_mpesa_pt_monitor_history"], versions
+    assert versions == ["0048_iveri_provider_isolation"], versions
     inspector = inspect(db)
+    assert "ck_iveri_application_isolation" in {c["name"] for c in inspector.get_check_constraints("provider_configurations")}
+    assert "ck_iveri_gateway_isolation" in {c["name"] for c in inspector.get_check_constraints("gateway_provider_configurations")}
     assert inspector.has_table("tenant_reconciliation_push_deliveries")
     columns = {column["name"] for column in inspector.get_columns(
         "tenant_reconciliation_push_deliveries"
@@ -233,6 +263,7 @@ with create_engine(dest, pool_pre_ping=True).connect() as db:
     assert "ck_tenant_recon_push_manual_retries" in checks
     assert inspector.has_table("reconciliation_items")
     assert inspector.has_table("provider_transactions")
+    assert {"uq_iveri_draft_idempotency", "uq_iveri_draft_reference"} <= {c["name"] for c in inspector.get_unique_constraints("iveri_transaction_drafts")}
 
 # Optional CI-only report; no DSNs, passwords, personal data or provider keys.
 # The fingerprint covers fixed synthetic fixture values, not actual payment records.

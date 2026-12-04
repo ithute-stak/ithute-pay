@@ -1,0 +1,269 @@
+"""Administrative configuration only. Does not enable routing or issue API keys."""
+from uuid import UUID
+from decimal import Decimal
+from datetime import datetime, timezone
+from typing import Literal
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from starlette.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, SecretStr, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from database.config.config import settings
+from database.models import Application, Merchant, ProviderConfiguration, User
+from database.session import get_db
+from routers.merchant_network_admin import _network_admin
+from providers.iveri.credential_binding import seal_credentials, open_credentials, credential_revision
+from database.models.iveri import IVeriCertificationRecord
+from services.audit import write_audit
+from providers.iveri.config import IVeriTestConfig
+from providers.iveri.authentication import DigestCredentials
+
+class CredentialRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+        async def guarded(request: Request):
+            try:
+                response = await handler(request)
+            except RequestValidationError:
+                response = JSONResponse(status_code=422, content={"detail": "Invalid test configuration"})
+            except HTTPException:
+                raise
+            except Exception:
+                # Never send exception text (including SQL parameters) to global logging.
+                response = JSONResponse(status_code=500, content={"detail": "Configuration operation failed"})
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        return guarded
+
+
+router = APIRouter(prefix="/admin/iveri", tags=["iVeri test configuration"], route_class=CredentialRoute)
+
+
+class TestConfiguration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    certificate_id: UUID
+    test_application_id: UUID
+    digest_secret: SecretStr = Field(min_length=1, max_length=512)
+
+
+def _application(db, merchant_id, application_id):
+    app = db.scalar(select(Application).join(Merchant, Merchant.id == Application.merchant_id)
+        .where(Application.id == application_id, Application.merchant_id == merchant_id,
+               Application.environment == "test", Merchant.status == "active").with_for_update())
+    if app is None:
+        raise HTTPException(404, "Test application not found")
+    return app
+
+
+def _configuration(db, merchant_id, application_id):
+    rows = db.scalars(select(ProviderConfiguration).where(
+        ProviderConfiguration.provider == "iveri",
+        ProviderConfiguration.merchant_id == merchant_id,
+        ProviderConfiguration.application_id == application_id).with_for_update().execution_options(populate_existing=True)).all()
+    if len(rows)>1:
+        raise HTTPException(409,"Ambiguous test configuration")
+    return rows[0] if rows else None
+
+
+def _summary(row):
+    isolated = bool(row and row.environment=="sandbox" and row.mode=="disabled" and row.enabled is False)
+    return {"configured": row is not None, "environment": "sandbox", "configuration_isolated":isolated,
+            "has_credentials": bool(row and row.api_key_ciphertext),
+            "dispatch_enabled": False, "live_enabled": False}
+
+
+@router.get("/merchants/{merchant_id}/applications/{application_id}")
+def retrieve(merchant_id: str, application_id: str, db: Session = Depends(get_db),
+             user: User = Depends(_network_admin)):
+    _application(db, merchant_id, application_id)
+    return _summary(_configuration(db, merchant_id, application_id))
+
+
+@router.put("/merchants/{merchant_id}/applications/{application_id}")
+def provision(merchant_id: str, application_id: str, data: TestConfiguration,
+              db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    app = _application(db, merchant_id, application_id)
+    if app.status != "active":
+        raise HTTPException(409, "Active test application required")
+    # Do not use the crypto helper's fallback to the authentication signing key.
+    if not settings.DATA_ENCRYPTION_KEY or len(settings.DATA_ENCRYPTION_KEY) < 32 or settings.DATA_ENCRYPTION_KEY == settings.SECRET_KEY:
+        raise HTTPException(503, "Dedicated data encryption key required")
+    try:
+        cfg = IVeriTestConfig(str(data.certificate_id), str(data.test_application_id))
+        credentials = DigestCredentials(cfg, data.digest_secret.get_secret_value())
+        encrypted = seal_credentials(credentials, merchant_id=merchant_id, application_id=application_id)
+    except ValueError:
+        raise HTTPException(422, "Invalid test configuration") from None
+    row = _configuration(db, merchant_id, application_id)
+    if row is None:
+        row = ProviderConfiguration(merchant_id=merchant_id, application_id=application_id,
+                                    provider="iveri")
+    row.environment = "sandbox"
+    row.mode = "disabled"
+    row.enabled = False
+    row.market = "iveri"
+    row.country = "LES"
+    row.currency = "LSL"
+    row.service_provider_code = None
+    row.origin = None
+    row.public_key = None
+    row.api_key_ciphertext = encrypted
+    row.metadata_json = {"purpose": "test_configuration_only"}
+    db.add(row)
+    db.flush()
+    write_audit(db, actor_type="user", actor_id=user.id, action="iveri.test_configuration.saved",
+                resource_type="provider_configuration", resource_id=row.id, merchant_id=merchant_id,
+                metadata={"application_id": application_id, "dispatch_enabled": False})
+    db.commit()
+    return _summary(row)
+
+
+@router.delete("/merchants/{merchant_id}/applications/{application_id}")
+def revoke(merchant_id: str, application_id: str, db: Session = Depends(get_db),
+           user: User = Depends(_network_admin)):
+    _application(db, merchant_id, application_id)
+    row = _configuration(db, merchant_id, application_id)
+    if row:
+        row.api_key_ciphertext = None
+        row.enabled = False
+        row.mode = "disabled"
+        row.environment = "sandbox"
+        row.service_provider_code = None
+        row.origin = None
+        row.public_key = None
+        row.metadata_json = {"purpose":"test_configuration_only"}
+        write_audit(db, actor_type="user", actor_id=user.id, action="iveri.test_configuration.revoked",
+                    resource_type="provider_configuration", resource_id=row.id,
+                    merchant_id=merchant_id, metadata={"application_id": application_id})
+        db.commit()
+    return _summary(row)
+
+
+class PrepareDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    estimated_provider_cost: Decimal = Field(ge=0, max_digits=10, decimal_places=2)
+
+
+@router.post("/merchants/{merchant_id}/applications/{application_id}/drafts/{draft_id}/prepare")
+def prepare_draft(merchant_id: str, application_id: str, draft_id: str, data: PrepareDraft,
+                  db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    from providers.iveri.preparation import prepare_test_attempt
+    try:
+        result = prepare_test_attempt(db, merchant_id=merchant_id, application_id=application_id,
+            draft_id=draft_id, estimated_provider_cost=data.estimated_provider_cost)
+        write_audit(db, actor_type="user", actor_id=str(user.id), action="iveri.draft.prepared",
+            resource_type="iveri_transaction_draft", resource_id=draft_id, merchant_id=merchant_id,
+            metadata={"attempt_id":result["attempt_id"],"dispatch_enabled":False})
+        db.commit()
+        return result
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409, "Test preparation unavailable or conflicting terms") from None
+
+
+@router.get("/merchants/{merchant_id}/applications/{application_id}/readiness")
+def readiness(merchant_id: str, application_id: str, db: Session = Depends(get_db),
+              user: User = Depends(_network_admin)):
+    from providers.iveri.readiness import sandbox_readiness
+    _application(db, merchant_id, application_id)
+    return sandbox_readiness(db, merchant_id=merchant_id, application_id=application_id)
+
+
+Requirement = Literal["acquirer_merchant_agreement","lsl_currency_support","digest_header_contract",
+    "provider_test_credentials_validity","provider_callback_authentication","provider_fee_schedule",
+    "sandbox_end_to_end_certification"]
+
+
+class CertificationSubmission(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    requirement: Requirement
+    evidence_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class CertificationReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["reviewed","rejected"]
+
+
+def _cert_revision(db, merchant_id, application_id):
+    app = _application(db, merchant_id, application_id)
+    if app.status != "active":
+        raise HTTPException(409, "Active test application required")
+    row = _configuration(db, merchant_id, application_id)
+    if not row or not row.api_key_ciphertext or row.environment != "sandbox" or row.mode != "disabled" or row.enabled:
+        raise HTTPException(409, "Disabled scoped test configuration required")
+    try:
+        open_credentials(row.api_key_ciphertext, merchant_id=merchant_id, application_id=application_id)
+        return credential_revision(row.api_key_ciphertext)
+    except ValueError:
+        raise HTTPException(409, "Invalid test configuration") from None
+
+
+def _cert_payload(row, revision):
+    return {"id":row.id,"requirement":row.requirement,"evidence_sha256":row.evidence_sha256,
+        "status":row.status,"current_revision":row.credential_revision == revision,
+        "provider_certified":False,"dispatch_enabled":False,"posting_enabled":False}
+
+
+CERT_PATH = "/merchants/{merchant_id}/applications/{application_id}/certification"
+
+
+@router.get(CERT_PATH)
+def certification_records(merchant_id: str, application_id: str, db: Session = Depends(get_db),
+                          user: User = Depends(_network_admin)):
+    revision = _cert_revision(db,merchant_id,application_id)
+    rows = db.scalars(select(IVeriCertificationRecord).where(
+        IVeriCertificationRecord.application_id == application_id
+    ).order_by(IVeriCertificationRecord.created_at.desc(),IVeriCertificationRecord.id).limit(100))
+    return [_cert_payload(row,revision) for row in rows]
+
+
+@router.post(CERT_PATH,status_code=201)
+def submit_certification(merchant_id: str, application_id: str, data: CertificationSubmission,
+                         db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    revision = _cert_revision(db,merchant_id,application_id)
+    model = IVeriCertificationRecord
+    if db.scalar(select(model).where(model.application_id == application_id,
+        model.credential_revision == revision, model.requirement == data.requirement,
+        model.evidence_sha256 == data.evidence_sha256)):
+        raise HTTPException(409,"Evidence already submitted")
+    row = model(application_id=application_id,credential_revision=revision,
+        requirement=data.requirement,evidence_sha256=data.evidence_sha256,
+        submitted_by=str(user.id),status="submitted")
+    db.add(row); db.flush()
+    write_audit(db,actor_type="user",actor_id=str(user.id),action="iveri.certification.submitted",
+        resource_type="iveri_certification",resource_id=row.id,merchant_id=merchant_id,
+        metadata={"requirement":row.requirement})
+    db.commit()
+    return _cert_payload(row,revision)
+
+
+@router.post(CERT_PATH+"/{record_id}/review")
+def review_certification(merchant_id: str, application_id: str, record_id: str, data: CertificationReview,
+                         db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    revision = _cert_revision(db,merchant_id,application_id)
+    row = db.scalar(select(IVeriCertificationRecord).where(
+        IVeriCertificationRecord.id == record_id,
+        IVeriCertificationRecord.application_id == application_id).with_for_update())
+    if row is None:
+        raise HTTPException(404,"Evidence not found")
+    if row.status != "submitted" or row.submitted_by == str(user.id) or row.credential_revision != revision:
+        raise HTTPException(409,"Independent review of current evidence required")
+    row.status = data.decision
+    row.reviewed_by = str(user.id)
+    row.reviewed_at = datetime.now(timezone.utc)
+    write_audit(db,actor_type="user",actor_id=str(user.id),action="iveri.certification.reviewed",
+        resource_type="iveri_certification",resource_id=row.id,merchant_id=merchant_id,
+        metadata={"decision":data.decision})
+    db.commit()
+    return _cert_payload(row,revision)
+
+
+@router.get("/merchants/{merchant_id}/applications/{application_id}/release-assessment")
+def release_assessment_route(merchant_id: str, application_id: str, db: Session = Depends(get_db),
+                             user: User = Depends(_network_admin)):
+    from providers.iveri.release_gate import release_assessment
+    _application(db, merchant_id, application_id)
+    return release_assessment(db,merchant_id=merchant_id,application_id=application_id)

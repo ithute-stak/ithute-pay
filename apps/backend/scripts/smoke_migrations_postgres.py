@@ -37,10 +37,67 @@ with engine.connect() as db:
     assert "manual_retries" in columns, columns
     assert "attempts" in columns, columns
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0020_mpesa_pt_monitor_history"], versions
+    assert versions == ["0048_iveri_provider_isolation"], versions
+    draft = inspect(db)
+    assert {"uq_payment_customer_reference","uq_payment_customer_key","uq_payment_customer_scope"} <= {c["name"] for c in draft.get_unique_constraints("payment_customers")}
+    assert {"uq_collection_draft_key","uq_collection_draft_reference"} <= {c["name"] for c in draft.get_unique_constraints("collection_drafts")}
+    assert {"application_id", "idempotency_key", "reference", "amount_minor", "state", "version"}.issubset({c["name"] for c in draft.get_columns("iveri_transaction_drafts")})
+    assert {"uq_iveri_draft_idempotency", "uq_iveri_draft_reference"}.issubset({c["name"] for c in draft.get_unique_constraints("iveri_transaction_drafts")})
     monitoring = {c["name"] for c in inspect(db).get_columns("mpesa_pt_monitor_runs")}
     assert {"merchant_id", "application_id", "bucket_utc", "total", "critical_count"}.issubset(monitoring)
     pt_columns = {column["name"] for column in inspect(db).get_columns("mpesa_pass_through_transactions")}
     assert {"merchant_id", "application_id", "idempotency_key", "funding_status", "onward_status", "refund_status"}.issubset(pt_columns), pt_columns
 alembic("upgrade", "head")
-print("Disposable clean PostgreSQL upgrade to head and repeat: PASS")
+# Exercise the older billing schema transition, not just the latest ORM
+# bootstrap path. No billing history exists in this disposable database.
+with engine.connect() as db:
+    assert db.scalar(text("SELECT COUNT(*) FROM iveri_billing_previews"))==0
+alembic("downgrade", "0045_iveri_billing_reviews")
+with engine.connect() as db:
+    inspector=inspect(db)
+    assert "revision" not in {c["name"] for c in inspector.get_columns("iveri_billing_previews")}
+    assert ["application_id","starts_on"] in [c["column_names"] for c in inspector.get_unique_constraints("iveri_billing_previews")]
+alembic("upgrade", "head")
+with engine.connect() as db:
+    inspector=inspect(db)
+    assert {"revision","supersedes_id"} <= {c["name"] for c in inspector.get_columns("iveri_billing_previews")}
+    unique=[c["column_names"] for c in inspector.get_unique_constraints("iveri_billing_previews")]
+    assert ["application_id","starts_on","revision"] in unique and ["supersedes_id"] in unique
+    assert ["application_id","starts_on"] not in unique
+    assert db.scalar(text("SELECT version_num FROM alembic_version"))=="0048_iveri_provider_isolation"
+    assert "ck_iveri_application_isolation" in {c["name"] for c in inspector.get_check_constraints("provider_configurations")}
+    assert "ck_iveri_gateway_isolation" in {c["name"] for c in inspector.get_check_constraints("gateway_provider_configurations")}
+
+# Verify actual PostgreSQL writes, not only constraint names. All test rows
+# are rolled back together, preserving the disposable migration database.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
+from database.models import Merchant, Application, ProviderConfiguration, GatewayProviderConfiguration
+with Session(engine) as db:
+    merchant=Merchant(name="Migration isolation",slug="migration-isolation-fixture")
+    db.add(merchant);db.flush()
+    application=Application(merchant_id=merchant.id,name="Test",environment="test")
+    db.add(application);db.flush()
+    config=ProviderConfiguration(merchant_id=merchant.id,application_id=application.id,
+        provider="iveri",environment="sandbox",mode="disabled",enabled=False)
+    db.add(config);db.flush()
+    for change in ({"enabled":True},{"mode":"live"},{"environment":"live"},{"application_id":None}):
+        try:
+            with db.begin_nested():
+                for key,value in change.items():
+                    setattr(config,key,value)
+                db.flush()
+            raise AssertionError("Unsafe iVeri application configuration accepted")
+        except IntegrityError:
+            pass
+    try:
+        with db.begin_nested():
+            db.add(GatewayProviderConfiguration(provider="iveri",environment="sandbox",
+                mode="disabled",enabled=False,active=True))
+            db.flush()
+        raise AssertionError("Unsafe iVeri gateway activation accepted")
+    except IntegrityError:
+        pass
+    db.rollback()
+print("Disposable clean PostgreSQL upgrade, billing revision transition and provider isolation: PASS")

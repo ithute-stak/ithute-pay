@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -36,7 +37,10 @@ class ProviderConfiguration(Base, TimestampMixin):
     api_key_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
     public_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    __table_args__ = (UniqueConstraint("merchant_id", "application_id", "provider", name="uq_provider_config_scope"),)
+    __table_args__ = (
+        UniqueConstraint("merchant_id", "application_id", "provider", name="uq_provider_config_scope"),
+        CheckConstraint("lower(trim(provider)) <> 'iveri' OR (provider = 'iveri' AND application_id IS NOT NULL AND environment = 'sandbox' AND mode = 'disabled' AND enabled = false)",name="ck_iveri_application_isolation"),
+    )
 
 class ProviderTransaction(Base, TimestampMixin):
     __tablename__ = "provider_transactions"

@@ -52,3 +52,42 @@ api_router.include_router(ws.router)
 
 for provider_router in MPESA_ROUTERS:
     api_router.include_router(provider_router)
+
+from routers.iveri_drafts import router as iveri_drafts_router
+api_router.include_router(iveri_drafts_router)
+
+from routers.iveri_admin import router as iveri_admin_router
+api_router.include_router(iveri_admin_router)
+
+from routers.iveri_agreements import router as iveri_agreements_router
+api_router.include_router(iveri_agreements_router)
+
+from routers.payment_capabilities import router as payment_capabilities_router
+api_router.include_router(payment_capabilities_router)
+
+from routers.collections import router as collections_router
+api_router.include_router(collections_router)
+
+from routers.customers import router as customers_router
+api_router.include_router(customers_router)
+
+from routers.card_batches import router as card_batches_router
+api_router.include_router(card_batches_router)
+
+from routers.card_refunds import router as card_refunds_router
+api_router.include_router(card_refunds_router)
+
+from routers.card_payment_requests import router as card_payment_requests_router
+api_router.include_router(card_payment_requests_router)
+
+from routers.card_pos import router as card_pos_router
+api_router.include_router(card_pos_router)
+
+from routers.iveri_settlements import router as iveri_settlements_router
+api_router.include_router(iveri_settlements_router)
+
+from routers.iveri_commissions import router as iveri_commissions_router
+api_router.include_router(iveri_commissions_router)
+
+from routers.iveri_billing import router as iveri_billing_router
+api_router.include_router(iveri_billing_router)
