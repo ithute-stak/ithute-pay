@@ -231,6 +231,27 @@ def test_staged_profiles(monkeypatch):
         assert client.put(live,json={**production,"expected_version":2}).json()["version"]==3
         assert client.get(test).json()["version"]==1
         assert client.post(live+"/authentication-rehearsal",json={**request,"expected_version":3}).status_code==409
+        enquiry_url=test+"/gateway-enquiry"
+        enquiry_request={"expected_version":1,"reference":"fixture-approved-reference",
+            "confirm_acquirer_test_application":True,"confirm_legacy_authentication":True,
+            "confirm_readonly_only":True}
+        gateway_calls=[]
+        def fake_enquiry(cfg,**kwargs):
+            gateway_calls.append((cfg.test_application_id,kwargs))
+            return connectivity_probe.ProbeResult("correlated_test_response",200,"0")
+        monkeypatch.setattr(connectivity_probe,"legacy_test_enquiry",fake_enquiry)
+        monkeypatch.setattr(settings,"IVERI_SANDBOX_READONLY_ENABLED",False)
+        assert client.post(enquiry_url,json=enquiry_request).status_code==409
+        monkeypatch.setattr(settings,"IVERI_SANDBOX_READONLY_ENABLED",True)
+        assert client.post(enquiry_url,json=enquiry_request).status_code==409 # digest never falls back
+        assert client.post(live+"/gateway-enquiry",json={**enquiry_request,"expected_version":3}).status_code==409
+        assert client.post(path(aid,"sandbox",oid)+"/gateway-enquiry",json=enquiry_request).status_code==404
+        actor.role="developer"
+        assert client.post(enquiry_url,json=enquiry_request).status_code==403
+        actor.role="platform_admin"
+        assert client.post(enquiry_url,json={**enquiry_request,"command":"Debit"}).status_code==422
+        assert client.post(enquiry_url,json={**enquiry_request,"confirm_acquirer_test_application":False}).status_code==422
+        assert not gateway_calls
         legacy={**data,"expected_version":1,"authentication":"legacy","digest_secret":None}
         assert client.put(test,json=legacy).status_code==200
         assert client.post(rehearsal_url,json=request).status_code==409
@@ -238,6 +259,25 @@ def test_staged_profiles(monkeypatch):
         assert legacy_report.status_code==200,legacy_report.text
         assert legacy_report.json()["digest_signing"]=="not_applicable"
         assert legacy_report.json()["network_request_sent"] is False
+        assert client.post(enquiry_url,json=enquiry_request).status_code==409
+        assert not gateway_calls
+        enquiry_request["expected_version"]=2
+        response=client.post(enquiry_url,json=enquiry_request)
+        assert response.status_code==200,response.text
+        evidence=response.json()
+        assert evidence["correlated_response"] is True and evidence["http_status"]==200
+        assert all(evidence[k] is False for k in ("authentication_verified","provider_certified","payment_verified",
+            "execution_authorized","dispatch_enabled","posting_enabled","live_enabled"))
+        assert len(gateway_calls)==1 and gateway_calls[0][0]==data["provider_application_id"]
+        assert client.post(enquiry_url,json=enquiry_request).status_code==429
+        assert len(gateway_calls)==1
+        assert enquiry_request["reference"] not in response.text and data["certificate_id"] not in response.text
+        with Session(engine) as db:
+            audit=db.get(AuditLog,evidence["audit_id"])
+            assert audit.metadata_json["command"]=="TransactionStatus"
+            assert audit.metadata_json["outcome"]=="correlated_test_response"
+            assert enquiry_request["reference"] not in str(audit.metadata_json)
+        monkeypatch.setattr(settings,"IVERI_SANDBOX_READONLY_ENABLED",False)
         with Session(engine) as db:
             rows=db.scalars(select(IVeriEnvironmentProfile)).all()
             assert len(rows)==2
