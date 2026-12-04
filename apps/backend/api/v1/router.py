@@ -79,3 +79,6 @@ api_router.include_router(card_refunds_router)
 
 from routers.card_payment_requests import router as card_payment_requests_router
 api_router.include_router(card_payment_requests_router)
+
+from routers.card_pos import router as card_pos_router
+api_router.include_router(card_pos_router)
