@@ -8,7 +8,6 @@ from datetime import datetime
 from decimal import Decimal
 import json
 import re
-from uuid import UUID
 import httpx
 from .authentication import DigestCredentials
 from .config import IVeriTestConfig
@@ -33,6 +32,8 @@ class RehearsalResult:
 
 def _debit_once(request, transport):
     from .cards import CardEvidence
+    if type(transport) is not httpx.MockTransport:
+        raise ValueError("Only offline mock transport is permitted")
     # Freeze canonical bytes before invoking any transport.
     body=json.dumps(request,separators=(",",":"),ensure_ascii=True).encode("ascii")
     try:
