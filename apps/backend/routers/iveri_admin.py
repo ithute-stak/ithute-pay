@@ -540,3 +540,80 @@ def transition_loan_hold(merchant_id: str, application_id: str, hold_id: UUID,
     except ValueError:
         db.rollback()
         raise HTTPException(409,"Loan hold unavailable or lifecycle conflict") from None
+
+
+class SandboxGatewayEnquiry(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    expected_version: int=Field(gt=0,le=2147483647,strict=True)
+    reference: str=Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")
+    confirm_acquirer_test_application: Literal[True]
+    confirm_legacy_authentication: Literal[True]
+    confirm_readonly_only: Literal[True]
+
+
+@router.post(PROFILE_PATH+"/gateway-enquiry")
+def sandbox_gateway_enquiry(merchant_id: str, application_id: str, environment: profiles.Environment,
+                           data: SandboxGatewayEnquiry, db: Session=Depends(get_db),
+                           user: User=Depends(_network_admin)):
+    """Explicit one-shot read-only status request, never a payment command."""
+    from providers.iveri import connectivity_probe
+    if not settings.IVERI_SANDBOX_READONLY_ENABLED:
+        raise HTTPException(409,"Sandbox gateway enquiries are disabled")
+    if environment!="sandbox":
+        raise HTTPException(409,"Only sandbox gateway enquiries are supported")
+    action="iveri.sandbox_gateway.enquiry"
+    try:
+        row=profiles.scope(db,merchant_id,application_id,environment)
+        if row is None or row.state!="staged" or row.version!=data.expected_version:
+            raise ValueError("Current sandbox profile required")
+        profile=profiles._decode(row,merchant_id)
+        if profile.authentication!="legacy":
+            raise ValueError("Confirmed legacy authentication required; no digest fallback")
+        cfg=IVeriTestConfig(str(profile.certificate_id),str(profile.provider_application_id))
+        now=datetime.now(timezone.utc)
+        if db.scalar(select(AuditLog.id).where(AuditLog.merchant_id==merchant_id,
+                AuditLog.action==action,AuditLog.created_at>=now-timedelta(seconds=60)).limit(1)):
+            raise HTTPException(429,"Sandbox enquiry cooldown",headers={"Retry-After":"60"})
+        audit=write_audit(db,actor_type="user",actor_id=str(user.id),action=action,
+            resource_type="iveri_environment_profile",resource_id=application_id,merchant_id=merchant_id,
+            metadata={"environment":"sandbox","profile_version":row.version,"outcome":"started",
+                "command":"TransactionStatus","authentication":"legacy","posting_enabled":False})
+        audit_id=audit.id
+        db.commit()
+    except LookupError:
+        db.rollback()
+        raise HTTPException(404,"Application unavailable") from None
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409,"Current valid legacy sandbox profile required") from None
+    except HTTPException:
+        db.rollback()
+        raise
+
+    # No provider response body, card details, reference or credentials are retained.
+    try:
+        result=connectivity_probe.legacy_test_enquiry(cfg,reference=data.reference,
+            operator_confirmed_test=True,legacy_confirmed=True)
+        outcome=result.outcome
+        if outcome not in ("correlated_test_response","http_review_required","response_review_required","transport_unavailable"):
+            outcome="response_review_required"
+        code=result.http_status
+        if type(code) is not int or not 200<=code<=599:
+            code=None
+        if outcome=="correlated_test_response" and code!=200:
+            outcome="response_review_required"
+    except Exception:
+        outcome="transport_unavailable"
+        code=None
+    audit=db.get(AuditLog,audit_id)
+    if audit is None:
+        raise HTTPException(500,"Sandbox enquiry evidence unavailable")
+    observed_at=datetime.now(timezone.utc).isoformat()
+    audit.metadata_json={**audit.metadata_json,"outcome":outcome,"http_status":code,"observed_at":observed_at}
+    db.commit()
+    return {"schema_version":1,"source":"sandbox_readonly_gateway_enquiry","environment":"sandbox",
+        "profile_version":data.expected_version,"authentication":"legacy","command":"TransactionStatus",
+        "outcome":outcome,"http_status":code,"observed_at":observed_at,"audit_id":audit_id,
+        "correlated_response":outcome=="correlated_test_response","authentication_verified":False,
+        "provider_certified":False,"payment_verified":False,"execution_authorized":False,
+        "dispatch_enabled":False,"posting_enabled":False,"live_enabled":False}
