@@ -389,3 +389,34 @@ def probe_environment_transport(merchant_id: str, application_id: str, environme
         "transport_reachable":outcome=="https_reachable","authentication_verified":False,
         "provider_certified":False,"execution_authorized":False,"dispatch_enabled":False,
         "posting_enabled":False,"live_enabled":False}
+
+
+class SandboxAuthenticationRehearsal(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    expected_version: int=Field(gt=0,le=2147483647,strict=True)
+    confirm_offline_only: Literal[True]
+
+
+@router.post(PROFILE_PATH+"/authentication-rehearsal")
+def sandbox_authentication_rehearsal(merchant_id: str, application_id: str, environment: profiles.Environment,
+                                     data: SandboxAuthenticationRehearsal, db: Session=Depends(get_db),
+                                     user: User=Depends(_network_admin)):
+    now=datetime.now(timezone.utc)
+    try:
+        result=profiles.rehearse_sandbox_authentication(db,merchant_id=merchant_id,
+            application_id=application_id,environment=environment,expected_version=data.expected_version,now=now)
+        audit=write_audit(db,actor_type="user",actor_id=str(user.id),
+            action="iveri.sandbox_authentication.rehearsed",resource_type="iveri_environment_profile",
+            resource_id=application_id,merchant_id=merchant_id,
+            metadata={"environment":"sandbox","profile_version":result["profile_version"],
+                "authentication":result["authentication"],"outcome":result["outcome"],
+                "network_request_sent":False,"authentication_verified":False})
+        audit_id=audit.id
+        db.commit()
+        return {**result,"observed_at":now.isoformat(),"audit_id":audit_id}
+    except LookupError:
+        db.rollback()
+        raise HTTPException(404,"Application unavailable") from None
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409,"Offline rehearsal requires a current valid sandbox profile") from None
