@@ -53,6 +53,7 @@ def test_admin_credential_lifecycle(monkeypatch):
         r = client.put(url, json=data)
         assert r.status_code == 200, r.text
         assert not r.json()["dispatch_enabled"] and r.json()["has_credentials"]
+        assert r.json()["configuration_isolated"] is True
         assert data["digest_secret"] not in r.text
         assert r.headers["cache-control"] == "no-store"
         readiness = client.get(readiness_url)
@@ -80,6 +81,7 @@ def test_admin_credential_lifecycle(monkeypatch):
             row.api_key_ciphertext = original
             row.enabled = True
             db.commit()
+        assert client.get(url).json()["configuration_isolated"] is False
         unsafe = client.get(readiness_url).json()
         assert unsafe["local_ready"] is False and unsafe["checks"]["dispatch_disabled"] == "blocked"
         with Session(engine) as db:
@@ -115,10 +117,20 @@ def test_admin_credential_lifecycle(monkeypatch):
         inactive=client.get(readiness_url).json()
         assert inactive["checks"]["active_test_application"]=="blocked" and not inactive["local_ready"]
         assert client.post(cert_url,json=evidence).status_code==409
+        assert client.put(url,json=data).status_code==409
         with Session(engine) as db:
             db.get(Application,aid).status="active"
             db.commit()
+        with Session(engine) as db:
+            row=db.scalar(select(ProviderConfiguration))
+            row.service_provider_code="legacy-code"
+            row.origin="legacy-origin"
+            row.public_key="legacy-key"
+            db.commit()
         assert client.put(url,json=data).status_code == 200
+        with Session(engine) as db:
+            row=db.scalar(select(ProviderConfiguration))
+            assert row.service_provider_code is None and row.origin is None and row.public_key is None
         assert client.get(cert_url).json()[0]["current_revision"] is False
         assert client.get(readiness_url).json()["current_revision_evidence"]["lsl_currency_support"]=={"submitted":0,"reviewed":0,"rejected":0}
         assert client.get(readiness_url).json()["external_requirements"]["lsl_currency_support"] == "unverified"
