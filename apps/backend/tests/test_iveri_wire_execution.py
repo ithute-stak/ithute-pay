@@ -108,3 +108,75 @@ def test_refund_and_invalid_command_rejected():
         prepare_command(CREDS,"Void",now=NOW,original=ORIGINAL,merchant_id="wrong")
     with pytest.raises(ValueError):
         prepare_command(CREDS,"Debit",now=NOW,**{**terms("Debit"),"trace":"fixture-debit"})
+
+
+@pytest.mark.parametrize("failure",[None,"timeout","interrupted"])
+def test_committed_command_claim(tmp_path,monkeypatch,failure):
+    from sqlalchemy import create_engine,select,func
+    from sqlalchemy.orm import sessionmaker
+    from database.base import Base
+    from database.config.config import settings
+    from database.models import Merchant,Application,ProviderConfiguration,PaymentIntent,JournalEntry
+    from database.models.iveri import IVeriCommandClaim
+    from providers.iveri.credential_binding import seal_credentials
+    from providers.iveri.draft_service import create_draft
+    from providers.iveri.preparation import prepare_test_attempt
+    from providers.iveri.command_claims import run_claimed_fixture,inspect_claim
+    from providers.iveri.rehearsal_store import run_prepared_fixture
+    monkeypatch.setattr(settings,"DATA_ENCRYPTION_KEY","synthetic-test-encryption-key-only-12345")
+    engine=create_engine("sqlite:///"+str(tmp_path/"claim.db"))
+    Base.metadata.create_all(engine)
+    sessions=sessionmaker(bind=engine)
+    with sessions.begin() as db:
+        merchant=Merchant(name="Command fixture",slug="command-fixture")
+        db.add(merchant);db.flush()
+        app=Application(merchant_id=merchant.id,name="Test",environment="test")
+        db.add(app);db.flush()
+        scope=dict(merchant_id=merchant.id,application_id=app.id)
+        db.add(ProviderConfiguration(**scope,provider="iveri",environment="sandbox",
+            mode="disabled",enabled=False,api_key_ciphertext=seal_credentials(CREDS,**scope)))
+        db.flush()
+        draft=create_draft(db,**scope,key="fixture",reference="private-fixture-reference",amount=Decimal("20"))
+        args=dict(**scope,draft_id=draft.id)
+        prepare_test_attempt(db,**args,estimated_provider_cost=Decimal("1"))
+    calls=[]
+    def handler(request):
+        calls.append(request)
+        with sessions() as db:
+            claim=inspect_claim(db,**args)
+            assert claim["state"]=="claimed" and claim["outcome"]=="reconciliation_required"
+        sent=json.loads(request.content)["Transaction"]
+        assert sent["Mode"]=="Test" and sent["Amount"]=="2000"
+        assert "private-fixture-reference" not in request.content.decode()
+        if failure=="interrupted":
+            raise RuntimeError("simulated process interruption")
+        if failure=="timeout":
+            raise httpx.ReadTimeout("simulated timeout")
+        return httpx.Response(200,json={"Version":"2.0","Direction":"Response","Transaction":{
+            **sent,"RequestID":REQ,"TransactionIndex":TOKEN,"Result":{"Status":"0","Code":"0"}}})
+    def run():
+        return run_claimed_fixture(sessions,**args,now=NOW,transport=httpx.MockTransport(handler))
+    if failure=="interrupted":
+        with pytest.raises(RuntimeError,match="interruption"):
+            run()
+        expected="reconciliation_required"
+    else:
+        expected="unknown" if failure=="timeout" else "reported_approved"
+        assert run()["outcome"]==expected
+    engine.dispose()
+    result=run()
+    assert result["outcome"]==expected and len(calls)==1
+    assert not any(result[k] for k in ("retry_authorized","payment_verified","provider_certified",
+        "execution_authorized","posting_enabled"))
+    with sessions() as db:
+        assert inspect_claim(db,**args)==result
+        with pytest.raises(ValueError):
+            inspect_claim(db,**{**args,"merchant_id":"other"})
+        with pytest.raises(ValueError):
+            run_prepared_fixture(db,**args,now=NOW,debit_transport=httpx.MockTransport(handler),
+                status_transport=httpx.MockTransport(handler))
+        assert db.scalar(select(func.count()).select_from(IVeriCommandClaim))==1
+        assert db.scalar(select(func.count()).select_from(PaymentIntent))==0
+        assert db.scalar(select(func.count()).select_from(JournalEntry))==0
+    assert len(calls)==1
+    engine.dispose()
