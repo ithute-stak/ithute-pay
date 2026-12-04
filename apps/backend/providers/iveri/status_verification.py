@@ -51,8 +51,9 @@ def rehearse_status(credentials: DigestCredentials, *, reference: str, trace: st
             # No invented authentication headers. Exact signed bytes are rehearsed
             # with MockTransport; digest header formatting awaits certification.
             with client.stream("POST", prepared.endpoint, content=prepared.body,
-                               headers={"Content-Type":"application/json","Accept":"application/json"}) as response:
-                if response.status_code != 200:
+                               headers={"Content-Type":"application/json","Accept":"application/json","Accept-Encoding":"identity"}) as response:
+                if (response.status_code != 200
+                        or response.headers.get("content-encoding","identity").lower()!="identity"):
                     return StatusEvidence("unknown")
                 buffer = bytearray()
                 for chunk in response.iter_bytes():
