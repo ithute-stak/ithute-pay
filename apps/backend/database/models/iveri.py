@@ -144,3 +144,20 @@ class IVeriJournalPreparation(Base, TimestampMixin):
         CheckConstraint("state = 'blocked'", name="ck_iveri_journal_blocked"),
         CheckConstraint("commission_minor >= 0", name="ck_iveri_journal_commission"),
     )
+
+
+class IVeriRehearsalRecord(Base, TimestampMixin):
+    """Single persisted offline lifecycle outcome per prepared attempt."""
+    __tablename__ = "iveri_rehearsal_records"
+    attempt_id: Mapped[str] = mapped_column(ForeignKey("iveri_attempts.id",ondelete="RESTRICT"),primary_key=True)
+    preparation_id: Mapped[str] = mapped_column(ForeignKey("iveri_journal_preparations.id",ondelete="RESTRICT"),nullable=False,unique=True)
+    fingerprint: Mapped[str] = mapped_column(String(64),nullable=False)
+    debit_outcome: Mapped[str] = mapped_column(String(32),nullable=False)
+    status_outcome: Mapped[str] = mapped_column(String(32),nullable=False)
+    outcome: Mapped[str] = mapped_column(String(40),nullable=False)
+    source: Mapped[str] = mapped_column(String(24),nullable=False,default="offline_fixture")
+    __table_args__ = (
+        CheckConstraint("source = 'offline_fixture'",name="ck_iveri_rehearsal_source"),
+        CheckConstraint("debit_outcome IN ('unknown','reported_approved','review_required') AND status_outcome IN ('unknown','correlation_mismatch','review_required','unverified_reported_approval')",name="ck_iveri_rehearsal_observations"),
+        CheckConstraint("(outcome = 'consistent_fixture_approval' AND debit_outcome = 'reported_approved' AND status_outcome = 'unverified_reported_approval') OR (outcome = 'ambiguous_debit_status_review' AND debit_outcome = 'unknown' AND status_outcome = 'unverified_reported_approval') OR (outcome = 'review_required' AND NOT (debit_outcome IN ('unknown','reported_approved') AND status_outcome = 'unverified_reported_approval'))",name="ck_iveri_rehearsal_outcome"),
+    )
