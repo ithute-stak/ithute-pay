@@ -24,7 +24,7 @@ function csrf() {
 function validSummary(value: Summary, environment: Environment): boolean {
   return !!value && value.environment === environment &&
     value.provider_mode === (environment === "sandbox" ? "Test" : "Live") &&
-    Number.isSafeInteger(value.version) && value.version >= 0 &&
+    value.gateway === "https://portal.nedsecure.co.za" && Number.isSafeInteger(value.version) && value.version >= 0 &&
     ["not_configured","staged","revoked"].includes(value.state) &&
     typeof value.configuration_valid === "boolean" &&
     [null,"legacy","digest"].includes(value.authentication) &&
@@ -103,7 +103,7 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
   function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     if(!summary)return;
-    if(summary.state==="staged"&&!window.confirm("Replace this entire staged profile? Re-enter all required credentials; omitted optional settings will be cleared."))return;
+    if((summary.state==="staged" || environment==="production")&&!window.confirm(environment==="production"?"Store or replace the entire inactive production profile? Omitted optional settings will be cleared. This does not enable payments.":"Replace this entire staged profile? Re-enter all required credentials; omitted optional settings will be cleared."))return;
     void run("save",new FormData(event.currentTarget));
   }
   return <section className="rounded-2xl border border-border bg-card p-5 space-y-4">
@@ -119,7 +119,7 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
     {message&&<p role="status" className="text-sm">{message}</p>}
     {summary&&<>
       <dl className="grid gap-2 rounded-xl border border-border p-3 text-sm md:grid-cols-2">
-        <div><dt className="text-muted-foreground">State / version</dt><dd className="font-semibold">{summary.state.replaceAll("_"," ")} / {summary.version}</dd></div>
+        <div><dt className="text-muted-foreground">Gateway</dt><dd className="break-all">{summary.gateway}</dd></div><div><dt className="text-muted-foreground">State / version</dt><dd className="font-semibold">{summary.state.replaceAll("_"," ")} / {summary.version}</dd></div>
         <div><dt className="text-muted-foreground">Local validation</dt><dd>{summary.configuration_valid?"Valid staged profile":"Not validated"}</dd></div>
         <div><dt className="text-muted-foreground">Authentication / currency</dt><dd>{summary.authentication??"—"} / {summary.currency??"—"}</dd></div>
         <div><dt className="text-muted-foreground">Requested products</dt><dd>{summary.products.join(", ")||"None"}</dd></div>
@@ -130,8 +130,8 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
         <fieldset disabled={busy} className="space-y-4">
           <p className="text-sm text-muted-foreground">Full replacement only. Stored credentials are never returned. Enter all bank-issued values for this environment.</p>
           <div className="grid gap-3 md:grid-cols-2">
-            <label className="text-sm font-medium">Certificate ID<input name="certificate" className={field} required maxLength={36} autoComplete="off"/></label>
-            <label className="text-sm font-medium">iVeri application ID<input name="providerApplication" className={field} required maxLength={36} autoComplete="off"/></label>
+            <label className="text-sm font-medium">Certificate ID<input name="certificate" type="password" className={field} required maxLength={36} autoComplete="off"/></label>
+            <label className="text-sm font-medium">iVeri application ID<input name="providerApplication" type="password" className={field} required maxLength={36} autoComplete="off"/></label>
             <label className="text-sm font-medium">Authentication<select className={field} value={authentication} onChange={e=>setAuthentication(e.target.value as "legacy"|"digest")}><option value="digest">Digest</option><option value="legacy">Legacy (only if approved)</option></select></label>
             <label className="text-sm font-medium">Currency<select className={field} name="currency" defaultValue="LSL"><option value="LSL">LSL</option><option value="ZAR">ZAR</option></select></label>
             {authentication==="digest"&&<label className="text-sm font-medium md:col-span-2">Digest secret<input name="digest" type="password" className={field} required maxLength={512} autoComplete="new-password"/></label>}
@@ -143,7 +143,7 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
           <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={reporting} onChange={e=>setReporting(e.target.checked)}/>Configure reporting credentials</label>
           {reporting&&<div className="grid gap-3 md:grid-cols-2">
             <label className="text-sm font-medium">User group<input name="userGroup" required pattern="[0-9]{1,10}" className={field}/></label>
-            <label className="text-sm font-medium">Username<input name="username" required maxLength={16} autoComplete="off" className={field}/></label>
+            <label className="text-sm font-medium">Username<input name="username" type="password" required maxLength={16} autoComplete="off" className={field}/></label>
             <label className="text-sm font-medium">Password<input name="password" type="password" required maxLength={32} autoComplete="new-password" className={field}/></label>
             <label className="text-sm font-medium">Acquirer<input name="acquirer" required pattern="[A-Za-z0-9]{3,32}" className={field}/></label>
             <label className="text-sm font-medium">Merchant USN<input name="merchantUsn" required pattern="[0-9]{5,20}" className={field}/></label>
