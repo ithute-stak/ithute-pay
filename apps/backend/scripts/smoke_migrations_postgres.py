@@ -70,6 +70,7 @@ with engine.connect() as db:
 
 # Verify actual PostgreSQL writes, not only constraint names. All test rows
 # are rolled back together, preserving the disposable migration database.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from database.models import Merchant, Application, ProviderConfiguration, GatewayProviderConfiguration
