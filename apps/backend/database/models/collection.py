@@ -24,3 +24,15 @@ class CollectionDraft(Base, TimestampMixin):
         CheckConstraint("amount_minor BETWEEN 1 AND 9999999999 AND currency = 'LSL'",name="ck_collection_draft_amount"),
         CheckConstraint("state IN ('draft','cancelled') AND version >= 0",name="ck_collection_draft_state"),
     )
+
+
+class CollectionTokenBinding(Base, TimestampMixin):
+    __tablename__ = "collection_token_bindings"
+    draft_id: Mapped[str] = mapped_column(ForeignKey("collection_drafts.id",ondelete="RESTRICT"),primary_key=True)
+    token_id: Mapped[str] = mapped_column(ForeignKey("payment_tokens.id",ondelete="RESTRICT"),nullable=False)
+    credential_revision: Mapped[str] = mapped_column(String(64),nullable=False)
+    token_version: Mapped[int] = mapped_column(Integer,nullable=False)
+    request_fingerprint: Mapped[str] = mapped_column(String(64),nullable=False)
+    __table_args__ = (
+        CheckConstraint("token_version >= 0",name="ck_collection_binding_version"),
+    )
