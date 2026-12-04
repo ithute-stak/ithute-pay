@@ -34,3 +34,28 @@ class CollectionRequest(BaseModel):
             raise ValueError("Provider and payment instrument mismatch")
         self.provider = expected
         return self
+
+
+class LoanRepaymentPreview(BaseModel):
+    """Caller-supplied synthetic lender snapshot; not authoritative balance or consent."""
+    model_config=ConfigDict(extra="forbid")
+    loan_reference: str=Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")
+    installment_reference: str=Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")
+    snapshot_version: int=Field(ge=0,le=2147483647,strict=True)
+    currency: Literal["LSL"]="LSL"
+    outstanding_minor: int=Field(ge=0,le=9999999999,strict=True)
+    installment_remaining_minor: int=Field(ge=0,le=9999999999,strict=True)
+    requested_minor: int=Field(gt=0,le=9999999999,strict=True)
+    mandate_remaining_minor: int=Field(ge=0,le=9999999999,strict=True)
+    mandate_maximum_minor: int=Field(gt=0,le=9999999999,strict=True)
+    partial_amount_allowed: bool=Field(strict=True)
+    prior_attempt: Literal["none","pending","unknown","reported_approved","declined","reconciled_unpaid","reconciled_paid"]
+    mandate_state: Literal["active","revoked","expired","unverified"]
+    due_on: str=Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    confirm_synthetic_only: Literal[True]
+
+    @model_validator(mode="after")
+    def validate_date(self):
+        from datetime import date
+        date.fromisoformat(self.due_on)
+        return self
