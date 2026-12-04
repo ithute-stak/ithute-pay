@@ -47,10 +47,17 @@ test("real FastAPI and PostgreSQL: switching tenants enforces roles and protecte
   await expect(page.getByText("Alpha Integration Merchant", { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("heading", { name: "iVeri card payment drafts" })).toBeVisible();
   await expect(page.getByText("No card drafts yet.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "iVeri settlement reconciliation" })).toBeVisible();
+  await expect(page.getByText("No settlement cases found.")).toBeVisible();
+  const settlements = await page.request.get(backend + `/api/v1/tenant-portal/merchants/${alpha.merchant_id}/iveri/settlement-cases`);
+  expect(settlements.status()).toBe(200);
+  expect(await settlements.json()).toEqual({posting_enabled:false,settlement_verified:false,truncated:false,cases:[]});
   await expect(page.getByText("Reconciliation alert inbox")).toBeVisible();
   await expect(page.getByText("Save alert preferences")).toBeVisible();
   await page.getByLabel("Your approved business").selectOption(beta.merchant_id);
   await expect(page.getByText("Merchant: integration-beta")).toBeVisible();
+  const deniedSettlements = await page.request.get(backend + `/api/v1/tenant-portal/merchants/${beta.merchant_id}/iveri/settlement-cases`);
+  expect(deniedSettlements.status()).toBe(403);
   await expect(page.getByText("Save alert preferences")).toHaveCount(0);
   await expect(page.getByText("Request one retry")).toHaveCount(0);
 
