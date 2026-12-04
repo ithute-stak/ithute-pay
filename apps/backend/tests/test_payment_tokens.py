@@ -1,4 +1,5 @@
 import pytest
+from services.card_batches import prepare_batch_run, get_batch
 from services.card_installments import plan_installment, reserve_installment, cancel_installment
 from services.card_due_worker import discover_due, prepare_due
 from datetime import date
@@ -62,7 +63,17 @@ def test_token_security(monkeypatch):
             plan_installment(db,**{**terms,"amount_minor":1001})
         future=plan_installment(db,**{**terms,"due_on":date(2027,1,4)})
         assert discover_due(db,**scope,today=date(2026,12,3))==[]
-        result=prepare_due(db,**scope,today=date(2026,12,4))
+        batch=prepare_batch_run(db,**scope,key="batch-one",today=date(2026,12,4),limit=200)
+        assert batch["reserved_count"]==1 and batch["reserved_minor"]==1000
+        assert batch["execution_authorized"] is False
+        assert prepare_batch_run(db,**scope,key="batch-one",today=date(2026,12,4),limit=200)==batch
+        assert get_batch(db,**scope,batch_id=batch["id"])==batch
+        with pytest.raises(ValueError):
+            prepare_batch_run(db,**scope,key="batch-one",today=date(2026,12,4),limit=100)
+        with pytest.raises(ValueError):
+            get_batch(db,**{**scope,"merchant_id":"wrong"},batch_id=batch["id"])
+        assert prepare_batch_run(db,**scope,key="batch-two",today=date(2026,12,4))["reserved_count"]==0
+        result={"execution_authorized":False,"items":[{"state":x["outcome"]} for x in batch["items"]]}
         assert result["execution_authorized"] is False
         assert result["items"][0]["state"]=="reserved"
         assert len(result["items"])==1
