@@ -41,6 +41,8 @@ def test_divert_request_contract():
 
 
 @pytest.mark.parametrize("url", [
+    "https://checkout.example/pay\x00", "https://checkout.example/pay\x7f",
+    "https://checkout.example:/pay", "https://checkout.example:0443/pay",
     "http://checkout.example/pay", "https://checkout.example.attacker.example/pay",
     "https://checkout.example@attacker.example/pay", "https://checkout.example:444/pay",
     "https://checkout.example/pay#fragment", "https://checkout.example\\@evil.example/pay",
