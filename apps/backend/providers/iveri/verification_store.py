@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 import httpx
+from .status_verification import StatusEvidence
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from database.models import ProviderConfiguration
@@ -32,7 +33,7 @@ def observe_fixture(db: Session, *, merchant_id: str, application_id: str,
     draft = db.scalar(select(IVeriTransactionDraft).where(
         IVeriTransactionDraft.id == draft_id,
         IVeriTransactionDraft.application_id == application_id,
-        IVeriTransactionDraft.application_id.in_(_scope(merchant_id, application_id))).with_for_update())
+        IVeriTransactionDraft.application_id.in_(_scope(merchant_id, application_id))).with_for_update().execution_options(populate_existing=True))
     if draft is None or draft.state == "cancelled":
         raise ValueError("Unavailable draft")
     attempt = db.scalar(select(IVeriAttempt).where(IVeriAttempt.draft_id == draft.id))
@@ -56,8 +57,17 @@ def observe_fixture(db: Session, *, merchant_id: str, application_id: str,
             raise ValueError("Application mismatch")
     except Exception:
         raise ValueError("Invalid test configuration") from None
-    evidence = rehearse_status(credentials, reference=draft.reference, trace=attempt.trace,
-        amount=Decimal(draft.amount_minor)/100, now=now, transport=transport)
+    # A previous correlated fixture response may establish a local identity,
+    # but it can never establish authentic payment authority.
+    previous = db.scalars(select(IVeriVerificationObservation.request_id).where(
+        IVeriVerificationObservation.attempt_id == attempt.id,
+        IVeriVerificationObservation.request_id.is_not(None)).distinct()).all()
+    if len(previous) > 1:
+        evidence = StatusEvidence("correlation_mismatch")
+    else:
+        evidence = rehearse_status(credentials, reference=draft.reference, trace=attempt.trace,
+            amount=Decimal(draft.amount_minor)/100, now=now, transport=transport,
+            expected_request_id=previous[0] if previous else None)
     row = IVeriVerificationObservation(attempt_id=attempt.id, outcome=evidence.outcome,
         code=evidence.code, request_id=evidence.request_id, source="offline_fixture")
     db.add(row)
