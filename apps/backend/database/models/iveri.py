@@ -128,3 +128,19 @@ class IVeriCertificationRecord(Base, TimestampMixin):
         CheckConstraint("status IN ('submitted','reviewed','rejected')",name="ck_iveri_cert_status"),
         CheckConstraint("(status = 'submitted' AND reviewed_by IS NULL AND reviewed_at IS NULL) OR (status IN ('reviewed','rejected') AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL AND reviewed_by <> submitted_by)",name="ck_iveri_cert_review"),
     )
+
+
+class IVeriJournalPreparation(Base, TimestampMixin):
+    """One immutable rehearsal intent per draft; never a ledger journal."""
+    __tablename__ = "iveri_journal_preparations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_str)
+    draft_id: Mapped[str] = mapped_column(ForeignKey("iveri_transaction_drafts.id"), nullable=False, unique=True)
+    snapshot_id: Mapped[str] = mapped_column(ForeignKey("iveri_pricing_snapshots.id"), nullable=False, unique=True)
+    attempt_id: Mapped[str] = mapped_column(ForeignKey("iveri_attempts.id"), nullable=False, unique=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    commission_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    state: Mapped[str] = mapped_column(String(24), nullable=False, default="blocked")
+    __table_args__ = (
+        CheckConstraint("state = 'blocked'", name="ck_iveri_journal_blocked"),
+        CheckConstraint("commission_minor >= 0", name="ck_iveri_journal_commission"),
+    )
