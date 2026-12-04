@@ -1,0 +1,83 @@
+from types import SimpleNamespace
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine,select,func
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+from database.base import Base
+from database.config.config import settings
+from database.models import Merchant,Application,ProviderConfiguration,GatewayProviderConfiguration,JournalEntry
+from database.models.iveri import IVeriEnvironmentProfile
+from database.session import get_db
+from core.access_control import get_current_active_user
+from routers.iveri_admin import router
+
+def test_staged_profiles(monkeypatch):
+    monkeypatch.setattr(settings,"DATA_ENCRYPTION_KEY","synthetic-test-encryption-key-only-12345")
+    engine=create_engine("sqlite://",poolclass=StaticPool,connect_args={"check_same_thread":False})
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        m=Merchant(name="Fixture",slug="environment-profile")
+        other=Merchant(name="Other",slug="environment-other")
+        db.add_all([m,other]);db.flush()
+        a=Application(merchant_id=m.id,name="Test",environment="test")
+        b=Application(merchant_id=m.id,name="Live",environment="live")
+        db.add_all([a,b]);db.commit()
+        mid,aid,bid,oid=m.id,a.id,b.id,other.id
+    api=FastAPI()
+    api.include_router(router)
+    def session():
+        with Session(engine) as db:
+            yield db
+    actor=SimpleNamespace(id="synthetic-admin",role="platform_admin")
+    api.dependency_overrides[get_db]=session
+    api.dependency_overrides[get_current_active_user]=lambda:actor
+    path=lambda app,env,merchant=mid:f"/admin/iveri/merchants/{merchant}/applications/{app}/environment-profiles/{env}"
+    test=path(aid,"sandbox")
+    live=path(bid,"production")
+    data={"expected_version":0,"certificate_id":"11111111-1111-4111-8111-111111111111",
+          "provider_application_id":"22222222-2222-4222-8222-222222222222",
+          "authentication":"digest","digest_secret":"synthetic-private-secret","currency":"LSL",
+          "products":["collections","recurring"],"max_amount_minor":100000,
+          "callback_url":"https://merchant.example/notify","three_ds_return_url":"https://merchant.example/return",
+          "reporting":{"user_group":"12345","username":"report-fixture","password":"report-secret",
+                       "acquirer":"Nedbank","merchant_usn":"0012345"}}
+    with TestClient(api) as client:
+        actor.role="developer"
+        assert client.get(live).status_code==403
+        actor.role="platform_admin"
+        assert client.get(test).json()["state"]=="not_configured"
+        assert client.put(path(aid,"production"),json=data).status_code==404
+        assert client.put(path(aid,"sandbox",oid),json=data).status_code==404
+        assert client.put(test,json={**data,"live_enabled":True}).status_code==422
+        assert client.put(test,json={**data,"callback_url":"http://merchant.example"}).status_code==422
+        r=client.put(test,json=data)
+        assert r.status_code==200,r.text
+        assert r.json()["version"]==1 and r.json()["configuration_valid"]
+        assert r.headers["cache-control"]=="no-store"
+        for secret in (data["certificate_id"],data["provider_application_id"],data["digest_secret"],"report-secret","report-fixture"):
+            assert secret not in r.text and secret not in client.get(test).text
+        assert client.put(test,json=data).status_code==409
+        assert client.put(live,json=data).status_code==409
+        production={**data,"provider_application_id":"33333333-3333-4333-8333-333333333333",
+            "authentication":"legacy","digest_secret":None}
+        r=client.put(live,json=production)
+        assert r.status_code==200,r.text
+        assert r.json()["provider_mode"]=="Live" and r.json()["state"]=="staged"
+        assert all(r.json()[k] is False for k in ("provider_certified","dispatch_enabled","posting_enabled","live_enabled"))
+        assert client.post(live+"/revoke",json={"expected_version":1}).json()["version"]==2
+        assert client.put(live,json=production).status_code==409
+        assert client.put(live,json={**production,"expected_version":2}).json()["version"]==3
+        assert client.get(test).json()["version"]==1
+        with Session(engine) as db:
+            rows=db.scalars(select(IVeriEnvironmentProfile)).all()
+            assert len(rows)==2
+            assert all("report-secret" not in x.ciphertext for x in rows)
+            for model in (ProviderConfiguration,GatewayProviderConfiguration,JournalEntry):
+                assert db.scalar(select(func.count()).select_from(model))==0
+            a=db.get(IVeriEnvironmentProfile,aid)
+            b=db.get(IVeriEnvironmentProfile,bid)
+            a.ciphertext=b.ciphertext
+            db.commit()
+        assert client.get(test).json()["configuration_valid"] is False
+    engine.dispose()
