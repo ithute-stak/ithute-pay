@@ -359,14 +359,9 @@ def list_card_drafts(merchant_id: str, db: Session = Depends(get_db),
             "drafts": [{**payload(row), "application_name": name} for row, name in rows[:100]]}
 
 
-@router.get("/merchants/{merchant_id}/iveri/settlement-cases")
-def list_card_settlement_cases(merchant_id: str, db: Session = Depends(get_db),
-                               user: User = Depends(get_current_active_user)):
-    """Cookie-authenticated financial rehearsal reports, no API key in browser."""
+def _financial_reporting_access(db, user, merchant_id):
+    """Shared browser reporting authorization, independent of payment API keys."""
     from datetime import datetime, timezone
-    from fastapi.responses import JSONResponse
-    from database.models import IVeriSettlementCase
-    from providers.iveri.settlement_cases import case_payload
     _allowed_tenant(db, user, merchant_id)
     membership = db.scalar(select(TenantUserMembership).where(
         TenantUserMembership.user_id == user.id,
@@ -384,6 +379,15 @@ def list_card_settlement_cases(merchant_id: str, db: Session = Depends(get_db),
             or (contract.effective_at is not None and utc(contract.effective_at) > now)
             or (contract.expires_at is not None and utc(contract.expires_at) <= now)):
         raise HTTPException(403, "Financial reporting access unavailable")
+
+
+@router.get("/merchants/{merchant_id}/iveri/settlement-cases")
+def list_card_settlement_cases(merchant_id: str, db: Session = Depends(get_db),
+                               user: User = Depends(get_current_active_user)):
+    from fastapi.responses import JSONResponse
+    from database.models import IVeriSettlementCase
+    from providers.iveri.settlement_cases import case_payload
+    _financial_reporting_access(db, user, merchant_id)
     rows = db.execute(select(IVeriSettlementCase, Application.name)
         .join(Application, Application.id == IVeriSettlementCase.application_id)
         .where(Application.merchant_id == merchant_id, Application.environment == "test",
