@@ -21,7 +21,7 @@ def upgrade():
             sa.Column("created_at",sa.DateTime(timezone=True),nullable=False),
             sa.Column("updated_at",sa.DateTime(timezone=True),nullable=False),
             sa.CheckConstraint("source = 'offline_fixture'",name="ck_iveri_command_claim_source"),
-            sa.CheckConstraint("(state = 'claimed' AND outcome IS NULL AND result_code IS NULL) OR (state = 'observed' AND outcome IN ('reported_approved','review_required','unknown','correlation_mismatch'))",name="ck_iveri_command_claim_state"))
+            sa.CheckConstraint("(state = 'claimed' AND outcome IS NULL AND result_code IS NULL) OR (state = 'observed' AND outcome IS NOT NULL AND outcome IN ('reported_approved','review_required','unknown','correlation_mismatch'))",name="ck_iveri_command_claim_state"))
     i=sa.inspect(op.get_bind())
     cols={c["name"]:c for c in i.get_columns(TABLE)}
     if (set(cols)!={"attempt_id","packet_sha256","claim_id","source","state","outcome","result_code","created_at","updated_at"}
