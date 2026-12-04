@@ -122,7 +122,10 @@ def test_admin_credential_lifecycle(monkeypatch):
         assert assessment["release_decision"]=="no_go"
         assert all(assessment[k] is False for k in ("provider_certified","test_transaction_authorized","dispatch_enabled","posting_enabled","live_enabled"))
         blockers={b["requirement"]:b for b in assessment["external_blockers"]}
-        assert len(blockers)==12 and all(b["externally_verified"] is False for b in blockers.values())
+        assert len(blockers)==16 and all(b["externally_verified"] is False for b in blockers.values())
+        for requirement in ("acquirer_3ds_and_card_not_present_policy","pci_dss_and_incident_response_assessment",
+                "transaction_retention_and_dispute_controls","lesotho_multi_merchant_acquiring_authority"):
+            assert blockers[requirement]["internal_state"]=="external_assessment_required"
         assert blockers["lsl_currency_support"]["internal_state"]=="internally_reviewed_only"
         assert all(v not in release.text for v in data.values())
         with Session(engine) as db:
