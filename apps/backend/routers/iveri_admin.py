@@ -484,3 +484,15 @@ def sandbox_transaction_suite_history(merchant_id: str, application_id: str, env
     return {"source":"offline_fixture","environment":"sandbox","history":history,
         "network_request_sent":False,"provider_certified":False,"execution_authorized":False,
         "dispatch_enabled":False,"posting_enabled":False,"live_enabled":False}
+
+
+@router.get(PROFILE_PATH+"/operations")
+def environment_operations(merchant_id: str, application_id: str, environment: profiles.Environment,
+                           db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    from providers.iveri.operations_monitor import operational_snapshot
+    try:
+        return operational_snapshot(db,merchant_id=merchant_id,application_id=application_id,environment=environment)
+    except LookupError:
+        raise HTTPException(404,"Application unavailable") from None
+    except ValueError:
+        raise HTTPException(409,"Operational snapshot unavailable") from None
