@@ -88,3 +88,6 @@ api_router.include_router(iveri_settlements_router)
 
 from routers.iveri_commissions import router as iveri_commissions_router
 api_router.include_router(iveri_commissions_router)
+
+from routers.iveri_billing import router as iveri_billing_router
+api_router.include_router(iveri_billing_router)
