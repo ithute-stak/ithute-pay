@@ -1,6 +1,8 @@
 """Administrative configuration only. Does not enable routing or issue API keys."""
 from uuid import UUID
 from decimal import Decimal
+from datetime import datetime, timezone
+from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
@@ -12,7 +14,8 @@ from database.config.config import settings
 from database.models import Application, Merchant, ProviderConfiguration, User
 from database.session import get_db
 from routers.merchant_network_admin import _network_admin
-from providers.iveri.credential_binding import seal_credentials
+from providers.iveri.credential_binding import seal_credentials, open_credentials, credential_revision
+from database.models.iveri import IVeriCertificationRecord
 from services.audit import write_audit
 from providers.iveri.config import IVeriTestConfig
 from providers.iveri.authentication import DigestCredentials
@@ -152,3 +155,91 @@ def readiness(merchant_id: str, application_id: str, db: Session = Depends(get_d
     from providers.iveri.readiness import sandbox_readiness
     _application(db, merchant_id, application_id)
     return sandbox_readiness(db, merchant_id=merchant_id, application_id=application_id)
+
+
+Requirement = Literal["acquirer_merchant_agreement","lsl_currency_support","digest_header_contract",
+    "provider_test_credentials_validity","provider_callback_authentication","provider_fee_schedule",
+    "sandbox_end_to_end_certification"]
+
+
+class CertificationSubmission(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    requirement: Requirement
+    evidence_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class CertificationReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["reviewed","rejected"]
+
+
+def _cert_revision(db, merchant_id, application_id):
+    _application(db, merchant_id, application_id)
+    row = _configuration(db, merchant_id, application_id)
+    if not row or not row.api_key_ciphertext or row.environment != "sandbox" or row.mode != "disabled" or row.enabled:
+        raise HTTPException(409, "Disabled scoped test configuration required")
+    try:
+        open_credentials(row.api_key_ciphertext, merchant_id=merchant_id, application_id=application_id)
+        return credential_revision(row.api_key_ciphertext)
+    except ValueError:
+        raise HTTPException(409, "Invalid test configuration") from None
+
+
+def _cert_payload(row, revision):
+    return {"id":row.id,"requirement":row.requirement,"evidence_sha256":row.evidence_sha256,
+        "status":row.status,"current_revision":row.credential_revision == revision,
+        "provider_certified":False,"dispatch_enabled":False,"posting_enabled":False}
+
+
+CERT_PATH = "/merchants/{merchant_id}/applications/{application_id}/certification"
+
+
+@router.get(CERT_PATH)
+def certification_records(merchant_id: str, application_id: str, db: Session = Depends(get_db),
+                          user: User = Depends(_network_admin)):
+    revision = _cert_revision(db,merchant_id,application_id)
+    rows = db.scalars(select(IVeriCertificationRecord).where(
+        IVeriCertificationRecord.application_id == application_id
+    ).order_by(IVeriCertificationRecord.created_at.desc(),IVeriCertificationRecord.id).limit(100))
+    return [_cert_payload(row,revision) for row in rows]
+
+
+@router.post(CERT_PATH,status_code=201)
+def submit_certification(merchant_id: str, application_id: str, data: CertificationSubmission,
+                         db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    revision = _cert_revision(db,merchant_id,application_id)
+    model = IVeriCertificationRecord
+    if db.scalar(select(model).where(model.application_id == application_id,
+        model.credential_revision == revision, model.requirement == data.requirement,
+        model.evidence_sha256 == data.evidence_sha256)):
+        raise HTTPException(409,"Evidence already submitted")
+    row = model(application_id=application_id,credential_revision=revision,
+        requirement=data.requirement,evidence_sha256=data.evidence_sha256,
+        submitted_by=str(user.id),status="submitted")
+    db.add(row); db.flush()
+    write_audit(db,actor_type="user",actor_id=str(user.id),action="iveri.certification.submitted",
+        resource_type="iveri_certification",resource_id=row.id,merchant_id=merchant_id,
+        metadata={"requirement":row.requirement})
+    db.commit()
+    return _cert_payload(row,revision)
+
+
+@router.post(CERT_PATH+"/{record_id}/review")
+def review_certification(merchant_id: str, application_id: str, record_id: str, data: CertificationReview,
+                         db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    revision = _cert_revision(db,merchant_id,application_id)
+    row = db.scalar(select(IVeriCertificationRecord).where(
+        IVeriCertificationRecord.id == record_id,
+        IVeriCertificationRecord.application_id == application_id).with_for_update())
+    if row is None:
+        raise HTTPException(404,"Evidence not found")
+    if row.status != "submitted" or row.submitted_by == str(user.id) or row.credential_revision != revision:
+        raise HTTPException(409,"Independent review of current evidence required")
+    row.status = data.decision
+    row.reviewed_by = str(user.id)
+    row.reviewed_at = datetime.now(timezone.utc)
+    write_audit(db,actor_type="user",actor_id=str(user.id),action="iveri.certification.reviewed",
+        resource_type="iveri_certification",resource_id=row.id,merchant_id=merchant_id,
+        metadata={"decision":data.decision})
+    db.commit()
+    return _cert_payload(row,revision)
