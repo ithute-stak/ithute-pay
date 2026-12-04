@@ -109,3 +109,22 @@ class IVeriAgreement(Base, TimestampMixin):
         CheckConstraint("card_rate BETWEEN 0 AND 100 AND recurring_rate BETWEEN 0 AND 100 AND batch_rate BETWEEN 0 AND 100 AND pos_rate BETWEEN 0 AND 100 AND refund_fee >= 0",name="ck_iveri_agreement_rates"),
         CheckConstraint("(status = 'draft' AND approved_by IS NULL AND approved_at IS NULL) OR (status IN ('approved','retired') AND approved_by IS NOT NULL AND approved_at IS NOT NULL AND approved_by <> proposed_by)",name="ck_iveri_agreement_approval"),
     )
+
+
+class IVeriCertificationRecord(Base, TimestampMixin):
+    """Internal review record, not provider authorization."""
+    __tablename__ = "iveri_certification_records"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_str)
+    application_id: Mapped[str] = mapped_column(ForeignKey("applications.id"), nullable=False)
+    credential_revision: Mapped[str] = mapped_column(String(64), nullable=False)
+    requirement: Mapped[str] = mapped_column(String(64), nullable=False)
+    evidence_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    submitted_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    reviewed_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="submitted")
+    __table_args__ = (
+        UniqueConstraint("application_id","credential_revision","requirement","evidence_sha256",name="uq_iveri_cert_evidence"),
+        CheckConstraint("status IN ('submitted','reviewed','rejected')",name="ck_iveri_cert_status"),
+        CheckConstraint("(status = 'submitted' AND reviewed_by IS NULL AND reviewed_at IS NULL) OR (status IN ('reviewed','rejected') AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL AND reviewed_by <> submitted_by)",name="ck_iveri_cert_review"),
+    )
