@@ -121,6 +121,17 @@ async def get_merchant_context(
     merchant = db.get(Merchant, application.merchant_id)
     if not merchant or merchant.status != 'active':
         raise HTTPException(status_code=401, detail='Merchant inactive')
+    # Dedicated discovery keys must never inherit legacy unrestricted payment
+    # access. Keep this new scope exclusive to the read-only endpoint.
+    discovery_scope = 'payments:capabilities:read'
+    discovery_route = ('GET', '/api/v1/payments/capabilities')
+    route = (request.method.upper(), request.url.path)
+    scopes = set(key.scopes or [])
+    if discovery_scope in scopes:
+        if scopes != {discovery_scope} or route != discovery_route:
+            raise HTTPException(status_code=403, detail='Discovery key is read-only')
+        if application.environment != 'test' or not token.startswith('ipb_test_'):
+            raise HTTPException(status_code=403, detail='Discovery requires a test application')
     # Tenant API credentials have a separate fail-closed policy. Legacy
     # merchant applications without a tenant contract retain existing behavior.
     tenant = db.scalar(select(TenantMerchantContract).where(
@@ -150,9 +161,17 @@ async def get_merchant_context(
             if application.environment != 'test' or not token.startswith('ipb_test_'):
                 raise HTTPException(status_code=403, detail='Tenant live credentials are not enabled')
             allowed_reads = {
+                discovery_route: discovery_scope,
                 ('GET', '/api/v1/developer/events'): 'events:read',
                 ('GET', '/api/v1/developer/webhook-endpoints'): 'webhooks:read',
             }
+            if route == discovery_route:
+                now = datetime.now(timezone.utc)
+                def utc(value):
+                    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+                if (tenant.effective_at is not None and utc(tenant.effective_at) > now
+                        or tenant.expires_at is not None and utc(tenant.expires_at) <= now):
+                    raise HTTPException(status_code=403, detail='Tenant contract not effective')
             required = allowed_reads.get(route)
             if required is None or '*' in scopes or not scopes or required not in scopes:
                 raise HTTPException(status_code=403, detail='Tenant API action is not authorized')
