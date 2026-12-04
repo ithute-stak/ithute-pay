@@ -1,4 +1,6 @@
 import pytest
+from services.card_installments import plan_installment, reserve_installment, cancel_installment
+from services.card_due_worker import discover_due, prepare_due
 from datetime import date
 from database.schemas.collections import CollectionRequest
 from services.collection_drafts import create_collection_draft
@@ -51,7 +53,28 @@ def test_token_security(monkeypatch):
         assert inspect_consent_fixture(db,**inspection)["consent_verified"] is False
         with pytest.raises(ValueError):
             inspect_consent_fixture(db,**{**inspection,"due_on":date(2028,1,1)})
+        terms=dict(**args,consent_id=consent.id,due_on=date(2026,12,4),amount_minor=1000)
+        installment=plan_installment(db,**terms)
+        assert plan_installment(db,**terms).id==installment.id
+        with pytest.raises(ValueError):
+            plan_installment(db,**{**terms,"due_on":date(2026,12,5)})
+        with pytest.raises(ValueError):
+            plan_installment(db,**{**terms,"amount_minor":1001})
+        future=plan_installment(db,**{**terms,"due_on":date(2027,1,4)})
+        assert discover_due(db,**scope,today=date(2026,12,3))==[]
+        result=prepare_due(db,**scope,today=date(2026,12,4))
+        assert result["execution_authorized"] is False
+        assert result["items"][0]["state"]=="reserved"
+        assert len(result["items"])==1
+        assert prepare_due(db,**scope,today=date(2026,12,4))["items"]==[]
+        assert future.state=="planned"
+        with pytest.raises(ValueError):
+            reserve_installment(db,**scope,installment_id=installment.id,draft_id=draft.id,
+                today=date(2026,12,4),expected_version=0)
+        cancel_installment(db,**args,installment_id=installment.id,expected_version=1)
+        assert installment.state=="cancelled"
         revoke_consent_fixture(db,**args,consent_id=consent.id,expected_version=0)
+        assert discover_due(db,**scope,today=date(2027,1,4))==[]
         with pytest.raises(ValueError):
             inspect_consent_fixture(db,**inspection)
         assert token.transaction_index not in row.ciphertext
