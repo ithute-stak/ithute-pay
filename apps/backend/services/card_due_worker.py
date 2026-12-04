@@ -44,9 +44,9 @@ def prepare_due(db, *, merchant_id, application_id, today, limit=100):
                 draft=create_collection_draft(db,**scope,key=reference,request=request)
                 row=reserve_installment(db,**scope,installment_id=iid,draft_id=draft.id,
                     today=today,expected_version=version)
-                result={"installment_id":iid,"draft_id":row.draft_id,"state":"reserved"}
+                result={"installment_id":iid,"draft_id":row.draft_id,"amount_minor":minor,"state":"reserved"}
             results.append(result)
         except ValueError:
-            results.append({"installment_id":iid,"state":"blocked"})
+            results.append({"installment_id":iid,"amount_minor":minor,"state":"blocked"})
     return {"items":results,"dispatch_enabled":False,"posting_enabled":False,
             "execution_authorized":False}
