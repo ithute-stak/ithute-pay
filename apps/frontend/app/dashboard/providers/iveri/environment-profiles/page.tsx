@@ -81,12 +81,33 @@ function validRehearsal(value:RehearsalResult,profile:Summary){
     value.live_enabled===false && typeof value.observed_at==="string" && Number.isFinite(Date.parse(value.observed_at)) &&
     typeof value.audit_id==="string";
 }
+const suiteScenarios=["debit_approved","debit_declined","debit_timeout","status_mismatch","authorisation_envelope","refund_plan","excess_refund_block","authorisation_reversal_plan","void_plan","recurring_plan","revoked_mandate_block"];
+type SuiteRow={scenario:string;observed:string;expected:string;passed:boolean};
+type SuiteSafety={source:"offline_fixture";environment:"sandbox";network_request_sent:false;provider_certified:false;execution_authorized:false;dispatch_enabled:false;posting_enabled:false;live_enabled:false};
+type SuiteHistoryRow={audit_id:string;observed_at:string;passed:number;total:number;suite_version:1};
+type SuiteReport=SuiteSafety & SuiteHistoryRow & {currency:"LSL";fixture_amount_minor:2000;results:SuiteRow[]};
+function safeSuite(value:SuiteSafety){
+  return !!value&&value.source==="offline_fixture"&&value.environment==="sandbox"&&value.network_request_sent===false&&
+    value.provider_certified===false&&value.execution_authorized===false&&value.dispatch_enabled===false&&value.posting_enabled===false&&value.live_enabled===false;
+}
+function validHistoryRow(row:SuiteHistoryRow){
+  return !!row&&row.suite_version===1&&row.total===suiteScenarios.length&&Number.isInteger(row.passed)&&row.passed>=0&&row.passed<=row.total&&
+    typeof row.audit_id==="string"&&typeof row.observed_at==="string"&&Number.isFinite(Date.parse(row.observed_at));
+}
+function validSuite(report:SuiteReport){
+  return safeSuite(report)&&validHistoryRow(report)&&report.currency==="LSL"&&report.fixture_amount_minor===2000&&
+    Array.isArray(report.results)&&report.results.length===suiteScenarios.length&&
+    report.results.every((r,i)=>!!r&&r.scenario===suiteScenarios[i]&&typeof r.expected==="string"&&typeof r.observed==="string"&&
+      typeof r.passed==="boolean"&&r.passed===(r.expected===r.observed))&&report.results.filter(r=>r.passed).length===report.passed;
+}
 function EnvironmentPanel({ environment }: { environment: Environment }) {
   const [merchant,setMerchant] = useState("");
   const [application,setApplication] = useState("");
   const [summary,setSummary] = useState<Summary|null>(null);
   const [transport,setTransport] = useState<TransportResult|null>(null);
   const [rehearsal,setRehearsal] = useState<RehearsalResult|null>(null);
+  const [suite,setSuite] = useState<SuiteReport|null>(null);
+  const [history,setHistory] = useState<SuiteHistoryRow[]|null>(null);
   const [busy,setBusy] = useState(false);
   const [message,setMessage] = useState("");
   const [authentication,setAuthentication] = useState<"legacy"|"digest">("digest");
@@ -100,7 +121,7 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
     setReporting(false);
   }
   function clearScope() {
-    setSummary(null); setTransport(null); setRehearsal(null); setMessage(""); clearForm();
+    setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
   }
   async function run(action: "load" | "save" | "revoke", values?: FormData) {
     if (!scoped || inFlight.current || (action !== "load" && !summary)) return;
@@ -180,6 +201,32 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
     }catch{setSummary(null);setMessage("Authentication rehearsal unavailable. Reload profile status.");}
     finally{setBusy(false);inFlight.current=false;}
   }
+  async function runSuite(action:"run"|"history"){
+    if(environment!=="sandbox"||!scoped||inFlight.current)return;
+    inFlight.current=true;setBusy(true);setMessage("");
+    if(action==="run")setSuite(null);
+    setHistory(null);
+    try{
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
+        "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/sandbox/transaction-suite";
+      const response=await fetch(url,{method:action==="run"?"POST":"GET",credentials:"include",cache:"no-store",
+        headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},
+        body:action==="run"?JSON.stringify({confirm_synthetic_only:true}):undefined});
+      if(!response.ok){setMessage("Synthetic suite operation rejected. Verify active test application and administrator access.");return;}
+      if(action==="run"){
+        const report:SuiteReport=await response.json();
+        if(!validSuite(report)){setMessage("Unexpected synthetic suite response.");return;}
+        setSuite(report);setMessage("Synthetic transaction suite completed. No provider transaction occurred.");
+      }else{
+        const data:SuiteSafety & {history:SuiteHistoryRow[]}=await response.json();
+        if(!safeSuite(data)||!Array.isArray(data.history)||data.history.length>20||!data.history.every(validHistoryRow)){
+          setMessage("Unexpected synthetic suite history.");return;
+        }
+        setHistory(data.history);
+      }
+    }catch{setMessage("Synthetic suite operation unavailable.");}
+    finally{setBusy(false);inFlight.current=false;}
+  }
   function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     if(!summary)return;
@@ -199,6 +246,22 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
       <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void run("load")}>Load profile status</button>
       <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void testTransport()}>Test gateway HTTPS</button>
     </div>
+    {environment==="sandbox"&&<section className="rounded-xl border border-border p-4 space-y-3" aria-label="Synthetic sandbox transaction testing">
+      <h3 className="font-semibold">Synthetic transaction testing</h3>
+      <p className="text-sm text-muted-foreground">Eleven fixed offline scenarios using synthetic tokens and LSL 20.00 fixture principal. No bank credentials, customer cards, ledger posting or real payments. Authorisation, cancellation and recurring cases check local request planning only.</p>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void runSuite("run")}>Run synthetic suite</button>
+        <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void runSuite("history")}>Load test history</button>
+      </div>
+      {suite&&<div className="space-y-2" role="status">
+        <p className="font-semibold">{suite.passed}/{suite.total} local scenarios passed</p>
+        <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="border-b border-border"><th className="p-2">Scenario</th><th className="p-2">Expected</th><th className="p-2">Observed</th><th className="p-2">Result</th></tr></thead><tbody>{suite.results.map(row=><tr key={row.scenario} className="border-b border-border"><td className="p-2 capitalize">{row.scenario.replaceAll("_"," ")}</td><td className="p-2">{row.expected.replaceAll("_"," ")}</td><td className="p-2">{row.observed.replaceAll("_"," ")}</td><td className="p-2 font-medium">{row.passed?"Passed locally":"Failed"}</td></tr>)}</tbody></table></div>
+        <p className="text-xs break-all text-muted-foreground">Audit reference: {suite.audit_id} · No provider certification.</p>
+      </div>}
+      {history&&<div className="space-y-2"><h4 className="text-sm font-semibold">Recent synthetic runs</h4>
+        {history.length===0?<p className="text-sm">No test history.</p>:<div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr><th className="p-2">Observed</th><th className="p-2">Passed</th><th className="p-2">Audit reference</th></tr></thead><tbody>{history.map(row=><tr key={row.audit_id} className="border-t border-border"><td className="p-2">{new Date(row.observed_at).toLocaleString()}</td><td className="p-2">{row.passed}/{row.total}</td><td className="p-2 break-all">{row.audit_id}</td></tr>)}</tbody></table></div>}
+      </div>}
+    </section>}
     {transport&&<section className="rounded-xl border border-border p-4 space-y-2" aria-label="Gateway transport diagnostic">
       <h3 className="text-sm font-semibold">{transport.transport_reachable?"HTTPS reachable":"HTTPS unavailable"}</h3>
       <p className="text-sm">{transport.endpoint} · HEAD{transport.http_status!==null?" · HTTP "+transport.http_status:""}</p>
