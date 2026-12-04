@@ -1,0 +1,93 @@
+from datetime import datetime, timezone, timedelta
+from fastapi import FastAPI, Depends
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select, func
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+from database.base import Base
+from database.config.config import settings
+from database.models import Merchant, Application, ApiKey, CollectionDraft, PaymentIntent, JournalEntry
+from database.models.tenancy import TenantMerchantContract
+from database.session import get_db
+from core.access_control import merchant_context
+from services.security_service import sha256_text
+from routers.collections import router
+
+SCOPE="payments:collections:test"
+
+
+def test_collection_api_real_authentication(monkeypatch):
+    monkeypatch.setattr(settings,"API_SIGNATURE_REQUIRED_BY_DEFAULT",False)
+    engine=create_engine("sqlite://",poolclass=StaticPool,connect_args={"check_same_thread":False})
+    Base.metadata.create_all(engine)
+    tokens=["ipb_test_"+c*40 for c in ("a","b","c")]
+    with Session(engine) as db:
+        master=Merchant(name="Master",slug="collection-master")
+        tenant=Merchant(name="Tenant",slug="collection-tenant")
+        db.add_all([master,tenant]);db.flush()
+        apps=[Application(merchant_id=tenant.id,name=str(i),environment="test") for i in range(3)]
+        db.add_all(apps);db.flush()
+        keys=[ApiKey(application_id=a.id,prefix=t[:16],secret_hash=sha256_text(t),last4=t[-4:],
+            scopes=[SCOPE] if i<2 else ["payments:capabilities:read"]) for i,(a,t) in enumerate(zip(apps,tokens))]
+        contract=TenantMerchantContract(master_merchant_id=master.id,tenant_merchant_id=tenant.id,
+            status="approved",kyc_status="verified",custody_mode="own_shortcode")
+        db.add_all([*keys,contract]);db.commit()
+        kid,cid,aid=keys[0].id,contract.id,apps[0].id
+    api=FastAPI()
+    api.include_router(router,prefix="/api/v1")
+    @api.post("/api/v1/payment-intents")
+    def execution(ctx=Depends(merchant_context)):
+        raise AssertionError("Rehearsal credential reached execution")
+    def session():
+        with Session(engine) as db:
+            yield db
+    api.dependency_overrides[get_db]=session
+    url="/api/v1/payments/collections"
+    headers=[{"Authorization":"Bearer "+t,"Idempotency-Key":"key-001"} for t in tokens]
+    data={"amount":"2000.00","reference":"repayment-001",
+          "instrument":{"type":"card","payment_token":"tok_"+"a"*24}}
+    with TestClient(api) as client:
+        assert client.get(url).status_code==401
+        assert client.get(url,headers=headers[2]).status_code==403
+        assert client.post("/api/v1/payment-intents",headers=headers[0]).status_code==403
+        r=client.post(url,json=data,headers=headers[0])
+        assert r.status_code==200,r.text
+        row=r.json()
+        assert r.headers["cache-control"]=="no-store"
+        assert row["dispatch_enabled"] is False and row["posting_enabled"] is False
+        assert data["instrument"]["payment_token"] not in r.text
+        assert client.post(url,json=data,headers=headers[0]).json()==row
+        assert client.post(url,json={**data,"amount":"2001"},headers=headers[0]).status_code==409
+        path=url+"/"+row["id"]
+        assert client.get(path,headers=headers[1]).status_code==404
+        assert client.get(url,headers=headers[1]).json()==[]
+        assert client.post(path+"/cancel",json={"version":0},headers=headers[1]).status_code==404
+        assert client.get(url,headers=headers[0]).json()==[row]
+        invalid=client.post(url,json={**data,"instrument":{**data["instrument"],"cvv":"sensitive-fixture"}},headers=headers[0])
+        assert invalid.status_code==422 and "sensitive-fixture" not in invalid.text
+        assert client.post(path+"/cancel",json={"version":0},headers=headers[0]).json()["state"]=="cancelled"
+        assert client.post(path+"/cancel",json={"version":0},headers=headers[0]).status_code==409
+        assert client.post(url,json=data,headers=headers[0]).json()["state"]=="cancelled"
+        with Session(engine) as db:
+            assert db.scalar(select(func.count()).select_from(CollectionDraft))==1
+            assert db.scalar(select(func.count()).select_from(PaymentIntent))==0
+            assert db.scalar(select(func.count()).select_from(JournalEntry))==0
+            db.get(TenantMerchantContract,cid).expires_at=datetime.now(timezone.utc)-timedelta(days=1)
+            db.commit()
+        assert client.get(url,headers=headers[0]).status_code==403
+        with Session(engine) as db:
+            db.get(TenantMerchantContract,cid).expires_at=None
+            db.get(ApiKey,kid).scopes=[SCOPE,"*"]
+            db.commit()
+        assert client.get(url,headers=headers[0]).status_code==403
+        with Session(engine) as db:
+            db.get(ApiKey,kid).scopes=[SCOPE]
+            db.get(Application,aid).status="inactive"
+            db.commit()
+        assert client.get(url,headers=headers[0]).status_code==401
+        with Session(engine) as db:
+            db.get(Application,aid).status="active"
+            db.get(ApiKey,kid).revoked_at=datetime.now(timezone.utc)
+            db.commit()
+        assert client.get(url,headers=headers[0]).status_code==401
+    engine.dispose()
