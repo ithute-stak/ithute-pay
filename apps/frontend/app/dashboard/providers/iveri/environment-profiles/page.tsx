@@ -106,6 +106,8 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
   const [summary,setSummary] = useState<Summary|null>(null);
   const [transport,setTransport] = useState<TransportResult|null>(null);
   const [rehearsal,setRehearsal] = useState<RehearsalResult|null>(null);
+  const [gatewayReference,setGatewayReference] = useState("");
+  const [gatewayEvidence,setGatewayEvidence] = useState<{outcome:string;http_status:number|null;audit_id:string}|null>(null);
   const [suite,setSuite] = useState<SuiteReport|null>(null);
   const [history,setHistory] = useState<SuiteHistoryRow[]|null>(null);
   const [busy,setBusy] = useState(false);
@@ -121,11 +123,11 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
     setReporting(false);
   }
   function clearScope() {
-    setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
+    setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
   }
   async function run(action: "load" | "save" | "revoke", values?: FormData) {
     if (!scoped || inFlight.current || (action !== "load" && !summary)) return;
-    inFlight.current=true; setBusy(true); setMessage(""); setRehearsal(null);
+    inFlight.current=true; setBusy(true); setMessage(""); setRehearsal(null); setGatewayReference(""); setGatewayEvidence(null);
     const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
       "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/"+environment;
     try {
@@ -200,6 +202,34 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
       setRehearsal(data);setMessage("Offline rehearsal passed. Nedbank authentication remains unverified.");
     }catch{setSummary(null);setMessage("Authentication rehearsal unavailable. Reload profile status.");}
     finally{setBusy(false);inFlight.current=false;}
+  }
+  async function gatewayEnquiry(){
+    if(environment!=="sandbox"||!summary?.configuration_valid||summary.state!=="staged"||
+       summary.authentication!=="legacy"||!scoped||inFlight.current||!/^[A-Za-z0-9_.-]{1,64}$/.test(gatewayReference))return;
+    if(!window.confirm("Confirm Nedbank has approved this Test application, legacy authentication and the supplied test transaction reference. Send a single read-only status enquiry? No payment will be executed."))return;
+    inFlight.current=true;setBusy(true);setGatewayEvidence(null);setMessage("");
+    try{
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
+        "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/sandbox/gateway-enquiry";
+      const response=await fetch(url,{method:"POST",credentials:"include",cache:"no-store",
+        headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},
+        body:JSON.stringify({expected_version:summary.version,reference:gatewayReference,
+          confirm_acquirer_test_application:true,confirm_legacy_authentication:true,confirm_readonly_only:true})});
+      if(!response.ok){setMessage(response.status===429?"Gateway enquiry cooldown.":"Gateway enquiry rejected. Verify administrator opt-in and current legacy sandbox configuration.");return;}
+      const data=await response.json();
+      if(!data||data.schema_version!==1||data.source!=="sandbox_readonly_gateway_enquiry"||data.environment!=="sandbox"||
+         data.profile_version!==summary.version||data.authentication!=="legacy"||data.command!=="TransactionStatus"||
+         !["correlated_test_response","http_review_required","response_review_required","transport_unavailable"].includes(data.outcome)||
+         data.correlated_response!==(data.outcome==="correlated_test_response")||
+         (data.http_status!==null&&(!Number.isInteger(data.http_status)||data.http_status<200||data.http_status>599))||
+         (data.correlated_response&&data.http_status!==200)||typeof data.audit_id!=="string"||
+         [data.authentication_verified,data.provider_certified,data.payment_verified,data.execution_authorized,
+          data.dispatch_enabled,data.posting_enabled,data.live_enabled].some(v=>v!==false)){
+        setMessage("Unexpected gateway evidence. No authorization inferred.");return;
+      }
+      setGatewayEvidence({outcome:data.outcome,http_status:data.http_status,audit_id:data.audit_id});
+    }catch{setMessage("Gateway enquiry outcome unavailable. Do not infer payment success.");}
+    finally{setGatewayReference("");setBusy(false);inFlight.current=false;}
   }
   async function runSuite(action:"run"|"history"){
     if(environment!=="sandbox"||!scoped||inFlight.current)return;
@@ -300,6 +330,13 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
           <p>Bank authentication: unverified. Network request: not sent.</p>
           <p className="text-xs break-all text-muted-foreground">Audit reference: {rehearsal.audit_id}</p>
         </div>}
+      </section>}
+      {environment==="sandbox"&&<section className="rounded-xl border border-border p-4 space-y-3">
+        <h3 className="text-sm font-semibold">Acquirer-approved read-only gateway enquiry</h3>
+        <p className="text-sm text-muted-foreground">Requires server opt-in, a valid legacy sandbox profile and a bank-approved test reference. This is a real read-only network request, not a debit or proof of authentication. Digest profiles are not supported by this action.</p>
+        <label className="text-sm font-medium">Approved test transaction reference<input className={field} value={gatewayReference} maxLength={64} autoComplete="off" disabled={busy} onChange={e=>{setGatewayReference(e.target.value);setGatewayEvidence(null);}}/></label>
+        <button type="button" className={button} disabled={busy||!summary.configuration_valid||summary.authentication!=="legacy"||summary.state!=="staged"||!/^[A-Za-z0-9_.-]{1,64}$/.test(gatewayReference)} onClick={()=>void gatewayEnquiry()}>Send approved read-only enquiry</button>
+        {gatewayEvidence&&<div role="status" className="space-y-1 text-sm"><p>{gatewayEvidence.outcome.replaceAll("_"," ")}{gatewayEvidence.http_status!==null?" · HTTP "+gatewayEvidence.http_status:""}</p><p>Payment verification and provider certification remain unverified.</p><p className="text-xs break-all">Audit: {gatewayEvidence.audit_id}</p></div>}
       </section>}
       <form ref={form} onSubmit={submit} autoComplete="off" className="space-y-4">
         <fieldset disabled={busy} className="space-y-4">
