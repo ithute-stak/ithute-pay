@@ -56,3 +56,20 @@ def test_response_correlation_and_token_chain_evidence():
         assert classify_debit(request, bad).outcome == "unknown"
     response["Transaction"]["Result"] = {"Status": "-1", "Code": "1"}
     assert classify_debit(request, response).outcome == "review_required"
+
+
+def test_minor_units_ignore_low_decimal_context():
+    from decimal import localcontext
+    with localcontext() as ctx:
+        ctx.prec=6
+        assert minor_units(Decimal("99999999.99"))=="9999999999"
+        with pytest.raises(ValueError):
+            minor_units(Decimal("99999999.991"))
+
+
+def test_invalid_provider_status_is_unknown():
+    request=fixture()
+    response={"Version":"2.0","Direction":"Response","Transaction":{
+        **request["Transaction"],"RequestID":CERT,"TransactionIndex":NEXT,
+        "Result":{"Status":"unexpected","Code":"0"}}}
+    assert classify_debit(request,response).outcome=="unknown"
