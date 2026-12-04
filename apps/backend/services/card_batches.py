@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from database.models import CardBatch, CardBatchItem
 from .collection_drafts import _scope
-from .card_due_worker import prepare_due
+from .card_due_worker import prepare_due, lock_due_application
 
 
 def batch_payload(db, row):
@@ -33,8 +33,7 @@ def prepare_batch_run(db, *, merchant_id, application_id, key, today, limit=100)
     if (not isinstance(key,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",key)
             or type(today) is not date or type(limit) is not int or not 1<=limit<=200):
         raise ValueError("Invalid batch identity or bounds")
-    if db.scalar(_scope(merchant_id,application_id)) is None:
-        raise ValueError("Unavailable test application")
+    lock_due_application(db,merchant_id=merchant_id,application_id=application_id)
     lookup=select(CardBatch).where(CardBatch.application_id==application_id,CardBatch.idempotency_key==key)
     row=db.scalar(lookup)
     if row is None:
