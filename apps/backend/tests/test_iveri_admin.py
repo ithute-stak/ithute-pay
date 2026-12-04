@@ -90,7 +90,26 @@ def test_admin_credential_lifecycle(monkeypatch):
             patch.setattr(settings,"DATA_ENCRYPTION_KEY","")
             no_key = client.get(readiness_url).json()
             assert no_key["local_ready"] is False and no_key["checks"]["dedicated_encryption_key"] == "blocked"
+        cert_url = url + "/certification"
+        evidence = {"requirement":"lsl_currency_support","evidence_sha256":"a"*64}
+        submitted = client.post(cert_url,json=evidence)
+        assert submitted.status_code == 201, submitted.text
+        record = submitted.json()
+        assert record["status"] == "submitted" and record["provider_certified"] is False
+        assert client.post(cert_url,json=evidence).status_code == 409
+        review_url = cert_url + "/" + record["id"] + "/review"
+        assert client.post(review_url,json={"decision":"reviewed"}).status_code == 409
+        actor.id = "independent-reviewer"
+        reviewed = client.post(review_url,json={"decision":"reviewed"})
+        assert reviewed.status_code == 200, reviewed.text
+        assert reviewed.json()["status"] == "reviewed"
+        assert all(reviewed.json()[k] is False for k in ("provider_certified","dispatch_enabled","posting_enabled"))
+        assert client.get(cert_url).json()[0]["current_revision"] is True
+        assert client.put(url,json=data).status_code == 200
+        assert client.get(cert_url).json()[0]["current_revision"] is False
+        assert client.get(readiness_url).json()["external_requirements"]["lsl_currency_support"] == "unverified"
         assert client.delete(url).json()["has_credentials"] is False
+        assert client.post(cert_url,json=evidence).status_code == 409
         revoked = client.get(readiness_url).json()
         assert revoked["local_ready"] is False and revoked["checks"]["scoped_credentials"] == "blocked"
     engine.dispose()
