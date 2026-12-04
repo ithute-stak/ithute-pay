@@ -121,3 +121,30 @@ def transition_loan_fixture(db, *, merchant_id, application_id, hold_id, expecte
             return lifecycle_payload(db,row)
     except IntegrityError:
         raise ValueError("Concurrent lifecycle transition") from None
+
+
+def list_loan_lifecycles(db, *, merchant_id, application_id, limit=100, offset=0):
+    """Bounded administrator view of synthetic holds, with batched event history."""
+    if type(limit) is not int or not 1<=limit<=100 or type(offset) is not int or not 0<=offset<=10000:
+        raise ValueError("Invalid lifecycle page bounds")
+    if db.scalar(_scope(merchant_id,application_id)) is None:
+        raise ValueError("Unavailable test application")
+    rows=db.scalars(select(LoanRepaymentHold).where(LoanRepaymentHold.application_id==application_id)
+        .order_by(LoanRepaymentHold.created_at.desc(),LoanRepaymentHold.id)
+        .offset(offset).limit(limit+1)).all()
+    page=rows[:limit]
+    history={row.id:[] for row in page}
+    if page:
+        for event in db.scalars(select(LoanRepaymentHoldEvent).where(
+                LoanRepaymentHoldEvent.hold_id.in_(list(history))).order_by(
+                LoanRepaymentHoldEvent.hold_id,LoanRepaymentHoldEvent.sequence)):
+            history[event.hold_id].append({"sequence":event.sequence,"event":event.event,"reason":event.reason})
+    items=[]
+    for row in page:
+        events=history[row.id]
+        items.append({**hold_payload(row),"lifecycle_state":events[-1]["event"] if events else "held",
+            "lifecycle_version":len(events),"loan_hold_released":False,"payment_verified":False,
+            "history":events})
+    return {"schema_version":1,"source":"offline_fixture","items":items,
+        "offset":offset,"limit":limit,"has_more":len(rows)>limit,
+        "dispatch_enabled":False,"posting_enabled":False,"live_enabled":False}
