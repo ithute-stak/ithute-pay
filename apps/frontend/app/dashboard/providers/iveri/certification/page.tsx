@@ -15,6 +15,7 @@ const requirements = {
 };
 type Requirement = keyof typeof requirements;
 type Evidence = {id:string; requirement:Requirement; evidence_sha256:string; status:"submitted"|"reviewed"|"rejected"; current_revision:boolean; provider_certified:false; dispatch_enabled:false; posting_enabled:false};
+type Assessment={schema_version:1;release_decision:"no_go";local_configuration_ready:boolean;local_checks:Record<string,"pass"|"blocked">;local_blockers:string[];external_blockers:{requirement:string;internal_state:string;externally_verified:false}[];provider_certified:false;test_transaction_authorized:false;dispatch_enabled:false;posting_enabled:false;live_enabled:false};
 const field="mt-1 h-11 w-full rounded-xl border border-border bg-background px-3 text-sm";
 function csrf(){
   const cookie=document.cookie.split(";").map(x=>x.trim()).find(x=>x.startsWith("ipb_csrf="));
@@ -27,14 +28,15 @@ export default function CertificationPage(){
   const [requirement,setRequirement]=useState<Requirement>("acquirer_merchant_agreement");
   const [digest,setDigest]=useState("");
   const [rows,setRows]=useState<Evidence[]>([]);
+  const [assessment,setAssessment]=useState<Assessment|null>(null);
   const [loaded,setLoaded]=useState(false);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
   const scoped=!!merchant.trim()&&!!application.trim();
-  function reset(){setRows([]);setLoaded(false);setDigest("");setMessage("");}
+  function reset(){setAssessment(null);setRows([]);setLoaded(false);setDigest("");setMessage("");}
   async function run(method:"GET"|"POST", review?:{id:string;decision:"reviewed"|"rejected"}){
     if(!scoped)return;
-    setBusy(true);setMessage("");setRows([]);setLoaded(false);
+    setBusy(true);setMessage("");setRows([]);setLoaded(false);setAssessment(null);
     const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
       "/applications/"+encodeURIComponent(application.trim())+"/certification";
     const options={credentials:"include" as const,cache:"no-store" as const,headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()}};
@@ -50,6 +52,11 @@ export default function CertificationPage(){
       const data:Evidence[]=await response.json();
       if(!Array.isArray(data)||data.some(r=>!Object.hasOwn(requirements,r.requirement)||r.provider_certified!==false||r.dispatch_enabled!==false||r.posting_enabled!==false||typeof r.current_revision!=="boolean"||!["submitted","reviewed","rejected"].includes(r.status)))throw new Error("Invalid certification response.");
       setRows(data);setLoaded(true);
+      const gate=await fetch(url.replace(/\/certification$/,"/release-assessment"),options);
+      if(!gate.ok)throw new Error("Release assessment unavailable.");
+      const review:Assessment=await gate.json();
+      if(review.schema_version!==1||review.release_decision!=="no_go"||review.provider_certified!==false||review.test_transaction_authorized!==false||review.dispatch_enabled!==false||review.posting_enabled!==false||review.live_enabled!==false||typeof review.local_configuration_ready!=="boolean"||!Array.isArray(review.external_blockers)||review.external_blockers.some(b=>!b||typeof b.requirement!=="string"||typeof b.internal_state!=="string"||b.externally_verified!==false)||!review.local_checks||Object.values(review.local_checks).some(s=>s!=="pass"&&s!=="blocked"))throw new Error("Invalid release assessment.");
+      setAssessment(review);
     }catch(error){setMessage(error instanceof Error?error.message:"Certification request failed.");}
     finally{setBusy(false);}
   }
@@ -71,6 +78,13 @@ export default function CertificationPage(){
       </div>
       {message&&<p role="status" className="text-sm">{message}</p>}
     </form>
+    {assessment&&<section className="rounded-2xl border border-border bg-card p-5 space-y-4">
+      <h2 className="font-bold">Release assessment — NO GO</h2>
+      <p className="text-sm">Local configuration: {assessment.local_configuration_ready?"Ready for offline checks":"Blocked"}. This does not authorize provider transactions.</p>
+      <div className="grid gap-2 md:grid-cols-2">{Object.entries(assessment.local_checks).map(([key,state])=><div key={key} className="flex justify-between gap-2 border-b border-border py-2 text-sm"><span>{key.replaceAll("_"," ")}</span><span className="font-medium capitalize">{state}</span></div>)}</div>
+      <h3 className="font-semibold">External release blockers</h3>
+      <div className="space-y-2">{assessment.external_blockers.map(b=><div key={b.requirement} className="flex flex-wrap justify-between gap-2 border-b border-border py-2 text-sm"><span>{b.requirement.replaceAll("_"," ")}</span><span>{b.internal_state.replaceAll("_"," ")} · Unverified externally</span></div>)}</div>
+    </section>}
     {loaded&&<section className="rounded-2xl border border-border bg-card p-5 space-y-3">
       <h2 className="font-bold">Evidence history (latest 100)</h2>
       {!rows.length?<p className="text-sm text-muted-foreground">No evidence records found.</p>:<div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>{["Requirement","SHA-256 fingerprint","Internal review","Credential revision","Action"].map(t=><th key={t} className="p-2">{t}</th>)}</tr></thead><tbody>{rows.map(row=><tr key={row.id} className="border-t border-border"><td className="p-2">{requirements[row.requirement]}</td><td className="p-2 max-w-xs break-all font-mono text-xs">{row.evidence_sha256}</td><td className="p-2 capitalize">{row.status}</td><td className="p-2">{row.current_revision?"Current":"Outdated"}</td><td className="p-2">{row.current_revision&&row.status==="submitted"&&<div className="flex flex-wrap gap-2">{(["reviewed","rejected"] as const).map(decision=><button key={decision} type="button" disabled={busy} className="rounded-lg border px-3 py-1" onClick={()=>{if(window.confirm(decision==="reviewed"?"Confirm independent review of the original evidence document? This does not certify or activate payments.":"Reject this evidence record?"))void run("POST",{id:row.id,decision});}}>{decision==="reviewed"?"Record review":"Reject"}</button>)}</div>}</td></tr>)}</tbody></table></div>}
