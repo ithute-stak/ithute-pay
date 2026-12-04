@@ -9,11 +9,15 @@ from database.models import ProviderConfiguration
 from database.models.iveri import IVeriAttempt, IVeriJournalPreparation, IVeriRehearsalRecord
 from .pricing_store import _draft
 from .journal_preparation import prepare_journal
-from .credential_binding import open_credentials, credential_revision
+from .credential_binding import credential_revision
+from .authentication import DigestCredentials
+from .config import IVeriTestConfig
 from .cards import CardToken
 from .transaction_rehearsal import rehearse_tokenized_debit, MAX_REHEARSAL_MINOR
 
 # Synthetic fixture only; never accept an actual customer instrument here.
+FIXTURE_CREDENTIALS=DigestCredentials(IVeriTestConfig("11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222"),"synthetic-rehearsal-secret")
 FIXTURE_TOKEN=CardToken("33333333-3333-4333-8333-333333333333","1234........5678","1229")
 
 
@@ -43,16 +47,15 @@ def run_prepared_fixture(db, *, merchant_id, application_id, draft_id, now,
         .with_for_update().execution_options(populate_existing=True))
     if cfg is None or not cfg.api_key_ciphertext or credential_revision(cfg.api_key_ciphertext)!=attempt.credential_revision:
         raise ValueError("Current test configuration required")
-    credentials=open_credentials(cfg.api_key_ciphertext,merchant_id=merchant_id,application_id=application_id)
     fingerprint=hashlib.sha256(json.dumps({"schema":1,"preparation":prep.id,"fingerprint":prep.fingerprint,
-        "fixture":"synthetic-token-v1"},sort_keys=True,separators=(",",":")).encode("ascii")).hexdigest()
+        "fixture":"synthetic-token-v2"},sort_keys=True,separators=(",",":")).encode("ascii")).hexdigest()
     existing=db.get(IVeriRehearsalRecord,attempt.id,populate_existing=True)
     if existing is not None:
         if existing.preparation_id!=prep.id or existing.fingerprint!=fingerprint or existing.source!="offline_fixture":
             raise ValueError("Stored rehearsal conflict")
         return payload(existing)
-    result=rehearse_tokenized_debit(credentials,FIXTURE_TOKEN,amount=Decimal(draft.amount_minor)/100,
-        reference=draft.reference,trace=attempt.trace,now=now,debit_transport=debit_transport,
+    result=rehearse_tokenized_debit(FIXTURE_CREDENTIALS,FIXTURE_TOKEN,amount=Decimal(draft.amount_minor)/100,
+        reference="fixture-"+fingerprint[:40],trace="trace-"+fingerprint[40:],now=now,debit_transport=debit_transport,
         status_transport=status_transport)
     row=IVeriRehearsalRecord(attempt_id=attempt.id,preparation_id=prep.id,fingerprint=fingerprint,
         debit_outcome=result.debit_outcome,status_outcome=result.status_outcome,outcome=result.outcome)
