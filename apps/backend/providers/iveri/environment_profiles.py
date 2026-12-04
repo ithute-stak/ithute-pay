@@ -116,7 +116,30 @@ def summary(row, environment, merchant_id):
             valid=True
         except ValueError:
             pass
-    return {"environment":environment,"provider_mode":"Test" if environment=="sandbox" else "Live",
+    # Local checks never authenticate with Nedbank or certify any payment product.
+    try:
+        require_key()
+        key_ready=True
+    except ValueError:
+        key_ready=False
+    local_checks={
+        "dedicated_encryption_key":"pass" if key_ready else "blocked",
+        "staged_profile":"pass" if row and row.state=="staged" else "blocked",
+        "scope_bound_envelope":"pass" if valid else "blocked",
+        "credential_format":"pass" if valid else "blocked",
+        "requested_products":"pass" if profile and profile.products else "not_configured",
+        "callback_registration":"pass" if profile and profile.callback_url else "not_configured",
+        "three_ds_return_registration":"pass" if profile and profile.three_ds_return_url else "not_configured",
+        "reporting_configuration":"pass" if profile and profile.reporting else "not_configured",
+        "transaction_limit":"pass" if profile and profile.max_amount_minor else "not_configured",
+    }
+    external_checks={name:"unverified" for name in (
+        "gateway_https_transport","provider_credential_authentication","environment_assignment",
+        "currency_and_product_permissions","callback_authentication","three_ds_policy",
+        "reporting_access","acquirer_certification","production_release_approval")}
+    return {"assessment_schema":1,"local_checks":local_checks,"external_checks":external_checks,
+        "activation_decision":"no_go","authentication_verified":False,"network_verified":False,
+        "environment":environment,"provider_mode":"Test" if environment=="sandbox" else "Live",
         "gateway":NEDBANK_PORTAL,"version":row.version if row else 0,
         "state":row.state if row else "not_configured","configuration_valid":valid,
         "authentication":profile.authentication if profile else None,
