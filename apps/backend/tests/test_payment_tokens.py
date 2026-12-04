@@ -1,7 +1,9 @@
 import pytest
 from services.card_installment_fees import freeze_installment_fee
 from providers.iveri.commission_reporting import commission_statement
-from datetime import timezone
+from datetime import datetime, timezone
+from decimal import Decimal
+from database.models.iveri import IVeriAgreement
 from zoneinfo import ZoneInfo
 from services.card_pos_fees import freeze_pos_fee, fee_payload
 from database.models.collection import CollectionTokenBinding
@@ -154,10 +156,18 @@ def test_token_security(monkeypatch):
             freeze_installment_fee(db,**{**fee_args,"provider_cost_minor":6})
         with pytest.raises(ValueError):
             freeze_installment_fee(db,**{**fee_args,"merchant_id":"wrong"})
+        agreement=IVeriAgreement(merchant_id=m.id,version=1,status="approved",
+            card_rate=Decimal("0.6"),recurring_rate=Decimal("0.5"),batch_rate=Decimal("0.8"),
+            pos_rate=Decimal("0.4"),refund_fee=Decimal("7.25"),
+            proposed_by="fixture-proposer",approved_by="fixture-reviewer",
+            approved_at=datetime.now(timezone.utc))
+        db.add(agreement);db.flush()
         assert prepare_due(db,**scope,today=date(2027,1,4))["items"][0]["state"]=="reserved"
         recurring_fee=freeze_installment_fee(db,**scope,installment_id=future.id,provider_cost_minor=5)
         assert recurring_fee.operation=="recurring" and recurring_fee.batch_item_id is None
-        assert recurring_fee.commission_minor==10
+        assert recurring_fee.commission_minor==5
+        assert recurring_fee.agreement_id==agreement.id and recurring_fee.agreement_version==1
+        assert freeze_installment_fee(db,**fee_args).commission_minor==10
         stamp=batch_fee.created_at
         local_day=(stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)).astimezone(ZoneInfo("Africa/Maseru")).date()
         report=commission_statement(db,**scope,starts_on=local_day,ends_on=local_day)
