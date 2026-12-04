@@ -129,6 +129,7 @@ jobs:
           python -m pytest -vv -ra --tb=short --durations=10 --junitxml=financial-integrity-results.xml \
             tests/test_postgres_financial_concurrency.py \
             tests/test_postgres_card_refund_concurrency.py \
+            tests/test_postgres_card_batch_concurrency.py \
             tests/test_financial_integrity_posting.py \
             tests/test_payment_lifecycle.py \
             tests/test_provider_operation_reservation.py \
