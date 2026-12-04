@@ -63,11 +63,30 @@ function validTransport(value:TransportResult,environment:Environment){
     value.authentication_verified===false && value.provider_certified===false && value.execution_authorized===false &&
     value.dispatch_enabled===false && value.posting_enabled===false && value.live_enabled===false;
 }
+type RehearsalResult = {schema_version:1; environment:"sandbox"; profile_version:number;
+  authentication:"digest"|"legacy"; command:"TransactionStatus"; mode:"Test";
+  credential_format:"passed_locally"; enquiry_preparation:"passed_locally"; digest_signing:"passed_locally"|"not_applicable";
+  outcome:"offline_rehearsal_passed"; provider_authentication:"unverified"; network_request_sent:false;
+  authentication_verified:false; provider_certified:false; execution_authorized:false; dispatch_enabled:false;
+  posting_enabled:false; live_enabled:false; observed_at:string; audit_id:string};
+function validRehearsal(value:RehearsalResult,profile:Summary){
+  return !!value && value.schema_version===1 && value.environment==="sandbox" &&
+    value.profile_version===profile.version && value.authentication===profile.authentication &&
+    value.command==="TransactionStatus" && value.mode==="Test" &&
+    value.credential_format==="passed_locally" && value.enquiry_preparation==="passed_locally" &&
+    value.digest_signing===(value.authentication==="digest"?"passed_locally":"not_applicable") &&
+    value.outcome==="offline_rehearsal_passed" && value.provider_authentication==="unverified" &&
+    value.network_request_sent===false && value.authentication_verified===false && value.provider_certified===false &&
+    value.execution_authorized===false && value.dispatch_enabled===false && value.posting_enabled===false &&
+    value.live_enabled===false && typeof value.observed_at==="string" && Number.isFinite(Date.parse(value.observed_at)) &&
+    typeof value.audit_id==="string";
+}
 function EnvironmentPanel({ environment }: { environment: Environment }) {
   const [merchant,setMerchant] = useState("");
   const [application,setApplication] = useState("");
   const [summary,setSummary] = useState<Summary|null>(null);
   const [transport,setTransport] = useState<TransportResult|null>(null);
+  const [rehearsal,setRehearsal] = useState<RehearsalResult|null>(null);
   const [busy,setBusy] = useState(false);
   const [message,setMessage] = useState("");
   const [authentication,setAuthentication] = useState<"legacy"|"digest">("digest");
@@ -81,11 +100,11 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
     setReporting(false);
   }
   function clearScope() {
-    setSummary(null); setTransport(null); setMessage(""); clearForm();
+    setSummary(null); setTransport(null); setRehearsal(null); setMessage(""); clearForm();
   }
   async function run(action: "load" | "save" | "revoke", values?: FormData) {
     if (!scoped || inFlight.current || (action !== "load" && !summary)) return;
-    inFlight.current=true; setBusy(true); setMessage("");
+    inFlight.current=true; setBusy(true); setMessage(""); setRehearsal(null);
     const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
       "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/"+environment;
     try {
@@ -145,6 +164,22 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
     }catch{setMessage("Unable to complete transport diagnostic.");}
     finally{setBusy(false);inFlight.current=false;}
   }
+  async function rehearseAuthentication(){
+    if(environment!=="sandbox"||!summary?.configuration_valid||summary.state!=="staged"||!scoped||inFlight.current)return;
+    inFlight.current=true;setBusy(true);setRehearsal(null);setMessage("");
+    try{
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
+        "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/sandbox/authentication-rehearsal";
+      const response=await fetch(url,{method:"POST",credentials:"include",cache:"no-store",
+        headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},
+        body:JSON.stringify({expected_version:summary.version,confirm_offline_only:true})});
+      if(!response.ok){setSummary(null);setMessage("Offline rehearsal rejected. Reload the current sandbox profile.");return;}
+      const data:RehearsalResult=await response.json();
+      if(!validRehearsal(data,summary)){setSummary(null);setMessage("Unexpected rehearsal response.");return;}
+      setRehearsal(data);setMessage("Offline rehearsal passed. Nedbank authentication remains unverified.");
+    }catch{setSummary(null);setMessage("Authentication rehearsal unavailable. Reload profile status.");}
+    finally{setBusy(false);inFlight.current=false;}
+  }
   function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     if(!summary)return;
@@ -191,6 +226,18 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
           </div>)}
         </div>
       </details>
+      {environment==="sandbox"&&<section className="rounded-xl border border-border p-4 space-y-3" aria-label="Sandbox authentication rehearsal">
+        <h3 className="text-sm font-semibold">Offline authentication rehearsal</h3>
+        <p className="text-sm text-muted-foreground">Use stored sandbox credentials to prepare a test status enquiry locally. This does not send any request to Nedbank.</p>
+        <button type="button" className={button} disabled={busy||!summary.configuration_valid||summary.state!=="staged"} onClick={()=>void rehearseAuthentication()}>Rehearse sandbox authentication</button>
+        {rehearsal&&<div className="space-y-1 text-sm" role="status">
+          <p className="font-semibold">Local rehearsal passed · Profile version {rehearsal.profile_version}</p>
+          <p>Credential format and test enquiry preparation: passed locally.</p>
+          <p>Digest signing: {rehearsal.digest_signing==="passed_locally"?"Passed locally":"Not applicable (legacy)"}</p>
+          <p>Bank authentication: unverified. Network request: not sent.</p>
+          <p className="text-xs break-all text-muted-foreground">Audit reference: {rehearsal.audit_id}</p>
+        </div>}
+      </section>}
       <form ref={form} onSubmit={submit} autoComplete="off" className="space-y-4">
         <fieldset disabled={busy} className="space-y-4">
           <p className="text-sm text-muted-foreground">Full replacement only. Stored credentials are never returned. Enter all bank-issued values for this environment.</p>
