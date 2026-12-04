@@ -105,8 +105,22 @@ def test_admin_credential_lifecycle(monkeypatch):
         assert reviewed.json()["status"] == "reviewed"
         assert all(reviewed.json()[k] is False for k in ("provider_certified","dispatch_enabled","posting_enabled"))
         assert client.get(cert_url).json()[0]["current_revision"] is True
+        checked=client.get(readiness_url).json()
+        assert checked["current_revision_evidence"]["lsl_currency_support"]=={"submitted":0,"reviewed":1,"rejected":0}
+        assert checked["provider_certified"] is False and checked["test_transaction_authorized"] is False
+        assert checked["external_requirements"]["lsl_currency_support"]=="unverified"
+        with Session(engine) as db:
+            db.get(Application,aid).status="inactive"
+            db.commit()
+        inactive=client.get(readiness_url).json()
+        assert inactive["checks"]["active_test_application"]=="blocked" and not inactive["local_ready"]
+        assert client.post(cert_url,json=evidence).status_code==409
+        with Session(engine) as db:
+            db.get(Application,aid).status="active"
+            db.commit()
         assert client.put(url,json=data).status_code == 200
         assert client.get(cert_url).json()[0]["current_revision"] is False
+        assert client.get(readiness_url).json()["current_revision_evidence"]["lsl_currency_support"]=={"submitted":0,"reviewed":0,"rejected":0}
         assert client.get(readiness_url).json()["external_requirements"]["lsl_currency_support"] == "unverified"
         assert client.delete(url).json()["has_credentials"] is False
         assert client.post(cert_url,json=evidence).status_code == 409
