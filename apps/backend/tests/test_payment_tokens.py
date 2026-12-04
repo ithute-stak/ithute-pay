@@ -1,4 +1,5 @@
 import pytest
+from database.models.collection import CollectionTokenBinding
 from services.card_pos import register_terminal_fixture, prepare_sale, revoke_terminal, preview_pos_fee
 from services.card_payment_requests import create_request, inspect_request, cancel_request, request_payload
 from services.card_batches import prepare_batch_run, get_batch
@@ -90,6 +91,14 @@ def test_token_security(monkeypatch):
             "customer_id":c.id,"payment_token":row.public_token}}))
         bound=dict(**scope,draft_id=draft.id)
         assert inspect_bound_collection(db,**bound)["execution_authorized"] is False
+        alternate=register_fixture(db,**{**args,"customer_id":d.id},
+            token=CardToken("44444444-4444-4444-8444-444444444444","4321........8765","1229"))
+        binding=db.get(CollectionTokenBinding,draft.id)
+        binding.token_id=alternate.id;db.flush()
+        with pytest.raises(ValueError,match="binding mismatch"):
+            inspect_bound_collection(db,**bound)
+        binding.token_id=row.id;db.flush()
+        assert inspect_bound_collection(db,**bound)["local_binding_valid"]
         consent=register_consent_fixture(db,**lookup,reference="consent-one",evidence_sha256="a"*64,
             maximum_minor=1000,starts_on=date(2026,12,1),ends_on=date(2027,12,1),frequency="monthly")
         inspection=dict(**bound,consent_id=consent.id,due_on=date(2026,12,4))
