@@ -10,6 +10,8 @@ from sqlalchemy.orm import Session
 from database.models import User, IVeriBillingPreview
 from database.models.iveri_billing import IVeriBillingReview
 from database.session import get_db
+from core.access_control import get_current_active_user
+from routers.tenant_portal import _financial_reporting_access
 from routers.merchant_network_admin import _network_admin
 from routers.iveri_settlements import ensure_scope
 from routers.collections import CollectionRoute
@@ -113,3 +115,41 @@ def review(merchant_id: UUID,application_id: UUID,preview_id: UUID,data: Review,
     except (ValueError,OverflowError):
         db.rollback()
         raise HTTPException(409,"Independent review unavailable or evidence changed") from None
+
+
+# Merchant users may inspect independently reviewed historical previews, never
+# pending or rejected evidence. Review is historical, not current verification.
+MERCHANT_PATH="/tenant-portal/merchants/{merchant_id}/applications/{application_id}/iveri/billing-previews"
+
+
+@router.get(MERCHANT_PATH)
+def merchant_previews(merchant_id: UUID,application_id: UUID,db: Session=Depends(get_db),user: User=Depends(get_current_active_user)):
+    mid,aid=str(merchant_id),str(application_id)
+    _financial_reporting_access(db,user,mid)
+    ensure_scope(db,mid,aid)
+    rows=db.execute(select(IVeriBillingPreview,IVeriBillingReview)
+        .join(IVeriBillingReview,IVeriBillingReview.preview_id==IVeriBillingPreview.id)
+        .where(IVeriBillingPreview.application_id==aid,IVeriBillingReview.state=="reviewed",
+               IVeriBillingReview.evidence_sha256==IVeriBillingPreview.evidence_sha256)
+        .order_by(IVeriBillingPreview.starts_on.desc()).limit(100)).all()
+    return JSONResponse([{**summary(row),"review_state":"reviewed","historical_preview":True}
+        for row,review_row in rows],headers={"Cache-Control":"no-store"})
+
+
+@router.get(MERCHANT_PATH+"/{preview_id}")
+def merchant_preview_detail(merchant_id: UUID,application_id: UUID,preview_id: UUID,
+                            db: Session=Depends(get_db),user: User=Depends(get_current_active_user)):
+    mid,aid,pid=str(merchant_id),str(application_id),str(preview_id)
+    _financial_reporting_access(db,user,mid)
+    ensure_scope(db,mid,aid)
+    try:
+        result=retrieve_billing_preview(db,merchant_id=mid,application_id=aid,preview_id=pid)
+        review_row=db.get(IVeriBillingReview,pid,populate_existing=True)
+        if (review_row is None or review_row.state!="reviewed"
+                or review_row.evidence_sha256!=result["evidence_sha256"]):
+            raise ValueError("Reviewed preview unavailable")
+        result["review_state"]="reviewed"
+        result["historical_preview"]=True
+        return JSONResponse(result,headers={"Cache-Control":"no-store"})
+    except ValueError:
+        raise HTTPException(404,"Reviewed preview unavailable") from None
