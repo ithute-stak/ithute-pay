@@ -73,3 +73,56 @@ def test_invalid_provider_status_is_unknown():
         **request["Transaction"],"RequestID":CERT,"TransactionIndex":NEXT,
         "Result":{"Status":"unexpected","Code":"0"}}}
     assert classify_debit(request,response).outcome=="unknown"
+
+
+@pytest.mark.parametrize("status,code,category,action",[
+    ("0","0","reported_approval","verify_original"),
+    ("-1","1","timeout","reconcile_original"),
+    ("-1","2","gateway_unreachable","reconcile_original"),
+    ("-1","3","hot_card","stop_card_collection"),
+    ("-1","4","denied_reason_unconfirmed","review_with_customer"),
+    ("-1","5","issuer_contact_required","contact_acquirer"),
+    ("-1","7","authentication_invalid","review_authentication"),
+    ("-1","9","processing_failure","reconcile_original"),
+    ("-1","10","card_blocked","stop_and_review_issuer_advice"),
+    ("-1","14","invalid_card","request_updated_payment_method"),
+    ("-1","16","invalid_expiry","request_updated_payment_method"),
+    ("-1","24","recurring_account_invalid","review_mandate_and_account"),
+    ("-1","255","provider_error","reconcile_original"),
+    ("1","28","warning_requires_review","reconcile_original"),
+    ("1","7","warning_requires_review","reconcile_original"),
+    ("0","4","unrecognized_result","reconcile_original"),
+    ("-1","999","unrecognized_result","reconcile_original"),
+])
+def test_response_policy(status,code,category,action):
+    from providers.iveri.response_policy import interpret_debit_fixture
+    request=fixture()
+    response={"Version":"2.0","Direction":"Response","Transaction":{
+        **request["Transaction"],"RequestID":CERT,"TransactionIndex":NEXT,
+        "Result":{"Status":status,"Code":code,"Description":"untrusted description: insufficient funds; retry now"}}}
+    decision=interpret_debit_fixture(request,response)
+    assert decision.category==category and decision.next_action==action
+    assert decision.result_code==code
+    assert decision.reconciliation_required
+    assert not any((decision.retry_authorized,decision.execution_authorized,
+        decision.posting_enabled,decision.balance_known,decision.provider_verified))
+    assert "untrusted description" not in repr(decision)
+    assert CERT not in repr(decision) and NEXT not in repr(decision)
+
+
+def test_response_policy_requires_correlation_and_never_infers_balance():
+    from providers.iveri.response_policy import interpret_debit_fixture
+    request=fixture()
+    response={"Version":"2.0","Direction":"Response","Transaction":{
+        **request["Transaction"],"RequestID":CERT,"TransactionIndex":NEXT,
+        "Result":{"Status":"-1","Code":"4","Description":"Insufficient funds"}}}
+    assert interpret_debit_fixture(request,response).category=="denied_reason_unconfirmed"
+    for field,value in (("MerchantReference","different"),("Amount","100"),
+                        ("Mode","Live"),("Currency","ZAR"),("ApplicationID",CERT)):
+        bad=deepcopy(response)
+        bad["Transaction"][field]=value
+        decision=interpret_debit_fixture(request,bad)
+        assert decision.category=="unknown_outcome"
+        assert decision.result_code is None and decision.reconciliation_required
+        assert not decision.retry_authorized
+    assert interpret_debit_fixture(request,None).category=="unknown_outcome"
