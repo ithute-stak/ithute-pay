@@ -1,3 +1,4 @@
+from database.models.card_payment_request import CardPaymentRequest
 from database.models.card_refund import CardRefundOriginal, CardRefundDraft
 from database.models.card_batch import CardBatch, CardBatchItem
 from database.models.card_installment import CardInstallment
@@ -55,6 +56,7 @@ from database.models.user import User
 from database.models.webhook import Event, WebhookDelivery, WebhookEndpoint
 
 __all__ = [
+    'CardPaymentRequest',
     'CardRefundOriginal', 'CardRefundDraft',
     'CardBatch', 'CardBatchItem',
     'CardInstallment',
