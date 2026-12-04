@@ -496,3 +496,47 @@ def environment_operations(merchant_id: str, application_id: str, environment: p
         raise HTTPException(404,"Application unavailable") from None
     except ValueError:
         raise HTTPException(409,"Operational snapshot unavailable") from None
+
+
+LOAN_HOLDS_PATH="/merchants/{merchant_id}/applications/{application_id}/loan-holds"
+
+
+class LoanHoldTransition(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    expected_version: int=Field(ge=0,le=1,strict=True)
+    event: Literal["review_required","cancelled_offline"]
+    reason: Literal["unknown_outcome","conflicting_evidence","operator_cancelled"]
+    confirm_offline_only: Literal[True]
+
+
+@router.get(LOAN_HOLDS_PATH)
+def loan_hold_lifecycles(merchant_id: str, application_id: str,
+                         limit: int=100, offset: int=0,
+                         db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    from services.loan_repayment_holds import list_loan_lifecycles
+    _application(db,merchant_id,application_id)
+    try:
+        return list_loan_lifecycles(db,merchant_id=merchant_id,application_id=application_id,
+            limit=limit,offset=offset)
+    except ValueError:
+        raise HTTPException(409,"Loan lifecycle listing unavailable") from None
+
+
+@router.post(LOAN_HOLDS_PATH+"/{hold_id}/transition")
+def transition_loan_hold(merchant_id: str, application_id: str, hold_id: UUID,
+                         data: LoanHoldTransition, db: Session=Depends(get_db),
+                         user: User=Depends(_network_admin)):
+    from services.loan_repayment_holds import transition_loan_fixture
+    _application(db,merchant_id,application_id)
+    try:
+        result=transition_loan_fixture(db,merchant_id=merchant_id,application_id=application_id,
+            hold_id=str(hold_id),expected_version=data.expected_version,event=data.event,reason=data.reason)
+        write_audit(db,actor_type="user",actor_id=str(user.id),action="iveri.loan_hold.transitioned",
+            resource_type="loan_repayment_hold",resource_id=str(hold_id),merchant_id=merchant_id,
+            metadata={"event":data.event,"reason":data.reason,"lifecycle_version":result["lifecycle_version"],
+                "loan_hold_released":False,"dispatch_enabled":False})
+        db.commit()
+        return result
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409,"Loan hold unavailable or lifecycle conflict") from None
