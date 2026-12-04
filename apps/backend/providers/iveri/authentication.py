@@ -15,7 +15,9 @@ class DigestCredentials:
     secret: str = field(repr=False)
 
     def __post_init__(self):
-        if not isinstance(self.secret, str) or not self.secret.isascii() or not self.secret.strip() or not self.secret.isprintable():
+        if type(self.config) is not IVeriTestConfig or self.config.live_enabled is not False:
+            raise ValueError("Validated test configuration required")
+        if not isinstance(self.secret, str) or not 1<=len(self.secret)<=512 or not self.secret.isascii() or not self.secret.strip() or not self.secret.isprintable():
             raise ValueError("Invalid digest credential")
 
 
