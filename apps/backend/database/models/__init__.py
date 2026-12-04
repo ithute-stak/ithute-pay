@@ -1,3 +1,4 @@
+from database.models.payment_token import PaymentToken
 from database.models.customer import PaymentCustomer
 from database.models.collection import CollectionDraft
 from database.models.iveri import IVeriTransactionDraft
@@ -50,6 +51,7 @@ from database.models.user import User
 from database.models.webhook import Event, WebhookDelivery, WebhookEndpoint
 
 __all__ = [
+    'PaymentToken',
     'PaymentCustomer',
     'CollectionDraft',
     'IVeriTransactionDraft',
