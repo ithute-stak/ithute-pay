@@ -209,6 +209,30 @@ class OfflineCollectionQueue(OfflineScheduleStore):
                 "items":[dict(item) for item in items],"dispatch_enabled":False,
                 "posting_enabled":False,"retry_authorized":False}
 
+    def due_candidates(self, *, queue_id, merchant_id, customer_id, today):
+        """Read-only discovery; reserve_due must atomically recheck every candidate."""
+        if type(today) is not date:
+            raise ValueError("Invalid fixture date")
+        scope=self._scope(queue_id,merchant_id,customer_id)
+        # Read the queue and item in one SQL statement for a consistent eligibility hint.
+        with self.engine.begin() as conn:
+            unresolved=queue_items.alias("unresolved_items")
+            pending=select(unresolved.c.id).where(unresolved.c.queue_id==queues.c.id,
+                unresolved.c.state.in_(("reserved","unknown"))).correlate(queues).exists()
+            rows=conn.execute(select(queues.c.version,queues.c.outstanding_minor,queues.c.allowance_minor,
+                queues.c.maximum_minor,queues.c.partial_allowed,queue_items.c.id,queue_items.c.amount_minor)
+                .select_from(queues.join(queue_items,queue_items.c.queue_id==queues.c.id))
+                .where(*scope,queues.c.state=="active",~pending,queue_items.c.due_on==today,
+                    queue_items.c.state=="planned")).mappings().all()
+        candidates=[]
+        for row in rows:
+            amount=min(row["amount_minor"],row["outstanding_minor"],row["allowance_minor"],row["maximum_minor"])
+            if amount and (row["partial_allowed"] or amount==row["amount_minor"]):
+                candidates.append({"item_id":row["id"],"planned_minor":amount,
+                    "expected_version":row["version"],"due_on":today.isoformat()})
+        return {"source":"offline_fixture","candidates":candidates,"dispatch_enabled":False,
+            "posting_enabled":False,"retry_authorized":False}
+
     def reserve_due(self, *, queue_id, merchant_id, customer_id, item_id, today, expected_version):
         if type(today) is not date:
             raise ValueError("Invalid fixture date")
