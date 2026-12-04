@@ -22,6 +22,12 @@ def create_collection_draft(db, *, merchant_id, application_id, key, request):
     terms=dict(reference=plan["reference"],fingerprint=plan["fingerprint"],provider=plan["provider"],
         payment_method=plan["payment_method"],amount_minor=int(Decimal(plan["amount"])*100),currency=plan["currency"])
     if row is None:
+        if plan['provider']=='iveri':
+            from .payment_tokens import resolve_fixture
+            from database.schemas.collections import CollectionRequest
+            instrument=CollectionRequest.model_validate(request.model_dump()).instrument
+            resolve_fixture(db,merchant_id=merchant_id,application_id=application_id,
+                            customer_id=str(instrument.customer_id),public_token=instrument.payment_token)
         try:
             with db.begin_nested():
                 row=model(application_id=application_id,idempotency_key=key,**terms)
