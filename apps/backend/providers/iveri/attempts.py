@@ -14,7 +14,7 @@ def reserve_attempt(db: Session, *, merchant_id: str, application_id: str, draft
         IVeriTransactionDraft.id == draft_id,
         IVeriTransactionDraft.application_id == application_id,
         IVeriTransactionDraft.application_id.in_(_scope(merchant_id, application_id))
-    ).with_for_update())
+    ).with_for_update().execution_options(populate_existing=True))
     if draft is None or draft.state != "draft":
         raise ValueError("Unavailable draft")
     if not settings.DATA_ENCRYPTION_KEY or len(settings.DATA_ENCRYPTION_KEY) < 32 or settings.DATA_ENCRYPTION_KEY == settings.SECRET_KEY:
@@ -26,7 +26,7 @@ def reserve_attempt(db: Session, *, merchant_id: str, application_id: str, draft
         ProviderConfiguration.environment == "sandbox",
         ProviderConfiguration.mode == "disabled",
         ProviderConfiguration.enabled.is_(False)
-    ).with_for_update())
+    ).with_for_update().execution_options(populate_existing=True))
     if row is None or not row.api_key_ciphertext:
         raise ValueError("Test configuration unavailable")
     try:
@@ -35,7 +35,7 @@ def reserve_attempt(db: Session, *, merchant_id: str, application_id: str, draft
         revision = credential_revision(row.api_key_ciphertext)
     except Exception:
         raise ValueError("Invalid encrypted test configuration") from None
-    existing = db.scalar(select(IVeriAttempt).where(IVeriAttempt.draft_id == draft.id))
+    existing = db.scalar(select(IVeriAttempt).where(IVeriAttempt.draft_id == draft.id).execution_options(populate_existing=True))
     if existing:
         if existing.provider_application_id != provider_id or existing.credential_revision != revision:
             raise ValueError("Configuration changed after attempt reservation")
