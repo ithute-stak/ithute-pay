@@ -58,6 +58,8 @@ class LinkEvidence:
 def inspect_link_response(plan: PaymentLinkPlan, response: dict, *,
                           approved_host: str, today: date) -> LinkEvidence:
     """Inspect a synthetic response; URL approval and wire schema need certification."""
+    if type(plan) is not PaymentLinkPlan or type(today) is not date or plan.dispatch_enabled is not False:
+        return LinkEvidence("review_required")
     if today >= plan.expires_on:
         return LinkEvidence("expired")
     try:
@@ -70,12 +72,13 @@ def inspect_link_response(plan: PaymentLinkPlan, response: dict, *,
                 or received["Result"]["Status"] != "0" or received["Result"]["Code"] != "0"):
             return LinkEvidence("review_required")
         url = received["TransactionUrl"]
-        if not isinstance(url, str) or len(url) > 225 or not url.isascii() or any(c.isspace() for c in url) or "\\" in url:
+        if not isinstance(url, str) or len(url) > 225 or not url.isascii() or any(ord(c) <= 32 or ord(c) == 127 for c in url) or "\\" in url:
             return LinkEvidence("review_required")
         parts = urlsplit(url)
         if (parts.scheme != "https" or parts.hostname != approved_host
                 or parts.username is not None or parts.password is not None
-                or parts.port not in (None, 443) or parts.fragment or not parts.path):
+                or parts.port not in (None, 443) or parts.fragment or not parts.path or not parts.netloc.isascii()
+                or parts.netloc.lower() not in {approved_host, approved_host + ":443"}):
             return LinkEvidence("review_required")
         return LinkEvidence("unverified_link_candidate", url)
     except (ValueError, TypeError, KeyError, AttributeError):
