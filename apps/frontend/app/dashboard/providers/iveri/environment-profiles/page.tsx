@@ -10,6 +10,10 @@ const button = "rounded-xl border border-border px-4 py-2 text-sm font-semibold 
 const products = ["collections","recurring","batch","refunds","payment_links","pos"] as const;
 type Environment = "sandbox" | "production";
 type Summary = {
+  assessment_schema: 1; activation_decision: "no_go";
+  authentication_verified: false; network_verified: false;
+  local_checks: Record<string,"pass"|"blocked"|"not_configured">;
+  external_checks: Record<string,"unverified">;
   environment: Environment; provider_mode: "Test" | "Live"; gateway: string;
   version: number; state: "not_configured" | "staged" | "revoked"; configuration_valid: boolean;
   authentication: "legacy" | "digest" | null; currency: "LSL" | "ZAR" | null;
@@ -21,8 +25,19 @@ function csrf() {
   const cookie = document.cookie.split(";").map(x=>x.trim()).find(x=>x.startsWith("ipb_csrf="));
   return cookie ? decodeURIComponent(cookie.slice(9)) : "";
 }
+const localNames = ["dedicated_encryption_key","staged_profile","scope_bound_envelope","credential_format","requested_products","callback_registration","three_ds_return_registration","reporting_configuration","transaction_limit"];
+const externalNames = ["gateway_https_transport","provider_credential_authentication","environment_assignment","currency_and_product_permissions","callback_authentication","three_ds_policy","reporting_access","acquirer_certification","production_release_approval"];
+function checkMap(value: unknown, names: string[], states: string[]): boolean {
+  return !!value && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === names.length &&
+    names.every(name=>Object.hasOwn(value,name) && states.includes((value as Record<string,string>)[name]));
+}
 function validSummary(value: Summary, environment: Environment): boolean {
-  return !!value && value.environment === environment &&
+  return !!value && value.assessment_schema === 1 && value.activation_decision === "no_go" &&
+    value.authentication_verified === false && value.network_verified === false &&
+    checkMap(value.local_checks,localNames,["pass","blocked","not_configured"]) &&
+    checkMap(value.external_checks,externalNames,["unverified"]) &&
+    value.environment === environment &&
     value.provider_mode === (environment === "sandbox" ? "Test" : "Live") &&
     value.gateway === "https://portal.nedsecure.co.za" && Number.isSafeInteger(value.version) && value.version >= 0 &&
     ["not_configured","staged","revoked"].includes(value.state) &&
@@ -126,6 +141,16 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
         <div><dt className="text-muted-foreground">Reporting / callback</dt><dd>{summary.reporting_configured?"Set":"Not set"} / {summary.callback_configured?"Set":"Not set"}</dd></div>
         <div><dt className="text-muted-foreground">3DS return / amount limit</dt><dd>{summary.three_ds_return_configured?"Set":"Not set"} / {summary.limit_configured?"Set":"Not set"}</dd></div>
       </dl>
+      <details className="rounded-xl border border-border p-4" open>
+        <summary className="cursor-pointer text-sm font-semibold">Validation and release assessment — No go</summary>
+        <p className="mt-2 text-sm text-muted-foreground">Local checks validate stored configuration only. Optional entries may be absent. No bank authentication or network request is performed by loading this status.</p>
+        <div className="mt-3 grid gap-4 lg:grid-cols-2">
+          {[{title:"Local validation",checks:summary.local_checks},{title:"External bank verification",checks:summary.external_checks}].map(group=><div key={group.title}>
+            <h3 className="text-sm font-semibold">{group.title}</h3>
+            <dl className="divide-y divide-border">{Object.entries(group.checks).map(([name,state])=><div key={name} className="flex justify-between gap-3 py-2 text-sm"><dt className="capitalize">{name.replaceAll("_"," ")}</dt><dd className="font-medium">{state==="pass"?"Passed locally":state==="blocked"?"Blocked":state==="not_configured"?"Not configured":"Unverified"}</dd></div>)}</dl>
+          </div>)}
+        </div>
+      </details>
       <form ref={form} onSubmit={submit} autoComplete="off" className="space-y-4">
         <fieldset disabled={busy} className="space-y-4">
           <p className="text-sm text-muted-foreground">Full replacement only. Stored credentials are never returned. Enter all bank-issued values for this environment.</p>
