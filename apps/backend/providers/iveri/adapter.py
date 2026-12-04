@@ -6,7 +6,8 @@ import re
 from uuid import UUID
 
 from .accounting import JournalPreview, preview_collection
-from .cards import CardToken, build_tokenized_cit, classify_debit
+from .cards import CardToken, build_tokenized_cit
+from .response_policy import ResponseDecision, interpret_debit_fixture
 from .commercial import AgreementFixture, CommercialQuote, price_collection
 from .config import IVeriTestConfig
 
@@ -26,6 +27,7 @@ class CardReview:
     outcome: str
     journal_preview: JournalPreview | None = None
     posting_enabled: bool = False
+    response_decision: ResponseDecision | None = None
 
 
 class OfflineCardAdapter:
@@ -61,10 +63,11 @@ class OfflineCardAdapter:
                 or Decimal(tx["Amount"]) != plan.pricing.fees.amount * 100
                 or tx["Currency"] != plan.pricing.fees.currency):
             raise ValueError("Request and pricing mismatch")
-        result = classify_debit(plan.request, response)
-        if result.outcome != "reported_approved":
-            return CardReview(result.outcome)
+        decision = interpret_debit_fixture(plan.request, response)
+        if decision.category != "reported_approval":
+            outcome = "unknown" if decision.category == "unknown_outcome" else "review_required"
+            return CardReview(outcome, response_decision=decision)
         # A synthetic response cannot authorize a payment, settlement or ledger posting.
         journal = preview_collection(plan.pricing, merchant_id=plan.merchant_id,
                                      source_id=plan.source_id, mode="provider_direct")
-        return CardReview("unverified_fixture_approval", journal)
+        return CardReview("unverified_fixture_approval", journal, response_decision=decision)
