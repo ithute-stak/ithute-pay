@@ -37,7 +37,7 @@ with engine.connect() as db:
     assert "manual_retries" in columns, columns
     assert "attempts" in columns, columns
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0040_card_pos"], versions
+    assert versions == ["0041_pos_fee_snapshots"], versions
     draft = inspect(db)
     assert {"uq_payment_customer_reference","uq_payment_customer_key","uq_payment_customer_scope"} <= {c["name"] for c in draft.get_unique_constraints("payment_customers")}
     assert {"uq_collection_draft_key","uq_collection_draft_reference"} <= {c["name"] for c in draft.get_unique_constraints("collection_drafts")}
