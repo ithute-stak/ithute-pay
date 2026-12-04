@@ -105,6 +105,7 @@ TABLES_TO_COMPARE = (
     "iveri_billing_reviews",
     "iveri_rehearsal_records",
     "iveri_environment_profiles",
+    "loan_repayment_holds",
     "tenant_reconciliation_push_deliveries",
 )
 
@@ -249,7 +250,7 @@ with create_engine(dest, pool_pre_ping=True).connect() as db:
         "ithutepay-postgresql-backup-integrity"
     )
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0049_iveri_environment_profiles"], versions
+    assert versions == ["0050_loan_repayment_holds"], versions
     inspector = inspect(db)
     assert "ck_iveri_application_isolation" in {c["name"] for c in inspector.get_check_constraints("provider_configurations")}
     assert "ck_iveri_gateway_isolation" in {c["name"] for c in inspector.get_check_constraints("gateway_provider_configurations")}
