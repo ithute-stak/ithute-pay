@@ -270,9 +270,39 @@ def test_durable_loan_hold(monkeypatch):
             reserve_loan_fixture(db,**{**args,"installment_id":second.id,"draft_id":second_draft.id,
                 "snapshot":changed,"today":later})
         assert second.state=="planned"
+        from services.loan_repayment_holds import transition_loan_fixture,inspect_loan_lifecycle
+        from services.collection_drafts import cancel_collection_draft
+        lifecycle=dict(**scope,hold_id=result["id"])
+        assert not cancel_collection_draft(db,**scope,draft_id=draft.id,expected_version=0)
+        with pytest.raises(ValueError):
+            cancel_installment(db,**scope,customer_id=customer.id,installment_id=item.id,expected_version=1)
+        assert inspect_loan_lifecycle(db,**lifecycle)["lifecycle_state"]=="held"
+        with pytest.raises(ValueError):
+            transition_loan_fixture(db,**{**lifecycle,"merchant_id":"other"},expected_version=0,
+                event="review_required",reason="unknown_outcome")
+        review=transition_loan_fixture(db,**lifecycle,expected_version=0,
+            event="review_required",reason="unknown_outcome")
+        assert review["lifecycle_version"]==1 and not review["payment_verified"]
+        with pytest.raises(ValueError):
+            transition_loan_fixture(db,**lifecycle,expected_version=0,
+                event="cancelled_offline",reason="operator_cancelled")
+        cancelled=transition_loan_fixture(db,**lifecycle,expected_version=1,
+            event="cancelled_offline",reason="operator_cancelled")
+        assert cancelled["lifecycle_state"]=="cancelled_offline"
+        assert cancelled["lifecycle_version"]==2 and len(cancelled["history"])==2
+        assert item.state=="cancelled" and draft.state=="cancelled"
+        assert not any(cancelled[k] for k in ("loan_hold_released","payment_verified",
+            "execution_authorized","retry_authorized","posting_enabled"))
+        with pytest.raises(ValueError):
+            transition_loan_fixture(db,**lifecycle,expected_version=1,
+                event="cancelled_offline",reason="operator_cancelled")
+        with pytest.raises(ValueError):
+            reserve_loan_fixture(db,**{**args,"installment_id":second.id,"draft_id":second_draft.id,
+                "snapshot":changed,"today":later})
         db.commit()
     with Session(engine) as db:
         assert list_loan_holds(db,**scope)==[result]
+        assert inspect_loan_lifecycle(db,**lifecycle)==cancelled
         assert db.scalar(select(func.count()).select_from(LoanRepaymentHold))==1
         with pytest.raises(ValueError):
             list_loan_holds(db,**{**scope,"merchant_id":"other"})
