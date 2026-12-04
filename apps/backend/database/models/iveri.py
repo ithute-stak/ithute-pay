@@ -189,5 +189,5 @@ class IVeriCommandClaim(Base, TimestampMixin):
     result_code: Mapped[str | None]=mapped_column(String(3),nullable=True)
     __table_args__=(
         CheckConstraint("source = 'offline_fixture'",name="ck_iveri_command_claim_source"),
-        CheckConstraint("(state = 'claimed' AND outcome IS NULL AND result_code IS NULL) OR (state = 'observed' AND outcome IN ('reported_approved','review_required','unknown','correlation_mismatch'))",name="ck_iveri_command_claim_state"),
+        CheckConstraint("(state = 'claimed' AND outcome IS NULL AND result_code IS NULL) OR (state = 'observed' AND outcome IS NOT NULL AND outcome IN ('reported_approved','review_required','unknown','correlation_mismatch'))",name="ck_iveri_command_claim_state"),
     )
