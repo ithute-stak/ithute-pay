@@ -2,7 +2,7 @@
 from datetime import date
 from decimal import Decimal
 from sqlalchemy import select
-from database.models import CardInstallment, CardConsent, PaymentToken, PaymentCustomer
+from database.models import Application, CardInstallment, CardConsent, PaymentToken, PaymentCustomer
 from database.schemas.collections import CollectionRequest
 from .collection_drafts import _scope, create_collection_draft
 from .card_installments import reserve_installment
@@ -29,9 +29,17 @@ def discover_due(db, *, merchant_id, application_id, today, limit=100):
         .order_by(CardInstallment.due_on,CardInstallment.id).limit(limit)).all()
 
 
+def lock_due_application(db, *, merchant_id, application_id):
+    # PostgreSQL NO KEY UPDATE serializes rehearsal workers per application
+    # without blocking ordinary foreign-key key-share locks.
+    if db.scalar(_scope(merchant_id,application_id).with_for_update(of=Application,key_share=True)) is None:
+        raise ValueError("Unavailable test application")
+
+
 def prepare_due(db, *, merchant_id, application_id, today, limit=100):
     """Caller owns the outer transaction. Each item is independently atomic."""
     scope=dict(merchant_id=merchant_id,application_id=application_id)
+    lock_due_application(db,**scope)
     results=[]
     for candidate in discover_due(db,**scope,today=today,limit=limit):
         iid,cid,token,minor,version=candidate
