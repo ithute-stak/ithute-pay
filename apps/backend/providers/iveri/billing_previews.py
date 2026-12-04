@@ -33,6 +33,8 @@ def _digest(encoded):
 
 def _validate(row,merchant_id,application_id):
     if (row.application_id!=application_id or row.ends_on!=_period(row.starts_on)
+            or not 1<=row.revision<=100 or (row.revision==1)!=(row.supersedes_id is None)
+            or row.supersedes_id==row.id
             or row.state!="preview" or row.billable_minor!=0 or len(row.snapshot_json)>MAX_BYTES):
         raise ValueError("Invalid stored preview terms")
     try:
@@ -58,7 +60,7 @@ def prepare_billing_preview(db, *, merchant_id, application_id, month):
     lock_due_application(db,merchant_id=merchant_id,application_id=application_id)
     existing=db.scalar(select(IVeriBillingPreview).where(
         IVeriBillingPreview.application_id==application_id,
-        IVeriBillingPreview.starts_on==month).execution_options(populate_existing=True))
+        IVeriBillingPreview.starts_on==month).order_by(IVeriBillingPreview.revision.desc()).limit(1).execution_options(populate_existing=True))
     report=commission_statement(db,merchant_id=merchant_id,application_id=application_id,
         starts_on=month,ends_on=end)
     encoded=_canonical(merchant_id,application_id,report)
@@ -84,7 +86,7 @@ def retrieve_billing_preview(db, *, merchant_id, application_id, preview_id):
     if row is None:
         raise ValueError("Unavailable billing preview")
     report=_validate(row,merchant_id,application_id)
-    return {"id":row.id,"evidence_sha256":row.evidence_sha256,"state":"preview",
+    return {"id":row.id,"revision":row.revision,"supersedes_id":row.supersedes_id,"evidence_sha256":row.evidence_sha256,"state":"preview",
         "frozen":True,"quoted_commission_minor":row.quoted_commission_minor,
         "statement":report,"billable_minor":0,"invoice_issued":False,
         "recognized_revenue_minor":0,"posting_enabled":False,"execution_authorized":False}
