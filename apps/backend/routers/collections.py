@@ -1,0 +1,91 @@
+"""Unified test collection lifecycle; never dispatches or posts a payment."""
+from uuid import UUID
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from core.access_control import MerchantContext, merchant_context, idempotency_key
+from database.models import CollectionDraft
+from database.schemas.collections import CollectionRequest
+from database.session import get_db
+from services.collection_drafts import create_collection_draft, cancel_collection_draft, collection_payload, _scope
+
+
+class CollectionRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+        async def safe_handler(request):
+            try:
+                response = await handler(request)
+            except RequestValidationError:
+                response = JSONResponse({"detail":"Invalid collection request"},status_code=422)
+            response.headers["Cache-Control"]="no-store"
+            return response
+        return safe_handler
+
+
+router=APIRouter(prefix="/payments/collections",tags=["Collection rehearsals"],route_class=CollectionRoute)
+
+
+def collection_context(ctx: MerchantContext=Depends(merchant_context)):
+    if (set(ctx.api_key.scopes or []) != {"payments:collections:test"}
+            or ctx.application.environment!="test" or not ctx.api_key.prefix.startswith("ipb_test_")):
+        raise HTTPException(403,"Dedicated collection rehearsal permission required")
+    return ctx
+
+
+class CancelRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    version: int=Field(ge=0,strict=True)
+
+
+def owned(db,ctx,draft_id):
+    row=db.scalar(select(CollectionDraft).where(CollectionDraft.id==str(draft_id),
+        CollectionDraft.application_id==ctx.application.id,
+        CollectionDraft.application_id.in_(_scope(ctx.merchant.id,ctx.application.id))))
+    if row is None:
+        raise HTTPException(404,"Collection not found")
+    return row
+
+
+@router.post("")
+def create(data: CollectionRequest, db: Session=Depends(get_db),
+           ctx: MerchantContext=Depends(collection_context),key: str=Depends(idempotency_key)):
+    try:
+        row=create_collection_draft(db,merchant_id=ctx.merchant.id,application_id=ctx.application.id,
+                                    key=key,request=data)
+        result=collection_payload(row)
+        db.commit()
+        return result
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409,"Invalid or conflicting collection terms") from None
+
+
+@router.get("")
+def list_drafts(limit: int=Query(50,ge=1,le=200),db: Session=Depends(get_db),
+                ctx: MerchantContext=Depends(collection_context)):
+    rows=db.scalars(select(CollectionDraft).where(CollectionDraft.application_id==ctx.application.id,
+        CollectionDraft.application_id.in_(_scope(ctx.merchant.id,ctx.application.id))
+    ).order_by(CollectionDraft.created_at.desc(),CollectionDraft.id).limit(limit)).all()
+    return [collection_payload(row) for row in rows]
+
+
+@router.get("/{draft_id}")
+def retrieve(draft_id: UUID,db: Session=Depends(get_db),ctx: MerchantContext=Depends(collection_context)):
+    return collection_payload(owned(db,ctx,draft_id))
+
+
+@router.post("/{draft_id}/cancel")
+def cancel(draft_id: UUID,data: CancelRequest,db: Session=Depends(get_db),
+           ctx: MerchantContext=Depends(collection_context)):
+    owned(db,ctx,draft_id)
+    if not cancel_collection_draft(db,merchant_id=ctx.merchant.id,application_id=ctx.application.id,
+                                   draft_id=str(draft_id),expected_version=data.version):
+        db.rollback()
+        raise HTTPException(409,"Collection state or version conflict")
+    db.commit()
+    return collection_payload(owned(db,ctx,draft_id))
