@@ -28,7 +28,7 @@ def _revision(db,merchant_id,application_id):
         ProviderConfiguration.application_id==application_id,
         ProviderConfiguration.provider=="iveri",ProviderConfiguration.environment=="sandbox",
         ProviderConfiguration.mode=="disabled",ProviderConfiguration.enabled.is_(False)
-    ).with_for_update())
+    ).with_for_update().execution_options(populate_existing=True))
     if row is None or not row.api_key_ciphertext:
         raise ValueError("Unavailable test configuration")
     credentials=open_credentials(row.api_key_ciphertext,merchant_id=merchant_id,application_id=application_id)
