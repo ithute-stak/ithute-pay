@@ -3,16 +3,12 @@
 Only offline notification inspection and fixture accounting. No real loan updates,
 provider authentication, network operations or production database writes.
 """
-from dataclasses import dataclass, field
 from decimal import Decimal
-from hashlib import sha256
-import json
 import re
 from uuid import UUID
 from sqlalchemy import (BigInteger, CheckConstraint, Column, ForeignKey, MetaData,
     String, Table, UniqueConstraint, insert, select, update)
 from .notifications import ExpectedNotification, inspect_notification
-from .cards import minor_units
 from .schedule_store import OfflineScheduleStore
 
 metadata=MetaData()
