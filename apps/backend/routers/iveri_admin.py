@@ -58,14 +58,18 @@ def _application(db, merchant_id, application_id):
 
 
 def _configuration(db, merchant_id, application_id):
-    return db.scalar(select(ProviderConfiguration).where(
+    rows = db.scalars(select(ProviderConfiguration).where(
         ProviderConfiguration.provider == "iveri",
         ProviderConfiguration.merchant_id == merchant_id,
-        ProviderConfiguration.application_id == application_id).with_for_update())
+        ProviderConfiguration.application_id == application_id).with_for_update().execution_options(populate_existing=True)).all()
+    if len(rows)>1:
+        raise HTTPException(409,"Ambiguous test configuration")
+    return rows[0] if rows else None
 
 
 def _summary(row):
-    return {"configured": row is not None, "environment": "sandbox",
+    isolated = bool(row and row.environment=="sandbox" and row.mode=="disabled" and row.enabled is False)
+    return {"configured": row is not None, "environment": "sandbox", "configuration_isolated":isolated,
             "has_credentials": bool(row and row.api_key_ciphertext),
             "dispatch_enabled": False, "live_enabled": False}
 
@@ -80,7 +84,9 @@ def retrieve(merchant_id: str, application_id: str, db: Session = Depends(get_db
 @router.put("/merchants/{merchant_id}/applications/{application_id}")
 def provision(merchant_id: str, application_id: str, data: TestConfiguration,
               db: Session = Depends(get_db), user: User = Depends(_network_admin)):
-    _application(db, merchant_id, application_id)
+    app = _application(db, merchant_id, application_id)
+    if app.status != "active":
+        raise HTTPException(409, "Active test application required")
     # Do not use the crypto helper's fallback to the authentication signing key.
     if not settings.DATA_ENCRYPTION_KEY or len(settings.DATA_ENCRYPTION_KEY) < 32 or settings.DATA_ENCRYPTION_KEY == settings.SECRET_KEY:
         raise HTTPException(503, "Dedicated data encryption key required")
@@ -100,6 +106,9 @@ def provision(merchant_id: str, application_id: str, data: TestConfiguration,
     row.market = "iveri"
     row.country = "LES"
     row.currency = "LSL"
+    row.service_provider_code = None
+    row.origin = None
+    row.public_key = None
     row.api_key_ciphertext = encrypted
     row.metadata_json = {"purpose": "test_configuration_only"}
     db.add(row)
@@ -120,6 +129,11 @@ def revoke(merchant_id: str, application_id: str, db: Session = Depends(get_db),
         row.api_key_ciphertext = None
         row.enabled = False
         row.mode = "disabled"
+        row.environment = "sandbox"
+        row.service_provider_code = None
+        row.origin = None
+        row.public_key = None
+        row.metadata_json = {"purpose":"test_configuration_only"}
         write_audit(db, actor_type="user", actor_id=user.id, action="iveri.test_configuration.revoked",
                     resource_type="provider_configuration", resource_id=row.id,
                     merchant_id=merchant_id, metadata={"application_id": application_id})
