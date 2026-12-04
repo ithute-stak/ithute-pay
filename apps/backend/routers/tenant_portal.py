@@ -357,3 +357,40 @@ def list_card_drafts(merchant_id: str, db: Session = Depends(get_db),
         .limit(101)).all()
     return {"dispatch_enabled": False, "truncated": len(rows) > 100,
             "drafts": [{**payload(row), "application_name": name} for row, name in rows[:100]]}
+
+
+@router.get("/merchants/{merchant_id}/iveri/settlement-cases")
+def list_card_settlement_cases(merchant_id: str, db: Session = Depends(get_db),
+                               user: User = Depends(get_current_active_user)):
+    """Cookie-authenticated financial rehearsal reports, no API key in browser."""
+    from datetime import datetime, timezone
+    from fastapi.responses import JSONResponse
+    from database.models import IVeriSettlementCase
+    from providers.iveri.settlement_cases import case_payload
+    _allowed_tenant(db, user, merchant_id)
+    membership = db.scalar(select(TenantUserMembership).where(
+        TenantUserMembership.user_id == user.id,
+        TenantUserMembership.merchant_id == merchant_id,
+        TenantUserMembership.status == "active"))
+    contract = db.scalar(select(TenantMerchantContract).where(
+        TenantMerchantContract.tenant_merchant_id == merchant_id,
+        TenantMerchantContract.status == "approved",
+        TenantMerchantContract.kyc_status == "verified"))
+    now = datetime.now(timezone.utc)
+    def utc(value):
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+    if (membership is None or membership.role not in {"owner", "manager", "finance"}
+            or contract is None or contract.custody_mode != "own_shortcode"
+            or (contract.effective_at is not None and utc(contract.effective_at) > now)
+            or (contract.expires_at is not None and utc(contract.expires_at) <= now)):
+        raise HTTPException(403, "Financial reporting access unavailable")
+    rows = db.execute(select(IVeriSettlementCase, Application.name)
+        .join(Application, Application.id == IVeriSettlementCase.application_id)
+        .where(Application.merchant_id == merchant_id, Application.environment == "test",
+               Application.status == "active")
+        .order_by(IVeriSettlementCase.created_at.desc(), IVeriSettlementCase.id)
+        .limit(101)).all()
+    return JSONResponse({"posting_enabled": False, "settlement_verified": False,
+        "truncated": len(rows) > 100,
+        "cases": [{**case_payload(row), "application_name": name} for row, name in rows[:100]]},
+        headers={"Cache-Control":"no-store"})
