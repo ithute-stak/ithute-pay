@@ -1,3 +1,4 @@
+from database.models.iveri_billing import IVeriBillingPreview
 from database.models.iveri_settlement import IVeriSettlementCase
 from database.models.card_pos import CardPOSTerminal, CardPOSSale
 from database.models.card_payment_request import CardPaymentRequest
@@ -58,6 +59,7 @@ from database.models.user import User
 from database.models.webhook import Event, WebhookDelivery, WebhookEndpoint
 
 __all__ = [
+    'IVeriBillingPreview',
     'IVeriSettlementCase',
     'CardPOSTerminal', 'CardPOSSale',
     'CardPaymentRequest',
