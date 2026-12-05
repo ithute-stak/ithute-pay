@@ -87,6 +87,65 @@ function validDebitStatus(value:unknown):value is DebitStatus{
     (d.attempt===null||validDebitAttempt(d.attempt))&&
     [d.retry_authorized,d.posting_enabled,d.live_enabled].every(v=>v===false);
 }
+const accountingAccounts=["gateway_fee_receivable","gateway_fee_revenue","synthetic_fee_cash"] as const;
+type AccountingAccount=typeof accountingAccounts[number];
+type AccountingLine={account:AccountingAccount;debit_minor:number;credit_minor:number};
+type AccountingJournal={reference:string;event_id:string;collection_id:string;kind:string;lines:AccountingLine[]};
+type AccountingReport={schema_version:1;source:"offline_accounting_fixture";currency:"LSL";mode:"provider_direct";
+  event_count:number;journal_count:number;journals:AccountingJournal[];
+  trial_balance:Record<AccountingAccount,{debit_minor:number;credit_minor:number}>;
+  total_debit_minor:number;total_credit_minor:number;fee_receivable_minor:number;
+  hypothetical_fee_revenue_minor:number;synthetic_fee_cash_minor:number;
+  actual_recognized_revenue_minor:0;merchant_balance_effect_minor:0;
+  provider_certified:false;payment_verified:false;settlement_verified:false;
+  execution_authorized:false;posting_enabled:false;live_enabled:false;evidence_sha256:string};
+function validAccountingReport(value:unknown):value is AccountingReport{
+  if(!value||typeof value!=="object")return false;
+  const r=value as AccountingReport;
+  const validMinor=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0&&v<=99999999999999;
+  const validId=(v:unknown):v is string=>typeof v==="string"&&/^synthetic-[a-z0-9-]{1,48}$/.test(v);
+  if(r.schema_version!==1||r.source!=="offline_accounting_fixture"||r.currency!=="LSL"||r.mode!=="provider_direct"||
+    r.event_count!==5||r.journal_count!==5||!Array.isArray(r.journals)||r.journals.length!==5||
+    !r.trial_balance||typeof r.trial_balance!=="object"||Object.keys(r.trial_balance).length!==accountingAccounts.length||
+    r.actual_recognized_revenue_minor!==0||r.merchant_balance_effect_minor!==0||
+    ![r.provider_certified,r.payment_verified,r.settlement_verified,r.execution_authorized,r.posting_enabled,r.live_enabled].every(x=>x===false)||
+    typeof r.evidence_sha256!=="string"||!/^[0-9a-f]{64}$/.test(r.evidence_sha256)||
+    ![r.total_debit_minor,r.total_credit_minor,r.fee_receivable_minor,r.hypothetical_fee_revenue_minor,r.synthetic_fee_cash_minor].every(validMinor))return false;
+  const totals:AccountingReport["trial_balance"]={gateway_fee_receivable:{debit_minor:0,credit_minor:0},
+    gateway_fee_revenue:{debit_minor:0,credit_minor:0},synthetic_fee_cash:{debit_minor:0,credit_minor:0}};
+  const events=new Set<string>();
+  for(const j of r.journals){
+    if(!j||!validId(j.event_id)||!validId(j.collection_id)||j.reference!=="iveri:synthetic:"+j.event_id||
+      events.has(j.event_id)||!["collection","refund","fee_receipt","void_with_fee_waiver"].includes(j.kind)||
+      !Array.isArray(j.lines)||j.lines.length!==2)return false;
+    events.add(j.event_id);
+    let debits=0,credits=0;
+    const accounts=new Set<AccountingAccount>();
+    for(const l of j.lines){
+      if(!l||!accountingAccounts.includes(l.account)||accounts.has(l.account)||!validMinor(l.debit_minor)||!validMinor(l.credit_minor)||
+        (l.debit_minor>0)===(l.credit_minor>0))return false;
+      accounts.add(l.account);
+      totals[l.account].debit_minor+=l.debit_minor;totals[l.account].credit_minor+=l.credit_minor;
+      debits+=l.debit_minor;credits+=l.credit_minor;
+    }
+    if(debits!==credits||debits<=0)return false;
+    const debit=j.lines.find(l=>l.debit_minor>0)?.account;
+    const credit=j.lines.find(l=>l.credit_minor>0)?.account;
+    const expected=j.kind==="fee_receipt"?["synthetic_fee_cash","gateway_fee_receivable"]:
+      j.kind==="void_with_fee_waiver"?["gateway_fee_revenue","gateway_fee_receivable"]:["gateway_fee_receivable","gateway_fee_revenue"];
+    if(debit!==expected[0]||credit!==expected[1])return false;
+  }
+  const debit=accountingAccounts.reduce((sum,a)=>sum+totals[a].debit_minor,0);
+  const credit=accountingAccounts.reduce((sum,a)=>sum+totals[a].credit_minor,0);
+  return accountingAccounts.every(a=>r.trial_balance[a]?.debit_minor===totals[a].debit_minor&&r.trial_balance[a]?.credit_minor===totals[a].credit_minor)&&
+    debit===credit&&debit===r.total_debit_minor&&credit===r.total_credit_minor&&
+    totals.gateway_fee_receivable.debit_minor-totals.gateway_fee_receivable.credit_minor===r.fee_receivable_minor&&
+    totals.gateway_fee_revenue.credit_minor-totals.gateway_fee_revenue.debit_minor===r.hypothetical_fee_revenue_minor&&
+    totals.synthetic_fee_cash.debit_minor-totals.synthetic_fee_cash.credit_minor===r.synthetic_fee_cash_minor&&
+    r.fee_receivable_minor+r.synthetic_fee_cash_minor===r.hypothetical_fee_revenue_minor;
+}
+const accountingMoney=(minor:number)=>"M"+(minor/100).toLocaleString("en-LS",{minimumFractionDigits:2,maximumFractionDigits:2});
+const accountingLabels:Record<AccountingAccount,string>={gateway_fee_receivable:"Gateway fee receivable",gateway_fee_revenue:"Hypothetical gateway fee revenue",synthetic_fee_cash:"Synthetic fee cash"};
 type StatusObservation=Omit<DebitAttempt,"source"|"outcome">&{
   source:"certification_status_enquiry";debit_audit_id:string;
   outcome:DebitAttempt["outcome"]|"correlation_mismatch";
@@ -255,6 +314,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   const [rehearsal,setRehearsal] = useState<RehearsalResult|null>(null);
   const [gatewayReference,setGatewayReference] = useState("");
   const [gatewayEvidence,setGatewayEvidence] = useState<{outcome:string;http_status:number|null;audit_id:string}|null>(null);
+  const [accountingReport,setAccountingReport]=useState<AccountingReport|null>(null);
   const [debitStatus,setDebitStatus]=useState<DebitStatus|null>(null);
   const [debitExpiry,setDebitExpiry]=useState("");
   const [debitConfirmed,setDebitConfirmed]=useState(emptyDebitConfirmations);
@@ -311,11 +371,11 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     setReporting(false);
   }
   function clearScope() {
-    resetDebit(); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null); setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
+    setAccountingReport(null); resetDebit(); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null); setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
   }
   async function run(action: "load" | "save" | "revoke", values?: FormData) {
     if (!scoped || inFlight.current || (action !== "load" && !summary)) return;
-    inFlight.current=true; setBusy(true); resetDebit(); setMessage(""); setRehearsal(null); setGatewayReference(""); setGatewayEvidence(null); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null);
+    inFlight.current=true; setBusy(true); setAccountingReport(null); resetDebit(); setMessage(""); setRehearsal(null); setGatewayReference(""); setGatewayEvidence(null); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null);
     const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
       "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/"+environment;
     try {
@@ -423,6 +483,21 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
       }
     }catch{setMessage("Status history or observation unavailable. Reload history and review the original attempt. No debit replay is permitted.");}
     finally{setStatusConfirmed(emptyStatusConfirmations);setBusy(false);inFlight.current=false;}
+  }
+  async function loadAccountingRehearsal(){
+    if(environment!=="sandbox"||!scoped||inFlight.current)return;
+    inFlight.current=true;setBusy(true);setAccountingReport(null);setMessage("");
+    try{
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant)+
+        "/applications/"+encodeURIComponent(application)+"/environment-profiles/sandbox/accounting-rehearsal";
+      const response=await fetch(url,{method:"GET",credentials:"include",cache:"no-store"});
+      if(!response.ok)throw new Error("Unavailable");
+      const report:unknown=await response.json();
+      if(!validAccountingReport(report))throw new Error("Invalid accounting report");
+      setAccountingReport(report);
+      setMessage("Synthetic accounting rehearsal loaded. No payment, posting or balance change.");
+    }catch{setMessage("Accounting rehearsal unavailable or inconsistent. No financial evidence displayed.");}
+    finally{setBusy(false);inFlight.current=false;}
   }
   async function testTokenization(){
     if(environment!=="sandbox"||!summary?.configuration_valid||summary.state!=="staged"||
@@ -848,6 +923,34 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
         <button type="button" className={primaryButton} disabled={busy||!canObserveStatus||!statusConfirmations.every(c=>statusConfirmed[c.key])} onClick={()=>void manageCertificationHistory("observe")}>Send approved certification status enquiry</button>
       </>}
     </section>
+    {environment==="sandbox"&&<section className="rounded-xl border border-border p-4 space-y-3" aria-label="Synthetic accounting rehearsal">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">Synthetic accounting rehearsal</h3>
+        <span className="rounded-lg border border-border px-2 py-1 text-xs font-semibold">Offline fixture — non-posting</span>
+      </div>
+      <p className="text-sm text-muted-foreground">Fixed synthetic direct-settlement lifecycle using the default pricing policy, not the selected merchant's actual tariff or transactions. Collection and refund principal remain outside IthutePay's ledger. Void commission waiver is a hypothetical test assumption, not an approved commercial term.</p>
+      <button type="button" className={button} disabled={busy||!scoped} onClick={()=>void loadAccountingRehearsal()}>Load synthetic accounting report</button>
+      {accountingReport&&<div className="space-y-3">
+        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+          {[["Hypothetical fee revenue",accountingReport.hypothetical_fee_revenue_minor],["Synthetic fees received",accountingReport.synthetic_fee_cash_minor],
+            ["Synthetic receivable",accountingReport.fee_receivable_minor],["Actual merchant balance effect",accountingReport.merchant_balance_effect_minor]].map(([label,value])=>
+            <div key={String(label)} className="rounded-lg border border-border p-3"><p className="text-xs text-muted-foreground">{label}</p><p className="font-semibold text-lg tabular-nums">{accountingMoney(Number(value))}</p></div>)}
+        </div>
+        <p className="text-sm font-semibold">Balanced synthetic trial balance · {accountingReport.journal_count} journals</p>
+        <div className="overflow-x-auto"><table className="w-full text-sm" aria-label="Synthetic trial balance">
+          <thead><tr className="text-muted-foreground border-b border-border"><th scope="col" className="text-left p-2">Account</th><th scope="col" className="text-right p-2">Debit</th><th scope="col" className="text-right p-2">Credit</th></tr></thead>
+          <tbody>{accountingAccounts.map(a=><tr key={a} className="border-b border-border"><th scope="row" className="text-left p-2 font-normal">{accountingLabels[a]}</th><td className="text-right p-2 tabular-nums">{accountingMoney(accountingReport.trial_balance[a].debit_minor)}</td><td className="text-right p-2 tabular-nums">{accountingMoney(accountingReport.trial_balance[a].credit_minor)}</td></tr>)}</tbody>
+          <tfoot><tr className="font-semibold"><th scope="row" className="text-left p-2">Total</th><td className="text-right p-2 tabular-nums">{accountingMoney(accountingReport.total_debit_minor)}</td><td className="text-right p-2 tabular-nums">{accountingMoney(accountingReport.total_credit_minor)}</td></tr></tfoot>
+        </table></div>
+        <div className="space-y-2">{accountingReport.journals.map(j=><div key={j.event_id} className="rounded-lg border border-border p-3 text-sm">
+          <p className="font-semibold capitalize">{j.kind.replaceAll("_"," ")}</p>
+          <p className="text-xs text-muted-foreground break-all">{j.reference} · {j.collection_id}</p>
+          {j.lines.map(l=><div key={l.account} className="flex flex-wrap items-center justify-between gap-2 pt-1"><span>{accountingLabels[l.account]}</span><span className="tabular-nums">{l.debit_minor?"Debit "+accountingMoney(l.debit_minor):"Credit "+accountingMoney(l.credit_minor)}</span></div>)}
+        </div>)}</div>
+        <p className="text-xs break-all">Fixture evidence SHA-256: {accountingReport.evidence_sha256}</p>
+        <p className="text-sm font-semibold">Actual recognized revenue: {accountingMoney(accountingReport.actual_recognized_revenue_minor)} · Posting disabled · Settlement unverified</p>
+      </div>}
+    </section>}
     {environment==="sandbox"&&<section className="rounded-xl border border-border p-4 space-y-3" aria-label="Bank-approved sandbox tokenization">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold">Bank-approved PANToken test</h3>
