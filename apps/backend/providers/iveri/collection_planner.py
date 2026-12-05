@@ -57,6 +57,28 @@ class CollectionDecision:
     balance_known: bool=False
 
 
+def bounded_collection_amount(*, requested_minor, outstanding_minor, installment_remaining_minor,
+                              mandate_remaining_minor, transaction_limit_minor, partial_amount_allowed):
+    """Shared integer-minor-unit arithmetic, not an authorization or balance check.
+
+    The caller independently establishes scope, dates, authority, outstanding
+    obligations and absence of an unresolved attempt. Never infer funds available.
+    """
+    values=(requested_minor,outstanding_minor,installment_remaining_minor,
+            mandate_remaining_minor,transaction_limit_minor)
+    if (any(type(v) is not int or not 0<=v<=MAX_MINOR for v in values)
+            or requested_minor==0 or type(partial_amount_allowed) is not bool):
+        raise ValueError("Invalid bounded collection terms")
+    if not outstanding_minor or not installment_remaining_minor:
+        return "nothing_due",0
+    amount=min(values)
+    if amount<=0:
+        return "mandate_limit_reached",0
+    if amount<requested_minor and not partial_amount_allowed:
+        return "amount_change_requires_permission",0
+    return "amount_prepared",amount
+
+
 def plan_scheduled_repayment(config: IVeriTestConfig, mandate: MandateFixture,
                              repayment: RepaymentFixture, *, today: date,
                              expected_mandate_version: int, reference: str, trace: str):
@@ -83,12 +105,13 @@ def plan_scheduled_repayment(config: IVeriTestConfig, mandate: MandateFixture,
         return CollectionDecision("retry_not_authorized")
     if today!=repayment.due_on or today not in mandate.scheduled_dates or not mandate.starts_on<=today<=mandate.ends_on or "scheduled" not in mandate.allowed_kinds:
         return CollectionDecision("outside_authorized_schedule")
-    amount=min(repayment.requested_minor,repayment.outstanding_minor,repayment.installment_remaining_minor,
-               repayment.mandate_remaining_minor,int(minor_units(mandate.maximum_amount)))
-    if amount<=0:
-        return CollectionDecision("mandate_limit_reached")
-    if amount<repayment.requested_minor and not repayment.partial_amount_allowed:
-        return CollectionDecision("amount_change_requires_permission")
+    outcome,amount=bounded_collection_amount(requested_minor=repayment.requested_minor,
+        outstanding_minor=repayment.outstanding_minor,installment_remaining_minor=repayment.installment_remaining_minor,
+        mandate_remaining_minor=repayment.mandate_remaining_minor,
+        transaction_limit_minor=int(minor_units(mandate.maximum_amount)),
+        partial_amount_allowed=repayment.partial_amount_allowed)
+    if outcome!="amount_prepared":
+        return CollectionDecision(outcome)
     if reference==trace:
         raise ValueError("Distinct reference and trace required")
     request=build_recurring_fixture(config,mandate,merchant_id=repayment.merchant_id,

@@ -1020,3 +1020,31 @@ def cancel_sandbox_installment(merchant_id: str,application_id: str,environment:
     except (ValueError,LookupError):
         db.rollback()
         raise HTTPException(409,"Sandbox installment lifecycle conflict") from None
+
+
+class SandboxRepaymentPreview(BaseModel):
+    model_config=ConfigDict(extra="forbid",strict=True)
+    expected_profile_version: int=Field(gt=0,le=2147483647)
+    expected_mandate_version: int=Field(ge=0,le=2147483647)
+    expected_version: int=Field(ge=0,le=2147483646)
+    outstanding_minor: int=Field(ge=0,le=9999999999)
+    requested_minor: int=Field(gt=0,le=100000)
+    assume_partial_permission: bool=False
+    confirm_synthetic_only: Literal[True]
+
+
+@router.post(SANDBOX_INSTALLMENTS_PATH+"/{installment_id}/repayment-preview")
+def preview_sandbox_repayment(merchant_id: str,application_id: str,environment: profiles.Environment,
+                              mandate_id: UUID,installment_id: UUID,data: SandboxRepaymentPreview,
+                              db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    from services.iveri_sandbox_installments import preview_repayment
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    try:
+        result=preview_repayment(db,merchant_id=merchant_id,application_id=application_id,
+            mandate_id=str(mandate_id),installment_id=str(installment_id),today=_mandate_today(),
+            **data.model_dump())
+        db.rollback()
+        return result
+    except (ValueError,LookupError):
+        db.rollback()
+        raise HTTPException(409,"Sandbox repayment preview blocked") from None

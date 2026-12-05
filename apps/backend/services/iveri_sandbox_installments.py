@@ -108,7 +108,7 @@ def generate_schedule(db, *, merchant_id,application_id,mandate_id,expected_prof
     return [_payload(item) for item in result]
 
 
-def hold_due(db, *, merchant_id,application_id,mandate_id,installment_id,
+def _eligible_due(db, *, merchant_id,application_id,mandate_id,installment_id,
              expected_profile_version,expected_mandate_version,expected_version,today):
     if type(expected_version) is not int or expected_version<0:
         raise ValueError("Invalid installment version")
@@ -123,9 +123,44 @@ def hold_due(db, *, merchant_id,application_id,mandate_id,installment_id,
             or not 1<=item.amount_minor<=limit or today not in _dates(row,today)):
         raise ValueError("Installment not locally eligible or already held")
     vault._validate_token(secret,today)
+    return item,limit
+
+
+def hold_due(db, *, merchant_id,application_id,mandate_id,installment_id,
+             expected_profile_version,expected_mandate_version,expected_version,today):
+    item,_=_eligible_due(db,merchant_id=merchant_id,application_id=application_id,
+        mandate_id=mandate_id,installment_id=installment_id,expected_profile_version=expected_profile_version,
+        expected_mandate_version=expected_mandate_version,expected_version=expected_version,today=today)
     item.state=HELD;item.version+=1
     db.flush()
     return _payload(item)
+
+
+def preview_repayment(db, *, merchant_id,application_id,mandate_id,installment_id,
+                      expected_profile_version,expected_mandate_version,expected_version,today,
+                      outstanding_minor,requested_minor,assume_partial_permission,confirm_synthetic_only):
+    """Compute local bounds from an unheld installment and hypothetical debt.
+
+    The operator's supplied balance is not a verified loan snapshot. The
+    partial-permission assumption is not a stored mandate permission. The result
+    is read-only and cannot become a payment instruction or reserve a period.
+    """
+    from providers.iveri.collection_planner import bounded_collection_amount
+    if confirm_synthetic_only is not True:
+        raise ValueError("Explicit hypothetical terms required")
+    item,limit=_eligible_due(db,merchant_id=merchant_id,application_id=application_id,
+        mandate_id=mandate_id,installment_id=installment_id,expected_profile_version=expected_profile_version,
+        expected_mandate_version=expected_mandate_version,expected_version=expected_version,today=today)
+    outcome,amount=bounded_collection_amount(requested_minor=requested_minor,
+        outstanding_minor=outstanding_minor,installment_remaining_minor=item.amount_minor,
+        mandate_remaining_minor=limit,transaction_limit_minor=limit,
+        partial_amount_allowed=assume_partial_permission)
+    return {**_payload(item),"outcome":outcome,"source":"hypothetical_lender_amount",
+        "requested_minor":requested_minor,"outstanding_minor":outstanding_minor,
+        "effective_limit_minor":limit,"proposed_minor":amount,
+        "hypothetical_remaining_minor":outstanding_minor-amount,
+        "assumed_partial_permission":assume_partial_permission,
+        "debt_verified":False,"partial_permission_verified":False,"reservation_created":False}
 
 
 def cancel_installment(db, *, merchant_id,application_id,mandate_id,installment_id,expected_version):

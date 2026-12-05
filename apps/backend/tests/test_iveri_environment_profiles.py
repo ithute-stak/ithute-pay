@@ -406,9 +406,43 @@ def test_staged_profiles(monkeypatch):
         actor.role="platform_admin"
         assert client.post(hold_url,json={**hold,"expected_version":1}).status_code==409
         assert client.post(hold_url,json={**hold,"confirm_local_hold_only":False}).status_code==422
+        preview_url=schedule_url+"/"+item["id"]+"/repayment-preview"
+        preview={"expected_profile_version":2,"expected_mandate_version":0,"expected_version":0,
+            "outstanding_minor":3500,"requested_minor":5000,"assume_partial_permission":False,
+            "confirm_synthetic_only":True}
+        actor.role="developer"
+        assert client.post(preview_url,json=preview).status_code==403
+        actor.role="platform_admin"
+        assert client.post(preview_url.replace(test,live,1),json=preview).status_code==409
+        assert client.post(preview_url.replace(test,path(aid,"sandbox",oid),1),json=preview).status_code==404
+        for change in ({"expected_profile_version":1},{"expected_mandate_version":1},{"expected_version":1}):
+            assert client.post(preview_url,json={**preview,**change}).status_code==409
+        for change in ({"requested_minor":0},{"outstanding_minor":-1},{"outstanding_minor":True},
+                       {"assume_partial_permission":"true"},{"confirm_synthetic_only":False},
+                       {"bank_balance_minor":3500}):
+            assert client.post(preview_url,json={**preview,**change}).status_code==422
+        blocked=client.post(preview_url,json=preview)
+        assert blocked.status_code==200,blocked.text
+        assert blocked.json()["outcome"]=="amount_change_requires_permission"
+        assert blocked.json()["proposed_minor"]==0
+        permitted=client.post(preview_url,json={**preview,"assume_partial_permission":True})
+        assert permitted.status_code==200,permitted.text
+        assert permitted.headers["cache-control"]=="no-store"
+        result=permitted.json()
+        assert result["outcome"]=="amount_prepared" and result["proposed_minor"]==3500
+        assert result["hypothetical_remaining_minor"]==0 and result["effective_limit_minor"]==5000
+        assert result["source"]=="hypothetical_lender_amount"
+        assert all(result[k] is False for k in ("debt_verified","partial_permission_verified",
+            "reservation_created","consent_verified","balance_verified","execution_authorized",
+            "dispatch_enabled","posting_enabled","retry_authorized"))
+        full=client.post(preview_url,json={**preview,"outstanding_minor":7000}).json()
+        assert full["proposed_minor"]==5000 and full["hypothetical_remaining_minor"]==2000
+        assert client.post(preview_url,json={**preview,"outstanding_minor":0}).json()["outcome"]=="nothing_due"
+        assert client.get(schedule_url).json()["installments"]==[item]
         held=client.post(hold_url,json=hold)
         assert held.status_code==200,held.text
         assert held.json()["state"]=="sandbox_held" and held.json()["version"]==1
+        assert client.post(preview_url,json={**preview,"expected_version":1}).status_code==409
         assert all(held.json()[k] is False for k in ("consent_verified","balance_verified",
             "execution_authorized","dispatch_enabled","posting_enabled","retry_authorized"))
         assert client.post(hold_url,json=hold).status_code==409
@@ -416,6 +450,7 @@ def test_staged_profiles(monkeypatch):
         cancelled=client.post(cancel_url,json={"expected_version":1})
         assert cancelled.status_code==200,cancelled.text
         assert cancelled.json()["state"]=="sandbox_cancel"
+        assert client.post(preview_url,json={**preview,"expected_version":2}).status_code==409
         assert client.post(hold_url,json={**hold,"expected_version":2}).status_code==409
         assert client.get(schedule_url).json()["installments"]==[cancelled.json()]
         from database.models import PaymentIntent
