@@ -266,10 +266,10 @@ def test_staged_profiles(monkeypatch):
             token_calls.append((cfg.test_application_id,kwargs))
             with Session(engine) as verification:
                 started=verification.scalar(select(AuditLog).where(
-                    AuditLog.merchant_id==mid,AuditLog.action=="iveri.sandbox_tokenization.attempt"))
+                    AuditLog.merchant_id==mid,AuditLog.action=="iveri.sandbox_tokenization.attempt").order_by(AuditLog.created_at.desc()).limit(1))
                 assert started.metadata_json["outcome"]=="started"
             return tokenization.TokenizationEvidence("reported_test_token",200,"0",
-                CardToken(token_id,tokenization._TEST_MASK,kwargs["expiry"]),request_id)
+                CardToken(token_id,tokenization._TEST_MASK,kwargs["expiry"]),request_id,tokenization.config_binding(cfg))
         monkeypatch.setattr(tokenization,"tokenize_approved_test_fixture",fake_tokenization)
         monkeypatch.setattr(settings,"IVERI_SANDBOX_TOKENIZATION_ENABLED",False)
         assert client.get(test).json()["sandbox_tokenization_enabled"] is False
@@ -307,10 +307,45 @@ def test_staged_profiles(monkeypatch):
             assert audit.metadata_json["outcome"]=="reported_test_token"
             assert audit.metadata_json["token_retained"] is False
             assert all(secret not in str(audit.metadata_json) for secret in (token_id,request_id,tokenization._TEST_PAN))
+            from datetime import timedelta
+            audit.created_at-=timedelta(minutes=2)
+            db.commit()
+        vault_url=test+"/sandbox-tokens"
+        assert client.get(vault_url).json()["tokens"]==[]
+        assert client.get(live+"/sandbox-tokens").status_code==409
+        assert client.get(path(aid,"sandbox",oid)+"/sandbox-tokens").status_code==404
+        retained=client.post(token_url,json={**token_request,"retain_test_token":True})
+        assert retained.status_code==200,retained.text
+        record=retained.json()
+        assert record["token_retained"] is True and record["retention_status"]=="retained"
+        stored_id=record["retained_token_id"]
+        assert len(token_calls)==2
+        from database.models import PaymentToken
+        with Session(engine) as db:
+            stored=db.get(PaymentToken,stored_id)
+            assert stored.state=="sandbox_test"
+            assert all(secret not in stored.ciphertext for secret in (token_id,request_id,tokenization._TEST_MASK))
+            assert stored.public_token not in retained.text
+        assert client.get(vault_url).json()["tokens"]==[{"id":stored_id,"state":"sandbox_test","version":0,"payment_enabled":False}]
+        revoke_url=vault_url+"/"+stored_id+"/revoke"
+        actor.role="developer"
+        assert client.get(vault_url).status_code==403
+        assert client.post(revoke_url,json={"expected_version":0}).status_code==403
+        actor.role="platform_admin"
+        assert client.post(revoke_url,json={"expected_version":1}).status_code==409
+        monkeypatch.setattr(settings,"IVERI_SANDBOX_TOKENIZATION_ENABLED",False)
+        revoked=client.post(revoke_url,json={"expected_version":0})
+        assert revoked.status_code==200,revoked.text
+        assert revoked.json()["state"]=="revoked"
+        assert client.get(vault_url).json()["tokens"]==[]
+        with Session(engine) as db:
+            assert db.get(PaymentToken,stored_id).ciphertext is None
+            audit=db.get(AuditLog,record["audit_id"])
             audit.metadata_json={**audit.metadata_json,"outcome":"started"}
             db.commit()
+        monkeypatch.setattr(settings,"IVERI_SANDBOX_TOKENIZATION_ENABLED",True)
         assert client.post(token_url,json=token_request).status_code==409
-        assert len(token_calls)==1
+        assert len(token_calls)==2
         monkeypatch.setattr(settings,"IVERI_SANDBOX_TOKENIZATION_ENABLED",False)
 
         assert client.post(rehearsal_url,json=request).status_code==409
