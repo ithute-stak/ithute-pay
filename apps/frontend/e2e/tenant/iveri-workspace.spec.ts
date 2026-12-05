@@ -137,6 +137,7 @@ test("local sandbox installment controls never expose financial execution",async
   const item={id:iid,mandate_id:mid,period:"once",due_on:day,amount_minor:5000,currency:"LSL",state:"sandbox_planned",version:0,mandate_version:0,consent_verified:false,balance_verified:false,execution_authorized:false,dispatch_enabled:false,posting_enabled:false,retry_authorized:false};
   let items:typeof item[]=[];
   const requests:string[]=[];
+  let malformedPreview=false;
   page.on("dialog",dialog=>dialog.accept());
   await page.route("**/api/v1/**",async route=>{
     const path=new URL(route.request().url()).pathname;
@@ -157,6 +158,20 @@ test("local sandbox installment controls never expose financial execution",async
         requests.push("generate");items=[{...item}];
       }
       return route.fulfill({json:{environment:"sandbox",mandate_id:mid,mandate_state:"sandbox_test",today:day,installments:items,execution_authorized:false,dispatch_enabled:false,posting_enabled:false}});
+    }
+    if(path.endsWith("/repayment-preview")){
+      expect(method).toBe("POST");
+      const data=route.request().postDataJSON();
+      expect(data).toEqual({expected_profile_version:2,expected_mandate_version:0,expected_version:0,
+        outstanding_minor:3500,requested_minor:5000,assume_partial_permission:data.assume_partial_permission,confirm_synthetic_only:true});
+      expect(typeof data.assume_partial_permission).toBe("boolean");
+      requests.push("preview");
+      const partial=data.assume_partial_permission===true;
+      return route.fulfill({json:{...item,outcome:partial?"amount_prepared":"amount_change_requires_permission",
+        source:"hypothetical_lender_amount",requested_minor:5000,outstanding_minor:3500,
+        effective_limit_minor:5000,proposed_minor:partial?3500:0,hypothetical_remaining_minor:partial?0:3500,
+        assumed_partial_permission:partial,debt_verified:false,partial_permission_verified:false,
+        reservation_created:malformedPreview}});
     }
     if(path.endsWith("/hold")){
       expect(method).toBe("POST");
@@ -186,13 +201,34 @@ test("local sandbox installment controls never expose financial execution",async
   await sandbox.getByLabel("Installment amount (lisente)").fill("5000");
   await sandbox.getByRole("button",{name:"Generate test schedule"}).click();
   await expect(sandbox.getByText("Planned · version 0")).toBeVisible();
+  const preview=sandbox.getByRole("region",{name:"Hypothetical repayment preview"});
+  await expect(preview.getByRole("button",{name:"Calculate test repayment"})).toBeDisabled();
+  await preview.getByLabel("Hypothetical outstanding debt (lisente)").fill("3500");
+  await preview.getByLabel("Requested repayment (lisente)").fill("5000");
+  await preview.getByRole("button",{name:"Calculate test repayment"}).click();
+  await expect(preview.getByText("Amount change requires permission",{exact:true})).toBeVisible();
+  await expect(preview.getByText("Proposed amount: M0.00",{exact:true})).toBeVisible();
+  await preview.getByRole("checkbox").check();
+  await expect(preview.getByText("Amount change requires permission",{exact:true})).toHaveCount(0);
+  await preview.getByRole("button",{name:"Calculate test repayment"}).click();
+  await expect(preview.getByText("Proposed amount: M35.00",{exact:true})).toBeVisible();
+  await expect(preview.getByText("Hypothetical remaining debt: M0.00",{exact:true})).toBeVisible();
+  malformedPreview=true;
+  await preview.getByRole("button",{name:"Calculate test repayment"}).click();
+  await expect(sandbox.getByText("Repayment preview blocked or unverified. Reload installments before retrying.",{exact:true})).toBeVisible();
+  await expect(preview.getByText("Proposed amount: M35.00",{exact:true})).toHaveCount(0);
+  malformedPreview=false;
+  await preview.getByRole("button",{name:"Calculate test repayment"}).click();
+  await expect(preview.getByText("Proposed amount: M35.00",{exact:true})).toBeVisible();
   await sandbox.getByRole("button",{name:"Hold locally"}).click();
   await expect(sandbox.getByText("Locally held · version 1")).toBeVisible();
+  await expect(preview).toHaveCount(0);
   await expect(sandbox.getByRole("button",{name:"Hold locally"})).toBeDisabled();
   await sandbox.getByRole("button",{name:"Cancel installment"}).click();
   await expect(sandbox.getByText("Cancelled · version 2")).toBeVisible();
   await expect(sandbox.getByRole("button",{name:"Cancel installment"})).toBeDisabled();
-  expect(requests).toEqual(["generate","hold","cancel"]);
+  expect(requests).toEqual(["generate","preview","preview","preview","preview","hold","cancel"]);
   await page.getByRole("tab",{name:"Production / Live",exact:true}).click();
   await expect(page.getByRole("button",{name:"Generate test schedule"})).toHaveCount(0);
+  await expect(page.getByRole("region",{name:"Hypothetical repayment preview"})).toHaveCount(0);
 });
