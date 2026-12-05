@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = 'development'
     # Explicit operator opt-in for acquirer-approved read-only Test enquiries only.
     IVERI_SANDBOX_READONLY_ENABLED: bool = False
+    IVERI_SANDBOX_TOKENIZATION_ENABLED: bool = False
     DEBUG: bool = True
     EXPOSE_ERROR_DETAILS: bool = False
     APP_TIMEZONE: str = 'Africa/Maseru'
