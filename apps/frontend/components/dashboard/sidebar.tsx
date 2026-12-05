@@ -30,7 +30,7 @@ function NavLink({
   onNavigate?: () => void;
 }) {
   const path = usePathname();
-  const exactOnly = href === "/dashboard/provider" || href === "/dashboard/testing";
+  const exactOnly = ["/dashboard", "/dashboard/provider", "/dashboard/testing", "/dashboard/providers/iveri"].includes(href);
   const active = exactOnly ? path === href : path === href || path.startsWith(`${href}/`);
   return (
     <Link
@@ -38,6 +38,7 @@ function NavLink({
       onClick={onNavigate}
       title={collapsed ? `${label} — ${description}` : undefined}
       aria-label={label}
+      aria-current={active ? "page" : undefined}
       className={cn(
         "group flex rounded-xl transition-all duration-200",
         collapsed ? "h-11 items-center justify-center px-2" : "items-start gap-3 px-3 py-2.5",
