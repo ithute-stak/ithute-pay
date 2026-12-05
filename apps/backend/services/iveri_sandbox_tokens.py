@@ -12,7 +12,7 @@ import secrets
 from uuid import UUID
 from sqlalchemy import select
 
-from database.models import PaymentToken
+from database.models import Application, PaymentCustomer, PaymentToken
 from database.config.config import settings
 from providers.iveri import environment_profiles as profiles
 from providers.iveri.cards import CardToken
@@ -39,7 +39,16 @@ def _profile(db, merchant_id, application_id, expected_version, expected_revisio
 
 
 def _fixture_customer(db, merchant_id, application_id, customer_id, *, active=True):
-    customer=_customer(db,merchant_id,application_id,customer_id)
+    if active:
+        customer=_customer(db,merchant_id,application_id,customer_id)
+    else:
+        # Revocation remains possible after merchant/application/customer deactivation.
+        customer=db.scalar(select(PaymentCustomer).join(Application,Application.id==PaymentCustomer.application_id)
+            .where(PaymentCustomer.id==customer_id,PaymentCustomer.application_id==application_id,
+                Application.merchant_id==merchant_id,Application.environment=="test")
+            .with_for_update(of=PaymentCustomer).execution_options(populate_existing=True))
+        if customer is None:
+            raise ValueError("Unavailable scoped customer")
     if (customer.external_reference!=FIXTURE_CUSTOMER or customer.idempotency_key!=FIXTURE_CUSTOMER
             or (active and customer.state!="active")):
         raise ValueError("Dedicated synthetic sandbox customer required")
