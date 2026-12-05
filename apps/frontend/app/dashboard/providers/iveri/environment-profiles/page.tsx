@@ -916,20 +916,6 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     <Tabs id={tabId} label="Configuration sections" items={tabs} value={section} onChange={setSection} disabled={busy}/>
     <div role="tabpanel" id={tabId+"-panel-credentials"} aria-labelledby={tabId+"-tab-credentials"} hidden={section!=="credentials"}>
       <div className="space-y-4">
-      {environment==="sandbox"&&<section aria-label="Certification readiness inventory" className="rounded-xl border border-border p-4 space-y-3">
-        <div className="flex flex-wrap justify-between items-center gap-2"><h3 className="font-semibold">Certification readiness inventory</h3><span className="rounded-lg border border-border px-2 py-1 text-xs font-semibold">Release: No go</span></div>
-        <p className="text-sm text-muted-foreground">Read-only snapshot of existing evidence. Reported results and offline tests do not certify the provider. No bank request or financial posting is made.</p>
-        <button type="button" className={button} disabled={busy||!scoped} onClick={()=>void loadCertificationInventory()}>Refresh certification inventory</button>
-        {readinessInventory&&<div role="status" className="space-y-3">
-          <p className="text-sm">Profile version {readinessInventory.profile_version} · {readinessInventory.profile_valid?"Locally validated":"Not validated"}</p>
-          <dl className="divide-y divide-border">{certificationChecks.map(k=><div key={k} className="flex justify-between gap-3 py-2 text-sm"><dt className="capitalize">{k.replaceAll("_"," ")}</dt><dd className="font-medium text-right">{certificationStates[readinessInventory.checks[k]]}</dd></div>)}</dl>
-          {readinessInventory.merchant_debit_attempt_reserved&&<p className="text-sm font-semibold">A merchant-wide Debit attempt is reserved. Never replay it.</p>}
-          <div className="grid gap-2 sm:grid-cols-3">{Object.entries(readinessInventory.network_switches).map(([k,v])=><div key={k} className="rounded-lg border border-border p-2 text-sm"><p className="capitalize">{k.replaceAll("_"," ")}</p><p className="font-semibold">{v?"Server opt-in enabled":"Server gate locked"}</p></div>)}</div>
-          <h4 className="text-sm font-semibold">External requirements — all pending</h4>
-          <ul className="list-disc pl-5 text-sm">{readinessInventory.external_blockers.map(k=><li key={k}>{k.replaceAll("_"," ")}</li>)}</ul>
-          <p className="text-sm font-semibold">Provider uncertified · Posting disabled · Live disabled</p>
-        </div>}
-      </section>}
       {(!summary||!scoped)&&<p className="rounded-xl border border-dashed border-border p-5 text-sm text-muted-foreground">Select an active merchant and application, then load profile status to view or configure credentials.</p>}
       {summary&&scoped&&<>
       <form ref={form} onSubmit={submit} autoComplete="off" className="rounded-xl border border-border p-4 md:p-5 space-y-4">
@@ -1214,6 +1200,20 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     </div>}
     <div role="tabpanel" id={tabId+"-panel-readiness"} aria-labelledby={tabId+"-tab-readiness"} hidden={section!=="readiness"}>
       <div className="space-y-4">
+      {environment==="sandbox"&&<section aria-label="Certification readiness inventory" className="rounded-xl border border-border p-4 space-y-3">
+        <div className="flex flex-wrap justify-between items-center gap-2"><h3 className="font-semibold">Certification readiness inventory</h3><span className="rounded-lg border border-border px-2 py-1 text-xs font-semibold">Release: No go</span></div>
+        <p className="text-sm text-muted-foreground">Read-only snapshot of existing evidence. Reported results and offline tests do not certify the provider. No bank request or financial posting is made.</p>
+        <button type="button" className={button} disabled={busy||!scoped} onClick={()=>void loadCertificationInventory()}>Refresh certification inventory</button>
+        {readinessInventory&&<div role="status" className="space-y-3">
+          <p className="text-sm">Profile version {readinessInventory.profile_version} · {readinessInventory.profile_valid?"Locally validated":"Not validated"}</p>
+          <dl className="divide-y divide-border">{certificationChecks.map(k=><div key={k} className="flex justify-between gap-3 py-2 text-sm"><dt className="capitalize">{k.replaceAll("_"," ")}</dt><dd className="font-medium text-right">{certificationStates[readinessInventory.checks[k]]}</dd></div>)}</dl>
+          {readinessInventory.merchant_debit_attempt_reserved&&<p className="text-sm font-semibold">A merchant-wide Debit attempt is reserved. Never replay it.</p>}
+          <div className="grid gap-2 sm:grid-cols-3">{Object.entries(readinessInventory.network_switches).map(([k,v])=><div key={k} className="rounded-lg border border-border p-2 text-sm"><p className="capitalize">{k.replaceAll("_"," ")}</p><p className="font-semibold">{v?"Server opt-in enabled":"Server gate locked"}</p></div>)}</div>
+          <h4 className="text-sm font-semibold">External requirements — all pending</h4>
+          <ul className="list-disc pl-5 text-sm">{readinessInventory.external_blockers.map(k=><li key={k}>{k.replaceAll("_"," ")}</li>)}</ul>
+          <p className="text-sm font-semibold">Provider uncertified · Posting disabled · Live disabled</p>
+        </div>}
+      </section>}
       {(!summary||!scoped)&&<p className="rounded-xl border border-dashed border-border p-5 text-sm text-muted-foreground">Select an active merchant and application, then load profile status to view or configure credentials.</p>}
       {summary&&scoped&&<>
       <dl className="grid gap-2 rounded-xl border border-border p-3 text-sm md:grid-cols-2">
