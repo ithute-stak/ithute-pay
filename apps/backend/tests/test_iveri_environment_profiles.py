@@ -347,6 +347,7 @@ def test_staged_profiles(monkeypatch):
         # never a replacement for its durable audit record.
         from datetime import timedelta
         from providers.iveri import certification_status
+        from uuid import uuid4
         status_url=debit_url+"/status"
         status_input={"expected_version":2,"debit_audit_id":debit_report["audit_id"],
             "confirm_test_application":True,"confirm_legacy_authentication":True,"confirm_readonly_only":True}
