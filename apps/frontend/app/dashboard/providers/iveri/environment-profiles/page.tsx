@@ -37,6 +37,26 @@ function validInstallment(value:unknown,mandateId:string):value is SandboxInstal
     Number.isSafeInteger(i.version)&&i.version>=0&&Number.isSafeInteger(i.mandate_version)&&i.mandate_version>=0&&
     [i.consent_verified,i.balance_verified,i.execution_authorized,i.dispatch_enabled,i.posting_enabled,i.retry_authorized].every(v=>v===false);
 }
+type RepaymentPreview=SandboxInstallment & {
+  outcome:"nothing_due"|"mandate_limit_reached"|"amount_change_requires_permission"|"amount_prepared";
+  source:"hypothetical_lender_amount";requested_minor:number;outstanding_minor:number;effective_limit_minor:number;
+  proposed_minor:number;hypothetical_remaining_minor:number;assumed_partial_permission:boolean;
+  debt_verified:false;partial_permission_verified:false;reservation_created:false;
+};
+function validRepaymentPreview(value:unknown,m:SandboxMandate,i:SandboxInstallment,debt:number,requested:number,partial:boolean):value is RepaymentPreview{
+  if(!validInstallment(value,m.id))return false;
+  const d=value as RepaymentPreview;
+  if(d.id!==i.id||d.version!==i.version||d.mandate_version!==m.version||d.state!=="sandbox_planned"||
+    d.due_on!==i.due_on||d.period!==i.period||d.amount_minor!==i.amount_minor||
+    d.source!=="hypothetical_lender_amount"||d.outstanding_minor!==debt||d.requested_minor!==requested||
+    d.assumed_partial_permission!==partial||d.debt_verified!==false||d.partial_permission_verified!==false||
+    d.reservation_created!==false||!Number.isSafeInteger(d.effective_limit_minor)||
+    d.effective_limit_minor<i.amount_minor||d.effective_limit_minor>m.maximum_minor)return false;
+  const cap=Math.min(debt,requested,i.amount_minor,d.effective_limit_minor);
+  const outcome=debt===0?"nothing_due":cap<requested&&!partial?"amount_change_requires_permission":"amount_prepared";
+  const proposed=outcome==="amount_prepared"?cap:0;
+  return d.outcome===outcome&&d.proposed_minor===proposed&&d.hypothetical_remaining_minor===debt-proposed;
+}
 const emptyMandate={token_id:"",reference:"",maximum_minor:"",starts_on:"",ends_on:"",frequency:"once" as "once"|"monthly"};
 type Summary = {
   assessment_schema: 1; activation_decision: "no_go"; sandbox_tokenization_enabled?: boolean;
@@ -170,7 +190,12 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   const [mandateAssessment,setMandateAssessment]=useState<{id:string;amount_minor:number;due_on:string}|null>(null);
   const [scheduleAmount,setScheduleAmount]=useState("");
   const [schedule,setSchedule]=useState<{mandate_id:string;today:string;items:SandboxInstallment[]}|null>(null);
-  function resetSchedule(){setSchedule(null);setScheduleAmount("");}
+  const [previewDebt,setPreviewDebt]=useState("");
+  const [previewRequested,setPreviewRequested]=useState("");
+  const [previewPartial,setPreviewPartial]=useState(false);
+  const [repaymentPreview,setRepaymentPreview]=useState<RepaymentPreview|null>(null);
+  function resetPreview(){setRepaymentPreview(null);setPreviewDebt("");setPreviewRequested("");setPreviewPartial(false);}
+  function resetSchedule(){setSchedule(null);setScheduleAmount("");resetPreview();}
   function resetMandates(){resetSchedule();setMandates(null);setMandateToday("");setMandateForm(emptyMandate);setAssessmentAmount("");setMandateAssessment(null);}
   const [storedTokens,setStoredTokens] = useState<{id:string;state:"sandbox_test";version:number;payment_enabled:false}[]|null>(null);
   const [tokenEvidence,setTokenEvidence] = useState<{outcome:string;http_status:number|null;audit_id:string;observed_at:string;token_retained:boolean;retention_status:string}|null>(null);
@@ -376,7 +401,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     if(action==="hold"&&(!item||!summary?.configuration_valid||item.state!=="sandbox_planned"||item.due_on!==schedule?.today||item.mandate_version!==mandate.version))return;
     if(action==="cancel"&&(!item||item.state==="sandbox_cancel"))return;
     if(action!=="load"&&!window.confirm(action==="generate"?"Generate local synthetic installments only?":action==="hold"?"Record a local hold only? No funds will be reserved or collected.":"Cancel this local installment permanently? No bank instruction will be sent."))return;
-    inFlight.current=true;setBusy(true);setMessage("");setMandateAssessment(null);
+    inFlight.current=true;setBusy(true);setMessage("");setMandateAssessment(null);resetPreview();
     try{
       const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant)+"/applications/"+encodeURIComponent(application)+
         "/environment-profiles/sandbox/sandbox-mandates/"+encodeURIComponent(mandate.id)+"/installments";
@@ -408,6 +433,29 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
       setSchedule({mandate_id:mandate.id,today:d.today,items:d.installments});
       setMessage(action==="hold"?"Local hold recorded. No funds reserved.":action==="cancel"?"Local installment cancelled.":action==="generate"?"Local test schedule generated. No payment authorized.":"Local installments loaded.");
     }catch{setSchedule(null);setMessage("Schedule operation blocked or unverified. Reload installments before retrying.");}
+    finally{setBusy(false);inFlight.current=false;}
+  }
+  async function previewRepayment(m:SandboxMandate,i:SandboxInstallment){
+    const debt=Number(previewDebt),requested=Number(previewRequested);
+    if(environment!=="sandbox"||!scoped||inFlight.current||!summary?.configuration_valid||
+      schedule?.mandate_id!==m.id||i.state!=="sandbox_planned"||i.due_on!==schedule.today||
+      i.mandate_version!==m.version||!/^\d+$/.test(previewDebt)||!/^\d+$/.test(previewRequested)||
+      !Number.isSafeInteger(debt)||debt<0||debt>9999999999||
+      !Number.isSafeInteger(requested)||requested<1||requested>100000)return;
+    if(!window.confirm("Calculate from hypothetical lender-side amounts only? No bank balance or cardholder permission is verified."))return;
+    inFlight.current=true;setBusy(true);setMessage("");setRepaymentPreview(null);setMandateAssessment(null);
+    try{
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant)+"/applications/"+encodeURIComponent(application)+
+        "/environment-profiles/sandbox/sandbox-mandates/"+encodeURIComponent(m.id)+"/installments/"+encodeURIComponent(i.id)+"/repayment-preview";
+      const response=await fetch(url,{method:"POST",credentials:"include",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},
+        body:JSON.stringify({expected_profile_version:summary.version,expected_mandate_version:m.version,expected_version:i.version,
+          outstanding_minor:debt,requested_minor:requested,assume_partial_permission:previewPartial,confirm_synthetic_only:true})});
+      if(!response.ok)throw new Error("Preview rejected");
+      const d:unknown=await response.json();
+      if(!validRepaymentPreview(d,m,i,debt,requested,previewPartial))throw new Error("Unexpected repayment preview");
+      setRepaymentPreview(d);
+      setMessage("Hypothetical calculation only. No payment, reservation or verified debt update.");
+    }catch{setRepaymentPreview(null);setMessage("Repayment preview blocked or unverified. Reload installments before retrying.");}
     finally{setBusy(false);inFlight.current=false;}
   }
   async function testTransport(){
@@ -660,6 +708,22 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
               {schedule.items.length===0?<p className="text-sm">No installments yet.</p>:schedule.items.map(i=><div key={i.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-2">
                 <div><p className="text-sm font-medium">{i.due_on} · M{(i.amount_minor/100).toFixed(2)}</p><p className="text-xs text-muted-foreground">{i.state==="sandbox_planned"?"Planned":i.state==="sandbox_held"?"Locally held":"Cancelled"} · version {i.version}</p></div>
                 <div className="flex flex-wrap gap-2"><button type="button" className={button} disabled={busy||!summary?.configuration_valid||i.state!=="sandbox_planned"||i.due_on!==schedule.today||i.mandate_version!==m.version} onClick={()=>void manageSchedule("hold",m,i)}>Hold locally</button><button type="button" className={button} disabled={busy||i.state==="sandbox_cancel"} onClick={()=>void manageSchedule("cancel",m,i)}>Cancel installment</button></div>
+                {i.state==="sandbox_planned"&&i.due_on===schedule.today&&i.mandate_version===m.version&&<section aria-label="Hypothetical repayment preview" className="w-full border-t border-border pt-3 space-y-2">
+                  <h5 className="text-sm font-semibold">Hypothetical repayment preview</h5>
+                  <p className="text-xs text-muted-foreground">Use synthetic debt amounts only. This preview does not verify debt, cardholder permission or bank funds, and does not reserve or collect an amount.</p>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <label className="text-sm font-medium">Hypothetical outstanding debt (lisente)<input className={field} type="number" min={0} max={9999999999} step={1} disabled={busy} value={previewDebt} onChange={e=>{setPreviewDebt(e.target.value);setRepaymentPreview(null);}}/></label>
+                    <label className="text-sm font-medium">Requested repayment (lisente)<input className={field} type="number" min={1} max={100000} step={1} disabled={busy} value={previewRequested} onChange={e=>{setPreviewRequested(e.target.value);setRepaymentPreview(null);}}/></label>
+                  </div>
+                  <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={previewPartial} disabled={busy} onChange={e=>{setPreviewPartial(e.target.checked);setRepaymentPreview(null);}}/>Assume partial amount permission for this synthetic test only</label>
+                  <button type="button" className={button} disabled={busy||!summary?.configuration_valid||!/^\d+$/.test(previewDebt)||Number(previewDebt)>9999999999||!/^\d+$/.test(previewRequested)||Number(previewRequested)<1||Number(previewRequested)>100000} onClick={()=>void previewRepayment(m,i)}>Calculate test repayment</button>
+                  {repaymentPreview?.id===i.id&&<div role="status" className="rounded-md border border-border p-3 space-y-1 text-sm">
+                    <p className="font-semibold">{repaymentPreview.outcome==="amount_prepared"?"Hypothetical amount prepared":repaymentPreview.outcome==="nothing_due"?"Nothing due in this test":"Amount change requires permission"}</p>
+                    <p>Proposed amount: M{(repaymentPreview.proposed_minor/100).toFixed(2)}</p>
+                    <p>Hypothetical remaining debt: M{(repaymentPreview.hypothetical_remaining_minor/100).toFixed(2)}</p>
+                    <p className="text-xs text-muted-foreground">No payment authorized. No debt or balance verified. No reservation created.</p>
+                  </div>}
+                </section>}
               </div>)}
             </div>}
           </div>
