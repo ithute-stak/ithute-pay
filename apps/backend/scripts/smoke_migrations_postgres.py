@@ -37,7 +37,7 @@ with engine.connect() as db:
     assert "manual_retries" in columns, columns
     assert "attempts" in columns, columns
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0052_iveri_command_claims"], versions
+    assert versions == ["0053_iveri_sandbox_tokens"], versions
     draft = inspect(db)
     assert "ck_iveri_command_claim_state" in {c["name"] for c in draft.get_check_constraints("iveri_command_claims")}
     assert "uq_loan_hold_event_sequence" in {c["name"] for c in draft.get_unique_constraints("loan_repayment_hold_events")}
@@ -67,7 +67,7 @@ with engine.connect() as db:
     unique=[c["column_names"] for c in inspector.get_unique_constraints("iveri_billing_previews")]
     assert ["application_id","starts_on","revision"] in unique and ["supersedes_id"] in unique
     assert ["application_id","starts_on"] not in unique
-    assert db.scalar(text("SELECT version_num FROM alembic_version"))=="0052_iveri_command_claims"
+    assert db.scalar(text("SELECT version_num FROM alembic_version"))=="0053_iveri_sandbox_tokens"
     assert "ck_iveri_application_isolation" in {c["name"] for c in inspector.get_check_constraints("provider_configurations")}
     assert "ck_iveri_gateway_isolation" in {c["name"] for c in inspector.get_check_constraints("gateway_provider_configurations")}
 
