@@ -107,6 +107,59 @@ def test_collection_api_real_authentication(monkeypatch):
         with Session(engine) as db:
             for model in (CollectionDraft,PaymentIntent,JournalEntry):
                 assert db.scalar(select(func.count()).select_from(model))==0
+        # Authenticated lender claims remain separate from card authority.
+        from database.models.collection import LenderRepaymentSnapshot
+        from uuid import uuid4
+        snapshots=url+"/lender-snapshots"
+        loan=str(uuid4())
+        statement={"customer_id":customer_id,"loan_reference":loan,
+            "installment_reference":str(uuid4()),"version":1,
+            "as_of":snapshot["due_on"],"due_on":snapshot["due_on"],
+            "outstanding_minor":75000,"installment_remaining_minor":50000,
+            "currency":"LSL","confirm_synthetic_only":True}
+        location=snapshots+"/"+loan
+        assert client.post(snapshots,json=statement).status_code==401
+        assert client.post(snapshots,json=statement,headers=headers[2]).status_code==403
+        assert client.post(snapshots,json=statement,headers=headers[1]).status_code==409
+        assert client.get(location,headers=headers[0]).status_code==404
+        assert client.post(snapshots,json={**statement,"version":2},headers=headers[0]).status_code==409
+        for invalid in ({"version":True},{"outstanding_minor":-1},
+                {"installment_remaining_minor":75001},{"currency":"ZAR"},
+                {"bank_balance":75000},{"consent_verified":True},{"confirm_synthetic_only":False},
+                {"due_on":"2026-02-30"}):
+            assert client.post(snapshots,json={**statement,**invalid},headers=headers[0]).status_code==422
+        assert client.post(snapshots,json={**statement,"as_of":"2000-01-01"},headers=headers[0]).status_code==409
+        recorded=client.post(snapshots,json=statement,headers=headers[0])
+        assert recorded.status_code==200,recorded.text
+        evidence=recorded.json()
+        assert evidence["version"]==1 and evidence["outstanding_minor"]==75000
+        assert evidence["source"]=="authenticated_test_application_assertion"
+        assert evidence["current_business_date"] is True
+        assert all(evidence[k] is False for k in ("debt_verified","consent_verified","balance_verified",
+            "execution_authorized","dispatch_enabled","posting_enabled"))
+        assert recorded.headers["cache-control"]=="no-store"
+        assert client.post(snapshots,json=statement,headers=headers[0]).json()==evidence
+        assert client.get(location,headers=headers[0]).json()==evidence
+        assert client.get(location,headers=headers[1]).status_code==404
+        assert client.get(location,headers=headers[2]).status_code==403
+        assert client.post(snapshots,json={**statement,"outstanding_minor":80000},headers=headers[0]).status_code==409
+        assert client.post(snapshots,json={**statement,"version":3},headers=headers[0]).status_code==409
+        with Session(engine) as db:
+            other_customer=register_customer(db,**scope,key="other-customer-key",external_reference="other-customer-fixture")
+            other_customer_id=other_customer.id
+            db.commit()
+        assert client.post(snapshots,json={**statement,"version":2,"customer_id":other_customer_id},headers=headers[0]).status_code==409
+        revised={**statement,"version":2,"outstanding_minor":25000,"installment_remaining_minor":25000}
+        newer=client.post(snapshots,json=revised,headers=headers[0])
+        assert newer.status_code==200,newer.text
+        assert newer.json()["version"]==2 and newer.json()["fingerprint"]!=evidence["fingerprint"]
+        assert client.get(location,headers=headers[0]).json()==newer.json()
+        assert client.post(snapshots,json=statement,headers=headers[0]).status_code==409
+        with Session(engine) as db:
+            history=db.scalars(select(LenderRepaymentSnapshot).order_by(LenderRepaymentSnapshot.version)).all()
+            assert [(r.version,r.outstanding_minor,r.submitted_by_key_id) for r in history]==[(1,75000,kid),(2,25000,kid)]
+            for model in (CollectionDraft,PaymentIntent,JournalEntry):
+                assert db.scalar(select(func.count()).select_from(model))==0
         assert client.get(url).status_code==401
         assert client.get(url,headers=headers[2]).status_code==403
         assert client.post("/api/v1/payment-intents",headers=headers[0]).status_code==403
