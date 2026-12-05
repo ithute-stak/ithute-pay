@@ -766,6 +766,7 @@ def test_staged_profiles(monkeypatch):
         assert legacy_report.status_code==200,legacy_report.text
         assert legacy_report.json()["digest_signing"]=="not_applicable"
         assert legacy_report.json()["network_request_sent"] is False
+        monkeypatch.setattr(settings,"IVERI_SANDBOX_READONLY_ENABLED",True)
         assert client.post(enquiry_url,json=enquiry_request).status_code==409
         assert not gateway_calls
         enquiry_request["expected_version"]=2
