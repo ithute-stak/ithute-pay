@@ -13,7 +13,8 @@ from services.audit import write_audit
 from routers.collections import CollectionRoute
 from routers.merchant_network_admin import _network_admin
 from providers.iveri.reconciliation import CollectionRow
-from providers.iveri.settlement_reconciliation import BankSettlementFixture
+from providers.iveri.settlement_reconciliation import (BankSettlementFixture, assess_direct_settlement,
+    parse_bank_settlement_csv, MAX_BANK_CSV_BYTES)
 from providers.iveri.settlement_cases import record_case, review_case, list_cases, case_payload
 
 router=APIRouter(route_class=CollectionRoute,tags=["iVeri settlement rehearsals"])
@@ -55,14 +56,19 @@ class DepositFixture(BaseModel):
     amount_minor: int=Field(strict=True,ge=1,le=9999999999)
 
 
-class CaseCreate(BaseModel):
+class CaseScope(BaseModel):
     model_config=ConfigDict(extra="forbid")
     acquirer: str=Field(pattern=r"^[A-Za-z0-9_.-]{1,32}$")
     merchant_usn: str=Field(pattern=r"^[0-9]{5,20}$")
     cycle: str=Field(pattern=r"^[0-9]{5,8}$")
     expected: list[CollectionFixture]=Field(max_length=1000)
     reported: list[CollectionFixture]=Field(max_length=1000)
+class CaseCreate(CaseScope):
     deposits: list[DepositFixture]=Field(max_length=1000)
+
+
+class CaseCSVPreview(CaseScope):
+    bank_csv: str=Field(min_length=1,max_length=MAX_BANK_CSV_BYTES,repr=False)
 
 
 class CaseReview(BaseModel):
@@ -87,6 +93,29 @@ def admin_list(merchant_id: UUID,application_id: UUID,limit: int=Query(50,ge=1,l
                db: Session=Depends(get_db),user: User=Depends(_network_admin)):
     ensure_scope(db,str(merchant_id),str(application_id))
     return list_cases(db,merchant_id=str(merchant_id),application_id=str(application_id),limit=limit)
+
+
+@router.post(ADMIN+"/csv-preview")
+def csv_preview(merchant_id: UUID,application_id: UUID,data: CaseCSVPreview,
+                db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    """Validate and compare an internal CSV fixture without creating a case or posting."""
+    mid,aid=str(merchant_id),str(application_id)
+    ensure_scope(db,mid,aid)
+    terms=dict(merchant_id=mid,acquirer=data.acquirer,merchant_usn=data.merchant_usn,cycle=data.cycle)
+    def rows(values):
+        return tuple(CollectionRow(**terms,recon_reference=x.recon_reference,
+            gross=Decimal(x.gross_minor)/100,provider_cost=Decimal(x.provider_cost_minor)/100) for x in values)
+    try:
+        deposits,fingerprint=parse_bank_settlement_csv(data.bank_csv,**terms)
+        result=assess_direct_settlement(**terms,expected=rows(data.expected),
+            reported=rows(data.reported),deposits=deposits)
+        payload={k+"_minor" if isinstance(v,Decimal) else k:
+            int(v*100) if isinstance(v,Decimal) else v for k,v in result.items()}
+        return {**payload,"schema_version":1,"format":"internal_normalized_csv",
+            "deposit_count":len(deposits),"evidence_sha256":fingerprint,
+            "bank_authenticated":False,"persisted":False}
+    except ValueError:
+        raise HTTPException(409,"Invalid or conflicting settlement CSV fixture") from None
 
 
 @router.post(ADMIN)
