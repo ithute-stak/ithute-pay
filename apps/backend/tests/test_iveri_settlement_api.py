@@ -53,7 +53,36 @@ def test_settlement_api(monkeypatch):
           "expected":[row],"reported":[row],"deposits":[{"deposit_reference":"fixture","amount_minor":196900}]}
     with TestClient(api) as client:
         assert client.post(admin,json=data).status_code==403
+        preview_url=admin+"/csv-preview"
+        header="acquirer,merchant_usn,cycle,deposit_reference,amount_minor,currency\n"
+        csv_data={k:v for k,v in data.items() if k!="deposits"}
+        csv_data["bank_csv"]=header+"Nedbank-fixture,000001,00001,fixture,197000,LSL\n"
+        assert client.post(preview_url,json=csv_data).status_code==403
         actor.role="platform_admin"
+        preview=client.post(preview_url,json=csv_data)
+        assert preview.status_code==200,preview.text
+        result=preview.json()
+        assert result["outcome"]=="matched_fixture"
+        assert result["bank_total_minor"]==197000 and result["bank_difference_minor"]==0
+        assert result["deposit_count"]==1 and len(result["evidence_sha256"])==64
+        for flag in ("bank_authenticated","persisted","settlement_verified","posting_enabled","execution_authorized"):
+            assert result[flag] is False
+        assert client.get(admin).json()==[]
+        for invalid in (
+            header+"Nedbank-fixture,000001,00001,fixture,1970.00,LSL\n",
+            header+"Nedbank-fixture,000002,00001,fixture,197000,LSL\n",
+            header+"Nedbank-fixture,000001,00001,fixture,197000,ZAR\n",
+            header+"Nedbank-fixture,000001,00001,fixture,197000,LSL\n"*2,
+            header+"Nedbank-fixture,000001,00001,fixture,197000,LSL,extra\n",
+            header+"Nedbank-fixture,000001,00001,fixture,197000,LSL\n"*1001,
+            "wrong,header\n",
+        ):
+            assert client.post(preview_url,json={**csv_data,"bank_csv":invalid}).status_code==409
+        mismatch=client.post(preview_url,json={**csv_data,"bank_csv":header+"Nedbank-fixture,000001,00001,fixture,196900,LSL\n"}).json()
+        assert mismatch["bank_difference_minor"]==-100 and mismatch["outcome"]=="review_required"
+        empty=client.post(preview_url,json={**csv_data,"bank_csv":header}).json()
+        assert "missing_bank_evidence" in empty["reasons"]
+        assert client.get(admin).json()==[]
         created=client.post(admin,json=data)
         assert created.status_code==200,created.text
         case=created.json()

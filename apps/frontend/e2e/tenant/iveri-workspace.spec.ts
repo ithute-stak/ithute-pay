@@ -492,3 +492,69 @@ test("synthetic accounting panel reconciles journals and rejects unsafe or incon
   await expect(page.getByRole("region",{name:"Synthetic accounting rehearsal"})).toHaveCount(0);
   expect(gets).toBe(8);
 });
+
+
+test("settlement tab previews synthetic CSV and rejects unsafe evidence",async({page})=>{
+  let mode="matched",posts=0;
+  const report={schema_version:1,format:"internal_normalized_csv",source:"offline_fixture",currency:"LSL",
+    outcome:"matched_fixture",reasons:[],transaction_discrepancies:0,deposit_count:1,
+    expected_provider_net_minor:197000,reported_provider_net_minor:197000,bank_total_minor:197000,
+    bank_difference_minor:0,transaction_net_difference_minor:0,evidence_sha256:"b".repeat(64),
+    commission_billed_separately:true,bank_authenticated:false,persisted:false,settlement_verified:false,posting_enabled:false,execution_authorized:false};
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith("/auth/me"))return route.fulfill({json:{id:"fixture-admin",full_name:"Fixture Admin",email:"fixture@example.invalid",role:"platform_super_admin",is_active:true}});
+    if(path.endsWith("/admin/merchants"))return route.fulfill({json:[{id:"m1",name:"Test merchant",status:"active"}]});
+    if(path.endsWith("/admin/applications"))return route.fulfill({json:[
+      {id:"a1",merchant_id:"m1",name:"Test app",environment:"test",status:"active"},
+      {id:"a2",merchant_id:"m1",name:"Second test app",environment:"test",status:"active"},
+      {id:"a3",merchant_id:"m1",name:"Live app",environment:"live",status:"active"}]});
+    if(path.endsWith("/settlement-cases/csv-preview")){
+      expect(path).toContain("/merchants/m1/applications/a1/");
+      expect(route.request().method()).toBe("POST");
+      const data=route.request().postDataJSON();
+      expect(data.expected).toEqual([{recon_reference:"00000001",gross_minor:200000,provider_cost_minor:3000}]);
+      expect(data.bank_csv).toContain("fixture-1");
+      posts++;
+      if(mode==="unsafe")return route.fulfill({json:{...report,posting_enabled:true}});
+      if(mode==="invalid")return route.fulfill({json:{...report,bank_difference_minor:1}});
+      if(mode==="unavailable")return route.fulfill({status:503,json:{}});
+      if(mode==="mismatch")return route.fulfill({json:{...report,outcome:"review_required",reasons:["bank_net_mismatch"],bank_total_minor:196900,bank_difference_minor:-100}});
+      return route.fulfill({json:report});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/dashboard/providers/iveri/environment-profiles");
+  const sandbox=page.getByRole("region",{name:"Sandbox configuration",exact:true});
+  await sandbox.getByRole("tab",{name:"Settlement reconciliation",exact:true}).click();
+  const panel=sandbox.getByRole("region",{name:"Synthetic bank settlement preview"});
+  const sample=panel.getByRole("button",{name:"Load synthetic settlement example"});
+  const preview=panel.getByRole("button",{name:"Preview synthetic settlement"});
+  await expect(sample).toBeDisabled();
+  await sandbox.getByLabel("Merchant",{exact:true}).selectOption("m1");
+  await sandbox.getByLabel("Internal test application").selectOption("a1");
+  await sample.click();
+  await preview.click();
+  await expect(panel.getByText("Synthetic settlement matched",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Bank unauthenticated · Not persisted · Posting disabled",{exact:true})).toBeVisible();
+  mode="mismatch";
+  await panel.getByLabel("Normalized bank CSV").fill("acquirer,merchant_usn,cycle,deposit_reference,amount_minor,currency\nNedbank-fixture,000001,00001,fixture-1,196900,LSL\n");
+  await expect(panel.getByText("Synthetic settlement matched",{exact:true})).toHaveCount(0);
+  await preview.click();
+  await expect(panel.getByText("Settlement fixture requires review",{exact:true})).toBeVisible();
+  await expect(panel.getByText("bank net mismatch",{exact:true})).toBeVisible();
+  for(const bad of ["unsafe","invalid","unavailable"]){
+    mode=bad;await preview.click();
+    await expect(sandbox.getByText("Settlement preview unavailable or invalid. Check synthetic inputs and scope. No settlement evidence displayed.",{exact:true})).toBeVisible();
+    await expect(panel.getByText("Bank unauthenticated · Not persisted · Posting disabled",{exact:true})).toHaveCount(0);
+  }
+  await panel.getByLabel("Expected collection rows").fill("bad");
+  await preview.click();
+  await expect(sandbox.getByText("Settlement preview unavailable or invalid. Check synthetic inputs and scope. No settlement evidence displayed.",{exact:true})).toBeVisible();
+  expect(posts).toBe(5);
+  await sandbox.getByLabel("Internal test application").selectOption("a2");
+  await expect(panel.getByLabel("Normalized bank CSV")).toHaveValue("");
+  await expect(preview).toBeDisabled();
+  await page.getByRole("tab",{name:"Production / Live",exact:true}).click();
+  await expect(page.getByRole("tab",{name:"Settlement reconciliation",exact:true})).toHaveCount(0);
+});
