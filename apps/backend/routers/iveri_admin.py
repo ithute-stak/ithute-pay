@@ -1078,3 +1078,74 @@ def preview_stored_sandbox_repayment(merchant_id: str,application_id: str,enviro
     except (ValueError,LookupError):
         db.rollback()
         raise HTTPException(409,"Stored sandbox repayment preview blocked") from None
+
+
+class SandboxAuthorizationRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid",strict=True)
+    expected_profile_version: int=Field(gt=0,le=2147483647)
+    expected_mandate_version: int=Field(ge=0,le=2147483647)
+    partial_amount_allowed: bool
+    confirm_synthetic_only: Literal[True]
+
+
+SANDBOX_AUTHORIZATION_PATH=SANDBOX_MANDATES_PATH+"/{mandate_id}/authorization-evidence"
+
+
+@router.post(SANDBOX_AUTHORIZATION_PATH)
+def record_sandbox_authorization(merchant_id: str,application_id: str,environment: profiles.Environment,
+                                 mandate_id: UUID,data: SandboxAuthorizationRequest,
+                                 db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    from services.iveri_sandbox_authorization import record
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    try:
+        result=record(db,merchant_id=merchant_id,application_id=application_id,
+            mandate_id=str(mandate_id),today=_mandate_today(),**data.model_dump())
+        write_audit(db,actor_type="user",actor_id=str(user.id),action="iveri.sandbox_authorization.recorded",
+            resource_type="card_consent",resource_id=str(mandate_id),merchant_id=merchant_id,
+            metadata={"application_id":application_id,"environment":"sandbox",
+                "terms_sha256":result["terms_sha256"],"consent_verified":False,"execution_authorized":False})
+        db.commit()
+        return result
+    except (ValueError,LookupError):
+        db.rollback()
+        raise HTTPException(409,"Sandbox authorization terms unavailable or conflicting") from None
+
+
+@router.get(SANDBOX_AUTHORIZATION_PATH)
+def read_sandbox_authorization(merchant_id: str,application_id: str,environment: profiles.Environment,
+                               mandate_id: UUID,db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    from services.iveri_sandbox_authorization import history
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    result=history(db,application_id=application_id,mandate_id=str(mandate_id),today=_mandate_today())
+    if result is None:
+        raise HTTPException(404,"Sandbox authorization evidence unavailable")
+    return result
+
+
+class SandboxEvidenceBoundPreview(BaseModel):
+    model_config=ConfigDict(extra="forbid",strict=True)
+    expected_profile_version: int=Field(gt=0,le=2147483647)
+    expected_mandate_version: int=Field(ge=0,le=2147483647)
+    expected_version: int=Field(ge=0,le=2147483646)
+    expected_terms_sha256: str=Field(pattern=r"^[0-9a-f]{64}$")
+    loan_reference: str=Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    expected_snapshot_version: int=Field(gt=0,le=2147483647)
+    expected_snapshot_fingerprint: str=Field(pattern=r"^[0-9a-f]{64}$")
+    requested_minor: int=Field(gt=0,le=100000)
+    confirm_synthetic_only: Literal[True]
+
+
+@router.post(SANDBOX_INSTALLMENTS_PATH+"/{installment_id}/evidence-bound-preview")
+def preview_sandbox_authorization(merchant_id: str,application_id: str,environment: profiles.Environment,
+                                  mandate_id: UUID,installment_id: UUID,data: SandboxEvidenceBoundPreview,
+                                  db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    from services.iveri_sandbox_authorization import preview
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    try:
+        result=preview(db,merchant_id=merchant_id,application_id=application_id,
+            mandate_id=str(mandate_id),installment_id=str(installment_id),today=_mandate_today(),**data.model_dump())
+        db.rollback()
+        return result
+    except (ValueError,LookupError):
+        db.rollback()
+        raise HTTPException(409,"Evidence-bound sandbox preview blocked") from None
