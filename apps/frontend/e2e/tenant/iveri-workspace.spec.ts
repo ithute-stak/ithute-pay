@@ -496,7 +496,17 @@ test("synthetic accounting panel reconciles journals and rejects unsafe or incon
 
 test("settlement tab previews synthetic CSV and rejects unsafe evidence",async({page})=>{
   let mode="matched",posts=0;
-  const report={schema_version:1,format:"internal_normalized_csv",source:"offline_fixture",currency:"LSL",
+  const blockers=["nedbank_certification_required","independent_transaction_evidence_required","authenticated_bank_settlement_required","approved_merchant_agreement_required","production_activation_required"];
+  const accounting={schema_version:1,source:"offline_accounting_fixture",currency:"LSL",mode:"provider_direct",
+    event_count:1,journal_count:1,journals:[{reference:"iveri:synthetic:synthetic-event-1",event_id:"synthetic-event-1",collection_id:"synthetic-1",kind:"collection",lines:[
+      {account:"gateway_fee_receivable",debit_minor:2000,credit_minor:0},{account:"gateway_fee_revenue",debit_minor:0,credit_minor:2000}]}],
+    trial_balance:{gateway_fee_receivable:{debit_minor:2000,credit_minor:0},gateway_fee_revenue:{debit_minor:0,credit_minor:2000},synthetic_fee_cash:{debit_minor:0,credit_minor:0}},
+    total_debit_minor:2000,total_credit_minor:2000,fee_receivable_minor:2000,hypothetical_fee_revenue_minor:2000,synthetic_fee_cash_minor:0,
+    actual_recognized_revenue_minor:0,merchant_balance_effect_minor:0,provider_certified:false,payment_verified:false,settlement_verified:false,
+    execution_authorized:false,posting_enabled:false,live_enabled:false,evidence_sha256:"c".repeat(64)};
+  const rehearsal={schema_version:1,source:"offline_posting_rehearsal",currency:"LSL",pricing:"default_card_collection_fixture",
+    status:"preview_available",blockers,accounting,evidence_sha256:"d".repeat(64),posting_enabled:false,execution_authorized:false,settlement_verified:false,persisted:false};
+  const report={posting_rehearsal:rehearsal,schema_version:1,format:"internal_normalized_csv",source:"offline_fixture",currency:"LSL",
     outcome:"matched_fixture",reasons:[],transaction_discrepancies:0,deposit_count:1,
     expected_provider_net_minor:197000,reported_provider_net_minor:197000,bank_total_minor:197000,
     bank_difference_minor:0,transaction_net_difference_minor:0,evidence_sha256:"b".repeat(64),
@@ -517,9 +527,11 @@ test("settlement tab previews synthetic CSV and rejects unsafe evidence",async({
       expect(data.bank_csv).toContain("fixture-1");
       posts++;
       if(mode==="unsafe")return route.fulfill({json:{...report,posting_enabled:true}});
+      if(mode==="unsafe-rehearsal")return route.fulfill({json:{...report,posting_rehearsal:{...rehearsal,posting_enabled:true}}});
+      if(mode==="wrong-commission")return route.fulfill({json:{...report,posting_rehearsal:{...rehearsal,accounting:{...accounting,fee_receivable_minor:2001}}}});
       if(mode==="invalid")return route.fulfill({json:{...report,bank_difference_minor:1}});
       if(mode==="unavailable")return route.fulfill({status:503,json:{}});
-      if(mode==="mismatch")return route.fulfill({json:{...report,outcome:"review_required",reasons:["bank_net_mismatch"],bank_total_minor:196900,bank_difference_minor:-100}});
+      if(mode==="mismatch")return route.fulfill({json:{...report,outcome:"review_required",reasons:["bank_net_mismatch"],bank_total_minor:196900,bank_difference_minor:-100,posting_rehearsal:{...rehearsal,status:"blocked",accounting:null,blockers:[...blockers,"settlement_discrepancy"]}}});
       return route.fulfill({json:report});
     }
     return route.fulfill({json:[]});
@@ -537,13 +549,16 @@ test("settlement tab previews synthetic CSV and rejects unsafe evidence",async({
   await preview.click();
   await expect(panel.getByText("Synthetic settlement matched",{exact:true})).toBeVisible();
   await expect(panel.getByText("Bank unauthenticated · Not persisted · Posting disabled",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Actual posting blocked",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Hypothetical commission receivable: M20.00 · 1 balanced synthetic journals",{exact:true})).toBeVisible();
   mode="mismatch";
   await panel.getByLabel("Normalized bank CSV").fill("acquirer,merchant_usn,cycle,deposit_reference,amount_minor,currency\nNedbank-fixture,000001,00001,fixture-1,196900,LSL\n");
   await expect(panel.getByText("Synthetic settlement matched",{exact:true})).toHaveCount(0);
   await preview.click();
   await expect(panel.getByText("Settlement fixture requires review",{exact:true})).toBeVisible();
   await expect(panel.getByText("bank net mismatch",{exact:true})).toBeVisible();
-  for(const bad of ["unsafe","invalid","unavailable"]){
+  await expect(panel.getByText("No journal preview available.",{exact:true})).toBeVisible();
+  for(const bad of ["unsafe","unsafe-rehearsal","wrong-commission","invalid","unavailable"]){
     mode=bad;await preview.click();
     await expect(sandbox.getByText("Settlement preview unavailable or invalid. Check synthetic inputs and scope. No settlement evidence displayed.",{exact:true})).toBeVisible();
     await expect(panel.getByText("Bank unauthenticated · Not persisted · Posting disabled",{exact:true})).toHaveCount(0);
@@ -551,7 +566,7 @@ test("settlement tab previews synthetic CSV and rejects unsafe evidence",async({
   await panel.getByLabel("Expected collection rows").fill("bad");
   await preview.click();
   await expect(sandbox.getByText("Settlement preview unavailable or invalid. Check synthetic inputs and scope. No settlement evidence displayed.",{exact:true})).toBeVisible();
-  expect(posts).toBe(5);
+  expect(posts).toBe(7);
   await sandbox.getByLabel("Internal test application").selectOption("a2");
   await expect(panel.getByLabel("Normalized bank CSV")).toHaveValue("");
   await expect(preview).toBeDisabled();

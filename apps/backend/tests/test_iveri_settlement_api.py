@@ -65,6 +65,17 @@ def test_settlement_api(monkeypatch):
         assert result["outcome"]=="matched_fixture"
         assert result["bank_total_minor"]==197000 and result["bank_difference_minor"]==0
         assert result["deposit_count"]==1 and len(result["evidence_sha256"])==64
+        plan=result["posting_rehearsal"]
+        assert plan["status"]=="preview_available" and len(plan["blockers"])==5
+        assert plan["accounting"]["total_debit_minor"]==plan["accounting"]["total_credit_minor"]==2000
+        assert plan["accounting"]["fee_receivable_minor"]==2000
+        assert plan["accounting"]["merchant_balance_effect_minor"]==0
+        assert plan["accounting"]["synthetic_fee_cash_minor"]==0
+        assert plan["accounting"]["actual_recognized_revenue_minor"]==0
+        assert all(plan[k] is False for k in ("posting_enabled","execution_authorized","settlement_verified","persisted"))
+        assert client.post(preview_url,json=csv_data).json()==result
+        assert client.post(preview_url,json={**csv_data,"posting_enabled":True}).status_code==422
+        assert client.post(preview_url,json={**csv_data,"bank_authenticated":True}).status_code==422
         for flag in ("bank_authenticated","persisted","settlement_verified","posting_enabled","execution_authorized"):
             assert result[flag] is False
         assert client.get(admin).json()==[]
@@ -80,6 +91,8 @@ def test_settlement_api(monkeypatch):
             assert client.post(preview_url,json={**csv_data,"bank_csv":invalid}).status_code==409
         mismatch=client.post(preview_url,json={**csv_data,"bank_csv":header+"Nedbank-fixture,000001,00001,fixture,196900,LSL\n"}).json()
         assert mismatch["bank_difference_minor"]==-100 and mismatch["outcome"]=="review_required"
+        assert mismatch["posting_rehearsal"]["accounting"] is None
+        assert "settlement_discrepancy" in mismatch["posting_rehearsal"]["blockers"]
         empty=client.post(preview_url,json={**csv_data,"bank_csv":header}).json()
         assert "missing_bank_evidence" in empty["reasons"]
         assert client.get(admin).json()==[]
@@ -110,3 +123,38 @@ def test_settlement_api(monkeypatch):
             assert db.scalar(select(func.count()).select_from(JournalEntry))==0
             assert db.scalar(select(func.count()).select_from(PaymentIntent))==0
     engine.dispose()
+
+
+def test_posting_rehearsal_is_scoped_deterministic_and_fail_closed():
+    from decimal import Decimal
+    from dataclasses import replace
+    import pytest
+    from providers.iveri.reconciliation import CollectionRow
+    from providers.iveri.settlement_reconciliation import BankSettlementFixture
+    from providers.iveri.posting_rehearsal import prepare_fixture
+
+    scope=dict(merchant_id="merchant",acquirer="bank-fixture",merchant_usn="000001",cycle="00001")
+    row=CollectionRow(**scope,recon_reference="00000001",gross=Decimal("2000"),provider_cost=Decimal("30"))
+    row2=replace(row,recon_reference="00000002",gross=Decimal("100"),provider_cost=Decimal("1"))
+    dep=BankSettlementFixture(**scope,deposit_reference="deposit",amount=Decimal("2069"))
+    def prepare(expected=(row,row2),reported=(row,row2),deposits=(dep,),app="a"):
+        return prepare_fixture(**scope,application_id=app,expected=expected,reported=reported,deposits=deposits)
+    plan=prepare()
+    assert plan==prepare(expected=(row2,row),reported=(row2,row))
+    assert plan["accounting"]["fee_receivable_minor"]==2100
+    other=prepare(app="b")
+    assert other["evidence_sha256"]!=plan["evidence_sha256"]
+    assert other["accounting"]["journals"][0]["reference"]!=plan["accounting"]["journals"][0]["reference"]
+    changed=prepare(deposits=(replace(dep,deposit_reference="other"),))
+    assert changed["evidence_sha256"]!=plan["evidence_sha256"]
+    assert changed["accounting"]==plan["accounting"]
+    assert prepare(deposits=())["accounting"] is None
+    assert prepare(reported=(row,))["accounting"] is None
+    with pytest.raises(ValueError):
+        prepare(expected=(row,row))
+    with pytest.raises(ValueError):
+        prepare(deposits=(replace(dep,merchant_id="other"),))
+    low=replace(row,gross=Decimal("1"),provider_cost=Decimal("1"))
+    expensive=prepare(expected=(low,row2),reported=(low,row2),deposits=(replace(dep,amount=Decimal("99")),))
+    assert expensive["status"]=="blocked" and expensive["accounting"] is None
+    assert "accounting_preview_unavailable" in expensive["blockers"]
