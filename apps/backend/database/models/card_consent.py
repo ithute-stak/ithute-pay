@@ -24,5 +24,5 @@ class CardConsent(Base, TimestampMixin):
         UniqueConstraint("token_id","reference",name="uq_card_consent_reference"),
         CheckConstraint("maximum_minor BETWEEN 1 AND 9999999999 AND currency = 'LSL'",name="ck_card_consent_amount"),
         CheckConstraint("starts_on <= ends_on AND frequency IN ('once','monthly')",name="ck_card_consent_terms"),
-        CheckConstraint("state IN ('fixture','revoked') AND version >= 0 AND token_version >= 0",name="ck_card_consent_state"),
+        CheckConstraint("state IN ('fixture','sandbox_test','revoked') AND version >= 0 AND token_version >= 0",name="ck_card_consent_state"),
     )
