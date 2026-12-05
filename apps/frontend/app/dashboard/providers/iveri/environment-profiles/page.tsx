@@ -345,6 +345,24 @@ function validSettlementPreview(value:unknown):value is SettlementPreview{
     r.outcome===(r.reasons.length?"review_required":"matched_fixture");
 }
 
+const certificationChecks=["offline_transaction_suite","gateway_enquiry","tokenization","debit_attempt","status_observations"] as const;
+const certificationBlockers=["bank_approved_test_instrument_and_application","nedbank_sandbox_certification","native_authenticated_settlement_report","approved_merchant_commercial_terms","certified_financial_posting","production_activation_approval"] as const;
+const certificationStates={not_recorded:"Not recorded",offline_only:"Offline checks only",reported_only:"Reported result only",stale_or_unbound:"Stale or unbound evidence",review_required:"Review required",merchant_attempt_reserved:"Merchant attempt already reserved"} as const;
+type ReadinessInventory={schema_version:1;environment:"sandbox";source:"internal_evidence_inventory";profile_version:number;profile_valid:boolean;
+  checks:Record<typeof certificationChecks[number],keyof typeof certificationStates>;merchant_debit_attempt_reserved:boolean;
+  network_switches:Record<"readonly"|"tokenization"|"debit_test",boolean>;external_blockers:string[];release_decision:"no_go";
+  provider_certified:false;payment_verified:false;settlement_verified:false;retry_authorized:false;execution_authorized:false;dispatch_enabled:false;posting_enabled:false;live_enabled:false};
+function validReadinessInventory(value:unknown):value is ReadinessInventory{
+  if(!value||typeof value!=="object")return false;
+  const r=value as ReadinessInventory;
+  return r.schema_version===1&&r.environment==="sandbox"&&r.source==="internal_evidence_inventory"&&r.release_decision==="no_go"&&
+    Number.isSafeInteger(r.profile_version)&&r.profile_version>=0&&typeof r.profile_valid==="boolean"&&typeof r.merchant_debit_attempt_reserved==="boolean"&&
+    !!r.checks&&Object.keys(r.checks).length===certificationChecks.length&&certificationChecks.every(k=>Object.prototype.hasOwnProperty.call(certificationStates,r.checks[k]))&&
+    r.merchant_debit_attempt_reserved===(r.checks.debit_attempt!=="not_recorded")&&
+    !!r.network_switches&&Object.keys(r.network_switches).length===3&&["readonly","tokenization","debit_test"].every(k=>typeof r.network_switches[k as keyof ReadinessInventory["network_switches"]]==="boolean")&&
+    Array.isArray(r.external_blockers)&&r.external_blockers.length===certificationBlockers.length&&certificationBlockers.every(k=>r.external_blockers.includes(k))&&
+    [r.provider_certified,r.payment_verified,r.settlement_verified,r.retry_authorized,r.execution_authorized,r.dispatch_enabled,r.posting_enabled,r.live_enabled].every(v=>v===false);
+}
 type SectionTab="credentials"|"diagnostics"|"tests"|"settlement"|"readiness";
 function Tabs<T extends string>({id,label,items,value,onChange,disabled=false}:{id:string;label:string;items:readonly {id:T;label:string}[];value:T;onChange:(value:T)=>void;disabled?:boolean}){
   return <div role="tablist" aria-label={label} className="flex flex-wrap gap-1 rounded-xl border border-border bg-muted/40 p-1.5">
@@ -372,6 +390,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   const [merchant,setMerchant] = useState("");
   const [application,setApplication] = useState("");
   const [summary,setSummary] = useState<Summary|null>(null);
+  const [readinessInventory,setReadinessInventory]=useState<ReadinessInventory|null>(null);
   const [transport,setTransport] = useState<TransportResult|null>(null);
   const [rehearsal,setRehearsal] = useState<RehearsalResult|null>(null);
   const [gatewayReference,setGatewayReference] = useState("");
@@ -410,7 +429,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   const [suite,setSuite] = useState<SuiteReport|null>(null);
   const [history,setHistory] = useState<SuiteHistoryRow[]|null>(null);
   const [busy,setLocalBusy] = useState(false);
-  function setBusy(value:boolean){setLocalBusy(value);onBusyChange(value);}
+  function setBusy(value:boolean){if(value)setReadinessInventory(null);setLocalBusy(value);onBusyChange(value);}
   const [message,setMessage] = useState("");
   const [authentication,setAuthentication] = useState<"legacy"|"digest">("digest");
   const [reporting,setReporting] = useState(false);
@@ -437,7 +456,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     setReporting(false);
   }
   function clearScope() {
-    resetSettlement(); setAccountingReport(null); resetDebit(); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null); setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
+    setReadinessInventory(null); resetSettlement(); setAccountingReport(null); resetDebit(); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null); setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
   }
   async function run(action: "load" | "save" | "revoke", values?: FormData) {
     if (!scoped || inFlight.current || (action !== "load" && !summary)) return;
@@ -568,6 +587,19 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
         !validPostingRehearsal(data.posting_rehearsal,data.outcome==="matched_fixture",expected))throw Error("Invalid preview");
       setSettlementPreview(data);
     }catch{setMessage("Settlement preview unavailable or invalid. Check synthetic inputs and scope. No settlement evidence displayed.");}
+    finally{setBusy(false);inFlight.current=false;}
+  }
+  async function loadCertificationInventory(){
+    if(environment!=="sandbox"||!scoped||inFlight.current)return;
+    inFlight.current=true;setBusy(true);setMessage("");
+    try{
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant)+"/applications/"+encodeURIComponent(application)+"/environment-profiles/sandbox/certification-readiness";
+      const response=await fetch(url,{method:"GET",credentials:"include",cache:"no-store"});
+      if(!response.ok)throw Error("Unavailable");
+      const report:unknown=await response.json();
+      if(!validReadinessInventory(report)||(summary&&(report.profile_version!==summary.version||report.profile_valid!==summary.configuration_valid)))throw Error("Invalid inventory");
+      setReadinessInventory(report);
+    }catch{setMessage("Certification inventory unavailable or inconsistent. Reload profile status; no certification is displayed.");}
     finally{setBusy(false);inFlight.current=false;}
   }
   async function loadAccountingRehearsal(){
@@ -884,6 +916,20 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     <Tabs id={tabId} label="Configuration sections" items={tabs} value={section} onChange={setSection} disabled={busy}/>
     <div role="tabpanel" id={tabId+"-panel-credentials"} aria-labelledby={tabId+"-tab-credentials"} hidden={section!=="credentials"}>
       <div className="space-y-4">
+      {environment==="sandbox"&&<section aria-label="Certification readiness inventory" className="rounded-xl border border-border p-4 space-y-3">
+        <div className="flex flex-wrap justify-between items-center gap-2"><h3 className="font-semibold">Certification readiness inventory</h3><span className="rounded-lg border border-border px-2 py-1 text-xs font-semibold">Release: No go</span></div>
+        <p className="text-sm text-muted-foreground">Read-only snapshot of existing evidence. Reported results and offline tests do not certify the provider. No bank request or financial posting is made.</p>
+        <button type="button" className={button} disabled={busy||!scoped} onClick={()=>void loadCertificationInventory()}>Refresh certification inventory</button>
+        {readinessInventory&&<div role="status" className="space-y-3">
+          <p className="text-sm">Profile version {readinessInventory.profile_version} · {readinessInventory.profile_valid?"Locally validated":"Not validated"}</p>
+          <dl className="divide-y divide-border">{certificationChecks.map(k=><div key={k} className="flex justify-between gap-3 py-2 text-sm"><dt className="capitalize">{k.replaceAll("_"," ")}</dt><dd className="font-medium text-right">{certificationStates[readinessInventory.checks[k]]}</dd></div>)}</dl>
+          {readinessInventory.merchant_debit_attempt_reserved&&<p className="text-sm font-semibold">A merchant-wide Debit attempt is reserved. Never replay it.</p>}
+          <div className="grid gap-2 sm:grid-cols-3">{Object.entries(readinessInventory.network_switches).map(([k,v])=><div key={k} className="rounded-lg border border-border p-2 text-sm"><p className="capitalize">{k.replaceAll("_"," ")}</p><p className="font-semibold">{v?"Server opt-in enabled":"Server gate locked"}</p></div>)}</div>
+          <h4 className="text-sm font-semibold">External requirements — all pending</h4>
+          <ul className="list-disc pl-5 text-sm">{readinessInventory.external_blockers.map(k=><li key={k}>{k.replaceAll("_"," ")}</li>)}</ul>
+          <p className="text-sm font-semibold">Provider uncertified · Posting disabled · Live disabled</p>
+        </div>}
+      </section>}
       {(!summary||!scoped)&&<p className="rounded-xl border border-dashed border-border p-5 text-sm text-muted-foreground">Select an active merchant and application, then load profile status to view or configure credentials.</p>}
       {summary&&scoped&&<>
       <form ref={form} onSubmit={submit} autoComplete="off" className="rounded-xl border border-border p-4 md:p-5 space-y-4">
