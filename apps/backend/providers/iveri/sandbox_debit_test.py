@@ -5,7 +5,9 @@ certificate envelope. LSL, exact fixture, legacy authentication and test
 application assignment require Nedbank approval. No customer-supplied card,
 amount, token, merchant reference, endpoint, retry or live mode is accepted.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import hashlib
+from uuid import UUID
 from datetime import date
 import json
 import re
@@ -32,6 +34,7 @@ class TestDebitEvidence:
     retry_authorized: bool = False
     posting_enabled: bool = False
     live_enabled: bool = False
+    request_sha256: str | None = field(default=None,repr=False)
 
 
 def prepare(config, *, expiry,today,reference,trace):
@@ -68,7 +71,8 @@ def _exchange(client, config, *, expiry,today,reference,trace):
         response=json.loads(data,object_pairs_hook=_unique_pairs)
         evidence=classify_debit(json.loads(body),response)
         if evidence.outcome=="reported_approved":
-            return TestDebitEvidence("reported_test_approval",status,evidence.result_code)
+            return TestDebitEvidence("reported_test_approval",status,evidence.result_code,
+                request_sha256=hashlib.sha256(str(UUID(evidence.request_id)).encode("ascii")).hexdigest())
         if evidence.outcome=="review_required":
             return TestDebitEvidence("review_required",status,evidence.result_code)
         return TestDebitEvidence("response_review_required",status)
