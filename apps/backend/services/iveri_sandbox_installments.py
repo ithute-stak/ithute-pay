@@ -47,6 +47,8 @@ def _mandate(db, *, merchant_id,application_id,mandate_id,expected_profile_versi
 def _dates(row,today):
     # Exact calendar-day scheduling only. Missing days (e.g. Feb 31) are
     # skipped, never advanced or rolled forward; no backdated obligations.
+    if not 0<=(row.ends_on-row.starts_on).days<=366:
+        raise ValueError("Invalid bounded mandate term")
     if row.frequency=="once":
         return [row.starts_on] if row.starts_on>=today else []
     if row.frequency!="monthly":
