@@ -573,3 +573,52 @@ test("settlement tab previews synthetic CSV and rejects unsafe evidence",async({
   await page.getByRole("tab",{name:"Production / Live",exact:true}).click();
   await expect(page.getByRole("tab",{name:"Settlement reconciliation",exact:true})).toHaveCount(0);
 });
+
+
+test("sandbox certification inventory is read only and does not promote reported evidence",async({page})=>{
+  let unsafe=false,gets=0;
+  const inventory={schema_version:1,environment:"sandbox",source:"internal_evidence_inventory",profile_version:1,profile_valid:true,
+    checks:{offline_transaction_suite:"offline_only",gateway_enquiry:"reported_only",tokenization:"reported_only",debit_attempt:"review_required",status_observations:"review_required"},
+    merchant_debit_attempt_reserved:true,network_switches:{readonly:false,tokenization:false,debit_test:false},
+    external_blockers:["bank_approved_test_instrument_and_application","nedbank_sandbox_certification","native_authenticated_settlement_report","approved_merchant_commercial_terms","certified_financial_posting","production_activation_approval"],
+    release_decision:"no_go",provider_certified:false,payment_verified:false,settlement_verified:false,retry_authorized:false,
+    execution_authorized:false,dispatch_enabled:false,posting_enabled:false,live_enabled:false};
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith("/auth/me"))return route.fulfill({json:{id:"fixture-admin",full_name:"Fixture Admin",email:"fixture@example.invalid",role:"platform_super_admin",is_active:true}});
+    if(path.endsWith("/admin/merchants"))return route.fulfill({json:[{id:"m1",name:"Test merchant",status:"active"}]});
+    if(path.endsWith("/admin/applications"))return route.fulfill({json:[
+      {id:"a1",merchant_id:"m1",name:"Test app",environment:"test",status:"active"},
+      {id:"a2",merchant_id:"m1",name:"Second test app",environment:"test",status:"active"},
+      {id:"a3",merchant_id:"m1",name:"Live app",environment:"live",status:"active"}]});
+    if(path.endsWith("/certification-readiness")){
+      expect(route.request().method()).toBe("GET");
+      expect(path).toContain("/merchants/m1/applications/a1/");
+      gets++;return route.fulfill({json:{...inventory,provider_certified:unsafe}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/dashboard/providers/iveri/environment-profiles");
+  const sandbox=page.getByRole("region",{name:"Sandbox configuration",exact:true});
+  await sandbox.getByRole("tab",{name:"Readiness & validation",exact:true}).click();
+  const panel=sandbox.getByRole("region",{name:"Certification readiness inventory"});
+  const refresh=panel.getByRole("button",{name:"Refresh certification inventory"});
+  await expect(refresh).toBeDisabled();
+  await sandbox.getByLabel("Merchant",{exact:true}).selectOption("m1");
+  await sandbox.getByLabel("Internal test application").selectOption("a1");
+  await refresh.click();
+  await expect(panel.getByText("Provider uncertified · Posting disabled · Live disabled",{exact:true})).toBeVisible();
+  await expect(panel.getByText("A merchant-wide Debit attempt is reserved. Never replay it.",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Reported result only",{exact:true})).toHaveCount(2);
+  await expect(panel.getByText("Server gate locked",{exact:true})).toHaveCount(3);
+  unsafe=true;await refresh.click();
+  await expect(sandbox.getByText("Certification inventory unavailable or inconsistent. Reload profile status; no certification is displayed.",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Reported result only",{exact:true})).toHaveCount(0);
+  unsafe=false;await refresh.click();
+  await expect(panel.getByText("Offline checks only",{exact:true})).toBeVisible();
+  await sandbox.getByLabel("Internal test application").selectOption("a2");
+  await expect(panel.getByText("Offline checks only",{exact:true})).toHaveCount(0);
+  await page.getByRole("tab",{name:"Production / Live",exact:true}).click();
+  await expect(page.getByRole("region",{name:"Certification readiness inventory"})).toHaveCount(0);
+  expect(gets).toBe(3);
+});
