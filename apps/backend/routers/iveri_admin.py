@@ -795,3 +795,119 @@ def erase_retained_sandbox_token(merchant_id: str,application_id: str,environmen
     except ValueError:
         db.rollback()
         raise HTTPException(409,"Sandbox token lifecycle conflict") from None
+
+
+# The evidence digest below describes local test terms only. It is never
+# represented as cardholder consent or a bank-approved mandate.
+class SandboxMandateRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid",strict=True)
+    token_id: str=Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    expected_profile_version: int=Field(gt=0,le=2147483647)
+    expected_token_version: int=Field(ge=0,le=2147483647)
+    reference: str=Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")
+    maximum_minor: int=Field(gt=0,le=100000)
+    starts_on: str=Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    ends_on: str=Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    frequency: Literal["once","monthly"]
+    confirm_synthetic_only: Literal[True]
+
+
+class SandboxMandateAssessment(BaseModel):
+    model_config=ConfigDict(extra="forbid",strict=True)
+    expected_profile_version: int=Field(gt=0,le=2147483647)
+    expected_mandate_version: int=Field(ge=0,le=2147483647)
+    amount_minor: int=Field(gt=0,le=100000)
+    due_on: str=Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+
+
+SANDBOX_MANDATES_PATH=PROFILE_PATH+"/sandbox-mandates"
+
+
+def _mandate_today():
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo("Africa/Maseru")).date()
+
+
+@router.get(SANDBOX_MANDATES_PATH)
+def list_sandbox_mandates(merchant_id: str,application_id: str,environment: profiles.Environment,
+                          db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    from database.models import CardConsent,PaymentToken,PaymentCustomer
+    from services.iveri_sandbox_tokens import FIXTURE_CUSTOMER
+    from services.iveri_sandbox_mandates import STATE,payload
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    # Only active sandbox drafts are listed; revocations remain in audit history.
+    # Synthetic fixture consent rows are not part of this operator workspace.
+    rows=db.scalars(select(CardConsent).join(PaymentToken,PaymentToken.id==CardConsent.token_id)
+        .join(PaymentCustomer,PaymentCustomer.id==PaymentToken.customer_id).where(
+        PaymentToken.application_id==application_id,PaymentCustomer.application_id==application_id,
+        PaymentCustomer.external_reference==FIXTURE_CUSTOMER,
+        PaymentCustomer.idempotency_key==FIXTURE_CUSTOMER,
+        CardConsent.state==STATE)
+        .order_by(CardConsent.created_at.desc(),CardConsent.id).limit(100)).all()
+    return {"environment":"sandbox","today":_mandate_today().isoformat(),
+        "mandates":[payload(r) for r in rows],"consent_verified":False,"payment_enabled":False}
+
+
+@router.post(SANDBOX_MANDATES_PATH)
+def create_sandbox_mandate(merchant_id: str,application_id: str,environment: profiles.Environment,
+                            data: SandboxMandateRequest,db: Session=Depends(get_db),
+                            user: User=Depends(_network_admin)):
+    from datetime import date
+    import hashlib,json
+    from services.iveri_sandbox_mandates import stage_mandate
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    terms=data.model_dump()
+    digest=hashlib.sha256(json.dumps({"purpose":"synthetic_mandate_terms_v1",
+        "merchant_id":merchant_id,"application_id":application_id,"terms":terms},
+        sort_keys=True,separators=(",",":")).encode("utf-8")).hexdigest()
+    try:
+        result=stage_mandate(db,merchant_id=merchant_id,application_id=application_id,
+            **{**terms,"starts_on":date.fromisoformat(data.starts_on),
+                "ends_on":date.fromisoformat(data.ends_on)},evidence_sha256=digest,today=_mandate_today())
+        write_audit(db,actor_type="user",actor_id=str(user.id),action="iveri.sandbox_mandate.staged",
+            resource_type="card_consent",resource_id=result["id"],merchant_id=merchant_id,
+            metadata={"application_id":application_id,"environment":"sandbox",
+                "consent_verified":False,"payment_enabled":False})
+        db.commit()
+        return result
+    except (ValueError,LookupError):
+        db.rollback()
+        raise HTTPException(409,"Sandbox mandate terms or token unavailable") from None
+
+
+@router.post(SANDBOX_MANDATES_PATH+"/{mandate_id}/assess")
+def assess_sandbox_mandate(merchant_id: str,application_id: str,environment: profiles.Environment,
+                           mandate_id: UUID,data: SandboxMandateAssessment,db: Session=Depends(get_db),
+                           user: User=Depends(_network_admin)):
+    from datetime import date
+    from services.iveri_sandbox_mandates import inspect_mandate
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    try:
+        result=inspect_mandate(db,merchant_id=merchant_id,application_id=application_id,
+            mandate_id=str(mandate_id),**{**data.model_dump(),"due_on":date.fromisoformat(data.due_on)},
+            today=_mandate_today())
+        db.rollback() # read-only assessment; never reserve a collection
+        return result
+    except (ValueError,LookupError):
+        db.rollback()
+        raise HTTPException(409,"Sandbox terms assessment blocked") from None
+
+
+@router.post(SANDBOX_MANDATES_PATH+"/{mandate_id}/revoke")
+def revoke_sandbox_mandate(merchant_id: str,application_id: str,environment: profiles.Environment,
+                           mandate_id: UUID,data: RevokeSandboxToken,db: Session=Depends(get_db),
+                           user: User=Depends(_network_admin)):
+    from services.iveri_sandbox_mandates import revoke_mandate
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    try:
+        result=revoke_mandate(db,merchant_id=merchant_id,application_id=application_id,
+            mandate_id=str(mandate_id),expected_version=data.expected_version)
+        write_audit(db,actor_type="user",actor_id=str(user.id),action="iveri.sandbox_mandate.revoked",
+            resource_type="card_consent",resource_id=str(mandate_id),merchant_id=merchant_id,
+            metadata={"application_id":application_id,"environment":"sandbox",
+                "version":result["version"],"payment_enabled":False})
+        db.commit()
+        return result
+    except (ValueError,LookupError):
+        db.rollback()
+        raise HTTPException(409,"Sandbox mandate lifecycle conflict") from None
