@@ -6,6 +6,7 @@ payment authority. Acquirer confirmation is mandatory before using the transport
 """
 from dataclasses import dataclass, field
 from datetime import date
+import hashlib
 import json
 import re
 from uuid import UUID
@@ -30,6 +31,7 @@ class TokenizationEvidence:
     provider_code: str | None = None
     token: CardToken | None = field(default=None, repr=False)
     request_id: str | None = field(default=None, repr=False)
+    config_binding: str | None = field(default=None, repr=False)
     provider_certified: bool = False
     payment_authorized: bool = False
     posting_enabled: bool = False
@@ -41,6 +43,14 @@ def _guid(value):
     if not result.int:
         raise ValueError("Nonzero identifier required")
     return "{" + str(result).upper() + "}"
+
+
+def config_binding(config):
+    """Bind internal evidence to the exact test certificate and application."""
+    if type(config) is not IVeriTestConfig or config.live_enabled is not False or config.portal != NEDBANK_PORTAL:
+        raise ValueError("Test configuration required")
+    return hashlib.sha256(("iveri-sandbox-tokenization-v1:"+str(UUID(config.certificate_id))+":"+
+                           str(UUID(config.test_application_id))).encode("ascii")).hexdigest()
 
 
 def _body(config, *, expiry, today):
@@ -93,7 +103,7 @@ def _exchange(client, config, *, expiry, today):
             return TokenizationEvidence("correlation_mismatch", status)
         token = CardToken(_guid(enquiry["TransactionIndex"]), _TEST_MASK, expiry)
         request_id = _guid(enquiry["RequestID"])
-        return TokenizationEvidence("reported_test_token", status, code, token, request_id)
+        return TokenizationEvidence("reported_test_token", status, code, token, request_id, config_binding(config))
     except (httpx.HTTPError, httpx.StreamError):
         return TokenizationEvidence("transport_unavailable", status)
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
