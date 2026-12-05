@@ -15,6 +15,7 @@ from routers.merchant_network_admin import _network_admin
 from providers.iveri.reconciliation import CollectionRow
 from providers.iveri.settlement_reconciliation import (BankSettlementFixture, assess_direct_settlement,
     parse_bank_settlement_csv, MAX_BANK_CSV_BYTES)
+from providers.iveri.posting_rehearsal import prepare_fixture
 from providers.iveri.settlement_cases import record_case, review_case, list_cases, case_payload
 
 router=APIRouter(route_class=CollectionRoute,tags=["iVeri settlement rehearsals"])
@@ -107,13 +108,14 @@ def csv_preview(merchant_id: UUID,application_id: UUID,data: CaseCSVPreview,
             gross=Decimal(x.gross_minor)/100,provider_cost=Decimal(x.provider_cost_minor)/100) for x in values)
     try:
         deposits,fingerprint=parse_bank_settlement_csv(data.bank_csv,**terms)
-        result=assess_direct_settlement(**terms,expected=rows(data.expected),
-            reported=rows(data.reported),deposits=deposits)
+        expected,reported=rows(data.expected),rows(data.reported)
+        result=assess_direct_settlement(**terms,expected=expected,reported=reported,deposits=deposits)
+        rehearsal=prepare_fixture(**terms,application_id=aid,expected=expected,reported=reported,deposits=deposits)
         payload={k+"_minor" if isinstance(v,Decimal) else k:
             int(v*100) if isinstance(v,Decimal) else v for k,v in result.items()}
         return {**payload,"schema_version":1,"format":"internal_normalized_csv",
             "deposit_count":len(deposits),"evidence_sha256":fingerprint,
-            "bank_authenticated":False,"persisted":False}
+            "bank_authenticated":False,"persisted":False,"posting_rehearsal":rehearsal}
     except ValueError:
         raise HTTPException(409,"Invalid or conflicting settlement CSV fixture") from None
 
