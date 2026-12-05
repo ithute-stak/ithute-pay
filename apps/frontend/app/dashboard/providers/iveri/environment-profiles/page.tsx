@@ -717,7 +717,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
                   </div>
                   <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={previewPartial} disabled={busy} onChange={e=>{setPreviewPartial(e.target.checked);setRepaymentPreview(null);}}/>Assume partial amount permission for this synthetic test only</label>
                   <button type="button" className={button} disabled={busy||!summary?.configuration_valid||!/^\d+$/.test(previewDebt)||Number(previewDebt)>9999999999||!/^\d+$/.test(previewRequested)||Number(previewRequested)<1||Number(previewRequested)>100000} onClick={()=>void previewRepayment(m,i)}>Calculate test repayment</button>
-                  {repaymentPreview?.id===i.id&&<div role="status" className="rounded-md border border-border p-3 space-y-1 text-sm">
+                  {summary?.configuration_valid&&repaymentPreview?.id===i.id&&<div role="status" className="rounded-md border border-border p-3 space-y-1 text-sm">
                     <p className="font-semibold">{repaymentPreview.outcome==="amount_prepared"?"Hypothetical amount prepared":repaymentPreview.outcome==="nothing_due"?"Nothing due in this test":"Amount change requires permission"}</p>
                     <p>Proposed amount: M{(repaymentPreview.proposed_minor/100).toFixed(2)}</p>
                     <p>Hypothetical remaining debt: M{(repaymentPreview.hypothetical_remaining_minor/100).toFixed(2)}</p>
