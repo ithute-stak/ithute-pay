@@ -911,3 +911,112 @@ def revoke_sandbox_mandate(merchant_id: str,application_id: str,environment: pro
     except (ValueError,LookupError):
         db.rollback()
         raise HTTPException(409,"Sandbox mandate lifecycle conflict") from None
+
+
+class SandboxScheduleRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid",strict=True)
+    expected_profile_version: int=Field(gt=0,le=2147483647)
+    expected_mandate_version: int=Field(ge=0,le=2147483647)
+    amount_minor: int=Field(gt=0,le=100000)
+    confirm_synthetic_only: Literal[True]
+
+
+class SandboxInstallmentHold(BaseModel):
+    model_config=ConfigDict(extra="forbid",strict=True)
+    expected_profile_version: int=Field(gt=0,le=2147483647)
+    expected_mandate_version: int=Field(ge=0,le=2147483647)
+    expected_version: int=Field(ge=0,le=2147483646)
+    confirm_local_hold_only: Literal[True]
+
+
+SANDBOX_INSTALLMENTS_PATH=SANDBOX_MANDATES_PATH+"/{mandate_id}/installments"
+
+
+@router.get(SANDBOX_INSTALLMENTS_PATH)
+def list_sandbox_installments(merchant_id: str,application_id: str,environment: profiles.Environment,
+                               mandate_id: UUID,db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    from database.models import CardConsent,CardInstallment,PaymentToken,PaymentCustomer
+    from services.iveri_sandbox_tokens import FIXTURE_CUSTOMER
+    from services.iveri_sandbox_installments import PLANNED,HELD,CANCELLED,_payload
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    mandate=db.scalar(select(CardConsent).join(PaymentToken,PaymentToken.id==CardConsent.token_id)
+        .join(PaymentCustomer,PaymentCustomer.id==PaymentToken.customer_id).where(
+        CardConsent.id==str(mandate_id),CardConsent.state.in_(("sandbox_test","revoked")),
+        PaymentToken.application_id==application_id,PaymentCustomer.application_id==application_id,
+        PaymentCustomer.external_reference==FIXTURE_CUSTOMER,PaymentCustomer.idempotency_key==FIXTURE_CUSTOMER,
+        PaymentToken.state.in_(("sandbox_test","revoked"))))
+    if mandate is None:
+        raise HTTPException(404,"Sandbox mandate unavailable")
+    items=db.scalars(select(CardInstallment).where(CardInstallment.consent_id==mandate.id,
+        CardInstallment.state.in_((PLANNED,HELD,CANCELLED)),CardInstallment.draft_id.is_(None))
+        .order_by(CardInstallment.due_on,CardInstallment.id).limit(14)).all()
+    if len(items)>13:
+        raise HTTPException(409,"Unexpected installment count")
+    # Revoked sandbox mandate history remains inspectable by its known ID.
+    return {"environment":"sandbox","mandate_id":mandate.id,"mandate_state":mandate.state,
+        "today":_mandate_today().isoformat(),"installments":[_payload(i) for i in items],
+        "execution_authorized":False,"dispatch_enabled":False,"posting_enabled":False}
+
+
+@router.post(SANDBOX_INSTALLMENTS_PATH)
+def generate_sandbox_installments(merchant_id: str,application_id: str,environment: profiles.Environment,
+                                   mandate_id: UUID,data: SandboxScheduleRequest,db: Session=Depends(get_db),
+                                   user: User=Depends(_network_admin)):
+    from services.iveri_sandbox_installments import generate_schedule
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    try:
+        today=_mandate_today()
+        result=generate_schedule(db,merchant_id=merchant_id,application_id=application_id,
+            mandate_id=str(mandate_id),today=today,**data.model_dump())
+        write_audit(db,actor_type="user",actor_id=str(user.id),action="iveri.sandbox_schedule.generated",
+            resource_type="card_consent",resource_id=str(mandate_id),merchant_id=merchant_id,
+            metadata={"application_id":application_id,"environment":"sandbox","count":len(result),
+                "execution_authorized":False})
+        db.commit()
+        return {"environment":"sandbox","mandate_id":str(mandate_id),"mandate_state":"sandbox_test",
+            "today":today.isoformat(),"installments":result,"execution_authorized":False,
+            "dispatch_enabled":False,"posting_enabled":False}
+    except (ValueError,LookupError):
+        db.rollback()
+        raise HTTPException(409,"Sandbox schedule terms or period conflict") from None
+
+
+@router.post(SANDBOX_INSTALLMENTS_PATH+"/{installment_id}/hold")
+def hold_sandbox_installment(merchant_id: str,application_id: str,environment: profiles.Environment,
+                              mandate_id: UUID,installment_id: UUID,data: SandboxInstallmentHold,
+                              db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    from services.iveri_sandbox_installments import hold_due
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    try:
+        result=hold_due(db,merchant_id=merchant_id,application_id=application_id,
+            mandate_id=str(mandate_id),installment_id=str(installment_id),today=_mandate_today(),
+            **data.model_dump(exclude={"confirm_local_hold_only"}))
+        write_audit(db,actor_type="user",actor_id=str(user.id),action="iveri.sandbox_installment.held",
+            resource_type="card_installment",resource_id=str(installment_id),merchant_id=merchant_id,
+            metadata={"application_id":application_id,"mandate_id":str(mandate_id),
+                "environment":"sandbox","version":result["version"],"execution_authorized":False})
+        db.commit()
+        return result
+    except (ValueError,LookupError):
+        db.rollback()
+        raise HTTPException(409,"Sandbox installment hold blocked") from None
+
+
+@router.post(SANDBOX_INSTALLMENTS_PATH+"/{installment_id}/cancel")
+def cancel_sandbox_installment(merchant_id: str,application_id: str,environment: profiles.Environment,
+                                mandate_id: UUID,installment_id: UUID,data: RevokeSandboxToken,
+                                db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    from services.iveri_sandbox_installments import cancel_installment
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    try:
+        result=cancel_installment(db,merchant_id=merchant_id,application_id=application_id,
+            mandate_id=str(mandate_id),installment_id=str(installment_id),expected_version=data.expected_version)
+        write_audit(db,actor_type="user",actor_id=str(user.id),action="iveri.sandbox_installment.cancelled",
+            resource_type="card_installment",resource_id=str(installment_id),merchant_id=merchant_id,
+            metadata={"application_id":application_id,"mandate_id":str(mandate_id),
+                "environment":"sandbox","version":result["version"],"execution_authorized":False})
+        db.commit()
+        return result
+    except (ValueError,LookupError):
+        db.rollback()
+        raise HTTPException(409,"Sandbox installment lifecycle conflict") from None
