@@ -23,7 +23,7 @@ EXPIRY = "1229"
     ("zero_token", "response_review_required"), ("zero_request", "response_review_required"),
     ("duplicate", "response_review_required"), ("large", "response_review_required"),
     ("compressed", "response_review_required"), ("redirect", "http_review_required"),
-    ("timeout", "transport_unavailable"),
+    ("timeout", "transport_unavailable"), ("consumed", "transport_unavailable"),
 ])
 def test_pantoken_response(scenario, expected):
     seen = []
@@ -37,6 +37,8 @@ def test_pantoken_response(scenario, expected):
                            "Mode": "Test", "ExpiryDate": EXPIRY, "PAN": adapter._TEST_PAN}
         if scenario == "timeout":
             raise httpx.ReadTimeout("private error")
+        if scenario == "consumed":
+            return httpx.Response(200, content=b"already consumed")
         if scenario == "redirect":
             return httpx.Response(302, headers={"Location": "https://example.invalid"})
         if scenario == "duplicate":
