@@ -124,3 +124,36 @@ def test_conflicting_status_cannot_be_erased_by_later_approval():
         db.flush()
         assert review_callback_evidence(db,**args)["outcome"]=="quarantined"
     engine.dispose()
+
+
+def test_cross_draft_identity_conflict_quarantines_both():
+    from database.models.iveri import IVeriAttempt, IVeriVerificationObservation
+    from providers.iveri.receipt_store import record_reserved_fixture
+    from providers.iveri.callback_review import review_callback_evidence
+    engine=create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine,tables=[Merchant.__table__,Application.__table__,
+        IVeriTransactionDraft.__table__,IVeriAttempt.__table__,
+        IVeriNotificationReceipt.__table__,IVeriVerificationObservation.__table__])
+    with Session(engine) as db:
+        m=Merchant(name="Identity fixture",slug="identity-fixture")
+        db.add(m);db.flush()
+        a=Application(merchant_id=m.id,name="Test",environment="test")
+        db.add(a);db.flush()
+        scope=dict(merchant_id=m.id,application_id=a.id)
+        d1=create_draft(db,**scope,key="key1",reference="ref-1",amount=Decimal("2000"))
+        d2=create_draft(db,**scope,key="key2",reference="ref-2",amount=Decimal("2000"))
+        db.add_all([IVeriAttempt(draft_id=d1.id,provider_application_id=APP,trace="attempt-1"),
+                    IVeriAttempt(draft_id=d2.id,provider_application_id=APP,trace="attempt-2")])
+        db.flush()
+        one=dict(**scope,draft_id=d1.id)
+        two=dict(**scope,draft_id=d2.id)
+        assert record_reserved_fixture(db,**one,body=body())=="recorded_unverified"
+        xml=base64.b64decode(json.loads(body())["Response"]).decode().replace("ref-1","ref-2").replace("attempt-1","attempt-2")
+        packet=json.dumps({"Response":base64.b64encode(xml.encode()).decode()}).encode()
+        assert record_reserved_fixture(db,**two,body=packet)=="identity_scope_conflict"
+        assert review_callback_evidence(db,**one)["outcome"]=="quarantined"
+        assert review_callback_evidence(db,**two)["outcome"]=="quarantined"
+        assert db.get(IVeriTransactionDraft,d2.id).state=="review"
+        assert record_reserved_fixture(db,**one,body=body())=="duplicate"
+        assert review_callback_evidence(db,**one)["outcome"]=="quarantined"
+    engine.dispose()
