@@ -11,6 +11,21 @@ const button = "rounded-lg border border-border bg-card px-4 py-2.5 text-sm font
 const primaryButton = "rounded-lg bg-primary text-primary-foreground px-4 py-2.5 text-sm font-semibold transition hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed";
 const products = ["collections","recurring","batch","refunds","payment_links","pos"] as const;
 type Environment = "sandbox" | "production";
+type SandboxMandate = {id:string;token_id:string;reference:string;maximum_minor:number;currency:"LSL";
+  frequency:"once"|"monthly";starts_on:string;ends_on:string;state:"sandbox_test"|"revoked";version:number;
+  consent_verified:false;provider_certified:false;payment_enabled:false;dispatch_enabled:false;posting_enabled:false};
+function validMandate(value:unknown):value is SandboxMandate{
+  if(!value||typeof value!=="object")return false;
+  const m=value as SandboxMandate;
+  const guid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  return typeof m.id==="string"&&guid.test(m.id)&&typeof m.token_id==="string"&&guid.test(m.token_id)&&
+    typeof m.reference==="string"&&/^[A-Za-z0-9_.-]{1,64}$/.test(m.reference)&&
+    Number.isSafeInteger(m.maximum_minor)&&m.maximum_minor>0&&m.maximum_minor<=100000&&m.currency==="LSL"&&
+    ["once","monthly"].includes(m.frequency)&&/^\d{4}-\d{2}-\d{2}$/.test(m.starts_on)&&/^\d{4}-\d{2}-\d{2}$/.test(m.ends_on)&&
+    ["sandbox_test","revoked"].includes(m.state)&&Number.isSafeInteger(m.version)&&m.version>=0&&
+    [m.consent_verified,m.provider_certified,m.payment_enabled,m.dispatch_enabled,m.posting_enabled].every(x=>x===false);
+}
+const emptyMandate={token_id:"",reference:"",maximum_minor:"",starts_on:"",ends_on:"",frequency:"once" as "once"|"monthly"};
 type Summary = {
   assessment_schema: 1; activation_decision: "no_go"; sandbox_tokenization_enabled?: boolean;
   authentication_verified: false; network_verified: false;
@@ -136,6 +151,12 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   const [gatewayEvidence,setGatewayEvidence] = useState<{outcome:string;http_status:number|null;audit_id:string}|null>(null);
   const [tokenExpiry,setTokenExpiry] = useState("");
   const [retainToken,setRetainToken] = useState(false);
+  const [mandates,setMandates]=useState<SandboxMandate[]|null>(null);
+  const [mandateToday,setMandateToday]=useState("");
+  const [mandateForm,setMandateForm]=useState(emptyMandate);
+  const [assessmentAmount,setAssessmentAmount]=useState("");
+  const [mandateAssessment,setMandateAssessment]=useState<{id:string;amount_minor:number;due_on:string}|null>(null);
+  function resetMandates(){setMandates(null);setMandateToday("");setMandateForm(emptyMandate);setAssessmentAmount("");setMandateAssessment(null);}
   const [storedTokens,setStoredTokens] = useState<{id:string;state:"sandbox_test";version:number;payment_enabled:false}[]|null>(null);
   const [tokenEvidence,setTokenEvidence] = useState<{outcome:string;http_status:number|null;audit_id:string;observed_at:string;token_retained:boolean;retention_status:string}|null>(null);
   const [suite,setSuite] = useState<SuiteReport|null>(null);
@@ -168,11 +189,11 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     setReporting(false);
   }
   function clearScope() {
-    setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); setTokenEvidence(null); setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
+    setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null); setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
   }
   async function run(action: "load" | "save" | "revoke", values?: FormData) {
     if (!scoped || inFlight.current || (action !== "load" && !summary)) return;
-    inFlight.current=true; setBusy(true); setMessage(""); setRehearsal(null); setGatewayReference(""); setGatewayEvidence(null); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); setTokenEvidence(null);
+    inFlight.current=true; setBusy(true); setMessage(""); setRehearsal(null); setGatewayReference(""); setGatewayEvidence(null); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null);
     const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
       "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/"+environment;
     try {
@@ -262,7 +283,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
         if(!revoked.ok)throw new Error("Revocation rejected");
         const d=await revoked.json();
         if(d.id!==token.id||d.state!=="revoked"||d.version!==token.version+1||d.payment_enabled!==false)throw new Error("Unexpected revocation result");
-        setTokenEvidence(null);
+        setTokenEvidence(null);resetMandates();
       }
       const response=await fetch(url,{credentials:"include",cache:"no-store"});
       if(!response.ok)throw new Error("List rejected");
@@ -276,6 +297,61 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
       setStoredTokens(d.tokens.map((t:{id:string;state:"sandbox_test";version:number;payment_enabled:false})=>({id:t.id,state:t.state,version:t.version,payment_enabled:false})));
       setMessage(token?"Local sandbox token revoked. No provider-side revocation performed.":"Retained sandbox token metadata loaded.");
     }catch{setStoredTokens(null);setMessage("Sandbox token operation could not be verified. Reload stored tokens before retrying.");}
+    finally{setBusy(false);inFlight.current=false;}
+  }
+  async function manageMandates(action:"load"|"create"|"assess"|"revoke",mandate?:SandboxMandate){
+    if(environment!=="sandbox"||!scoped||inFlight.current)return;
+    const current=storedTokens?.find(t=>t.id===mandateForm.token_id);
+    const maximum=Number(mandateForm.maximum_minor);
+    const assessment=Number(assessmentAmount);
+    if(action==="create"&&(!current||!summary?.configuration_valid||summary.state!=="staged"||
+      summary.authentication!=="legacy"||summary.currency!=="LSL"||!summary.products.includes("recurring")||
+      !summary.limit_configured||!Number.isSafeInteger(maximum)||maximum<1||maximum>100000||
+      !/^[A-Za-z0-9_.-]{1,64}$/.test(mandateForm.reference)||!mandateForm.starts_on||!mandateForm.ends_on))return;
+    if(action==="assess"&&(!mandate||!summary?.configuration_valid||!mandateToday||
+      !Number.isSafeInteger(assessment)||assessment<1||assessment>mandate.maximum_minor))return;
+    if(action==="revoke"&&(!mandate||!window.confirm("Revoke this local test mandate draft? No bank instruction will be submitted.")))return;
+    if(action==="create"&&!window.confirm("Create a synthetic local test mandate? This is not cardholder consent and cannot authorize a payment."))return;
+    inFlight.current=true;setBusy(true);setMessage("");setMandateAssessment(null);
+    try{
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant)+
+        "/applications/"+encodeURIComponent(application)+"/environment-profiles/sandbox/sandbox-mandates";
+      if(action!=="load"){
+        const target=action==="create"?url:url+"/"+encodeURIComponent(mandate!.id)+"/"+action;
+        const payload=action==="create"?{...mandateForm,maximum_minor:maximum,
+          expected_profile_version:summary!.version,expected_token_version:current!.version,confirm_synthetic_only:true}:
+          action==="assess"?{expected_profile_version:summary!.version,expected_mandate_version:mandate!.version,
+            amount_minor:assessment,due_on:mandateToday}:{expected_version:mandate!.version};
+        const response=await fetch(target,{method:"POST",credentials:"include",cache:"no-store",
+          headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},body:JSON.stringify(payload)});
+        if(!response.ok)throw new Error("Mandate operation rejected");
+        const d=await response.json();
+        if(!validMandate(d))throw new Error("Unexpected mandate");
+        if(action==="create"&&(d.state!=="sandbox_test"||d.token_id!==current!.id||d.reference!==mandateForm.reference||
+          d.maximum_minor!==maximum||d.starts_on!==mandateForm.starts_on||d.ends_on!==mandateForm.ends_on||d.frequency!==mandateForm.frequency))throw new Error("Unexpected draft");
+        if(action==="revoke"&&(d.state!=="revoked"||d.id!==mandate!.id||d.version!==mandate!.version+1))throw new Error("Unexpected revocation");
+        if(action==="assess"){
+          const evidence=d as SandboxMandate & {local_terms_match:boolean;schedule_verified:boolean;execution_authorized:boolean;retry_authorized:boolean;balance_verified:boolean;amount_minor:number;due_on:string};
+          if(evidence.id!==mandate!.id||evidence.version!==mandate!.version||evidence.state!=="sandbox_test"||
+            evidence.amount_minor!==assessment||evidence.due_on!==mandateToday||evidence.local_terms_match!==true||
+            ![evidence.schedule_verified,evidence.execution_authorized,evidence.retry_authorized,evidence.balance_verified].every(x=>x===false))
+              throw new Error("Unexpected assessment");
+          setMandateAssessment({id:evidence.id,amount_minor:assessment,due_on:mandateToday});
+          setMessage("Local test terms match. Consent, balance and execution remain unverified.");
+          return;
+        }
+        if(action==="create")setMandateForm(emptyMandate);
+      }
+      const response=await fetch(url,{credentials:"include",cache:"no-store"});
+      if(!response.ok)throw new Error("Mandate list rejected");
+      const d=await response.json();
+      if(d.environment!=="sandbox"||d.consent_verified!==false||d.payment_enabled!==false||
+        typeof d.today!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(d.today)||
+        !Array.isArray(d.mandates)||d.mandates.length>100||!d.mandates.every((m:unknown)=>validMandate(m)&&m.state==="sandbox_test"))
+        throw new Error("Unexpected mandate list");
+      setMandates(d.mandates);setMandateToday(d.today);
+      setMessage(action==="create"?"Synthetic mandate draft saved. No payment authorized.":action==="revoke"?"Local mandate draft revoked.":"Local mandate metadata loaded.");
+    }catch{setMandates(null);setMandateToday("");setMessage("Mandate operation blocked or unverified. Reload drafts and review token and profile state before retrying.");}
     finally{setBusy(false);inFlight.current=false;}
   }
   async function testTransport(){
@@ -494,6 +570,30 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
       <p className="text-sm text-muted-foreground">Metadata only. Stored tokens are non-executable and may be stale. Local revocation erases the encrypted payload, not the provider-side token.</p>
       <button type="button" className={button} disabled={busy||!scoped} onClick={()=>void manageStoredTokens()}>Load retained tokens</button>
       {storedTokens&&<div className="space-y-2">{storedTokens.length===0?<p className="text-sm text-muted-foreground">No retained test tokens.</p>:storedTokens.map(t=><div key={t.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3"><div className="min-w-0"><p className="break-all text-xs font-mono">{t.id}</p><p className="text-xs text-muted-foreground">Sandbox test · version {t.version} · payment disabled</p></div><button type="button" className={button} disabled={busy} onClick={()=>void manageStoredTokens(t)}>Revoke local token</button></div>)}</div>}
+    </section>}
+    {environment==="sandbox"&&<section className="rounded-xl border border-border p-4 space-y-3" aria-label="Sandbox mandate drafts">
+      <h3 className="font-semibold">Sandbox mandate drafts</h3>
+      <p className="text-sm text-muted-foreground">Local synthetic terms only, not verified cardholder consent. Load retained test tokens first. Maximum M1,000 per test, also subject to the profile limit. Monthly dates are exact day-of-month with no rollover.</p>
+      <button type="button" className={button} disabled={busy||!scoped} onClick={()=>void manageMandates("load")}>Load mandate drafts</button>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <label className="text-sm font-medium">Retained test token<select className={field} disabled={busy||!storedTokens?.length} value={mandateForm.token_id} onChange={e=>setMandateForm({...mandateForm,token_id:e.target.value})}><option value="">Select retained test token</option>{storedTokens?.map(t=><option key={t.id} value={t.id}>{t.id}</option>)}</select></label>
+        <label className="text-sm font-medium">Synthetic reference<input className={field} maxLength={64} disabled={busy} value={mandateForm.reference} onChange={e=>setMandateForm({...mandateForm,reference:e.target.value})}/></label>
+        <label className="text-sm font-medium">Maximum amount (lisente)<input className={field} type="number" min={1} max={100000} step={1} disabled={busy} value={mandateForm.maximum_minor} onChange={e=>setMandateForm({...mandateForm,maximum_minor:e.target.value})}/></label>
+        <label className="text-sm font-medium">Collection frequency<select className={field} disabled={busy} value={mandateForm.frequency} onChange={e=>setMandateForm({...mandateForm,frequency:e.target.value==="monthly"?"monthly":"once"})}><option value="once">Once</option><option value="monthly">Monthly</option></select></label>
+        <label className="text-sm font-medium">Start date<input className={field} type="date" disabled={busy} min={mandateToday||undefined} value={mandateForm.starts_on} onChange={e=>setMandateForm({...mandateForm,starts_on:e.target.value})}/></label>
+        <label className="text-sm font-medium">End date<input className={field} type="date" disabled={busy} min={mandateForm.starts_on||mandateToday||undefined} value={mandateForm.ends_on} onChange={e=>setMandateForm({...mandateForm,ends_on:e.target.value})}/></label>
+      </div>
+      <button type="button" className={primaryButton} disabled={busy||!scoped||!storedTokens?.some(t=>t.id===mandateForm.token_id)||!summary?.configuration_valid||summary.state!=="staged"||summary.authentication!=="legacy"||summary.currency!=="LSL"||!summary.products.includes("recurring")||!summary.limit_configured||!/^[A-Za-z0-9_.-]{1,64}$/.test(mandateForm.reference)||!/^\d+$/.test(mandateForm.maximum_minor)||Number(mandateForm.maximum_minor)<1||Number(mandateForm.maximum_minor)>100000||!mandateForm.starts_on||!mandateForm.ends_on} onClick={()=>void manageMandates("create")}>Create test mandate draft</button>
+      {mandates&&<div className="space-y-2">
+        <p className="text-xs text-muted-foreground">Lesotho business date: {mandateToday}. Assessment does not reserve an installment or check a bank balance.</p>
+        <label className="block max-w-xs text-sm font-medium">Assessment amount (lisente)<input className={field} type="number" min={1} max={100000} step={1} disabled={busy} value={assessmentAmount} onChange={e=>{setAssessmentAmount(e.target.value);setMandateAssessment(null);}}/></label>
+        {mandates.length===0?<p className="text-sm text-muted-foreground">No sandbox mandate drafts.</p>:mandates.map(m=><div key={m.id} className="rounded-lg border border-border p-3 space-y-2">
+          <p className="font-semibold text-sm break-all">{m.reference}</p><p className="text-sm">M{(m.maximum_minor/100).toFixed(2)} maximum · {m.frequency} · {m.starts_on} to {m.ends_on}</p>
+          <p className="text-xs text-muted-foreground">Test draft · version {m.version} · consent unverified · payment disabled</p>
+          <div className="flex flex-wrap gap-2"><button type="button" className={button} disabled={busy||!summary?.configuration_valid||!mandateToday||!/^\d+$/.test(assessmentAmount)||Number(assessmentAmount)<1||Number(assessmentAmount)>m.maximum_minor} onClick={()=>void manageMandates("assess",m)}>Assess today's test terms</button><button type="button" className={button} disabled={busy} onClick={()=>void manageMandates("revoke",m)}>Revoke test mandate</button></div>
+          {mandateAssessment?.id===m.id&&<p role="status" className="text-sm">Local terms match: M{(mandateAssessment.amount_minor/100).toFixed(2)} on {mandateAssessment.due_on}. No payment authorized.</p>}
+        </div>)}
+      </div>}
     </section>}
     {environment==="sandbox"&&<section className="rounded-xl border border-border p-4 space-y-3" aria-label="Synthetic sandbox transaction testing">
       <h3 className="font-semibold">Synthetic transaction testing</h3>

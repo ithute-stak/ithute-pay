@@ -327,6 +327,59 @@ def test_staged_profiles(monkeypatch):
             assert all(secret not in stored.ciphertext for secret in (token_id,request_id,tokenization._TEST_MASK))
             assert stored.public_token not in retained.text
         assert client.get(vault_url).json()["tokens"]==[{"id":stored_id,"state":"sandbox_test","version":0,"payment_enabled":False}]
+        # Operator mandate drafts use the local business date and a server-generated
+        # synthetic terms digest. No customer consent claim or payment is possible.
+        from routers.iveri_admin import _mandate_today
+        from database.models import CardConsent,CardInstallment
+        mandates_url=test+"/sandbox-mandates"
+        day=_mandate_today().isoformat()
+        mandate_request={"token_id":stored_id,"expected_profile_version":2,
+            "expected_token_version":0,"reference":"test-once-operator","maximum_minor":5000,
+            "starts_on":day,"ends_on":day,"frequency":"once","confirm_synthetic_only":True}
+        assert client.get(mandates_url).json()["mandates"]==[]
+        assert client.get(live+"/sandbox-mandates").status_code==409
+        assert client.get(path(aid,"sandbox",oid)+"/sandbox-mandates").status_code==404
+        actor.role="developer"
+        assert client.get(mandates_url).status_code==403
+        assert client.post(mandates_url,json=mandate_request).status_code==403
+        actor.role="platform_admin"
+        assert client.post(mandates_url,json={**mandate_request,"confirm_synthetic_only":False}).status_code==422
+        assert client.post(mandates_url,json={**mandate_request,"pan":"not-allowed"}).status_code==422
+        assert client.post(mandates_url,json={**mandate_request,"expected_profile_version":1}).status_code==409
+        assert client.post(mandates_url,json={**mandate_request,"maximum_minor":100001}).status_code==422
+        assert client.post(mandates_url,json={**mandate_request,"starts_on":"2026-02-30"}).status_code==409
+        created=client.post(mandates_url,json=mandate_request)
+        assert created.status_code==200,created.text
+        mandate=created.json()
+        assert created.headers["cache-control"]=="no-store"
+        assert mandate["state"]=="sandbox_test" and mandate["token_id"]==stored_id
+        assert all(mandate[k] is False for k in ("consent_verified","provider_certified",
+            "payment_enabled","dispatch_enabled","posting_enabled"))
+        assert client.post(mandates_url,json=mandate_request).json()==mandate
+        assert client.post(mandates_url,json={**mandate_request,"maximum_minor":5001}).status_code==409
+        assert client.get(mandates_url).json()["mandates"]==[mandate]
+        assert all(s not in created.text for s in (token_id,request_id,tokenization._TEST_MASK))
+        assessment_url=mandates_url+"/"+mandate["id"]+"/assess"
+        assess={"expected_profile_version":2,"expected_mandate_version":0,"amount_minor":5000,"due_on":day}
+        assessment=client.post(assessment_url,json=assess)
+        assert assessment.status_code==200,assessment.text
+        assessed=assessment.json()
+        assert assessed["local_terms_match"] is True
+        assert all(assessed[k] is False for k in ("consent_verified","payment_enabled","schedule_verified",
+            "execution_authorized","retry_authorized","balance_verified"))
+        assert client.post(assessment_url,json={**assess,"amount_minor":5001}).status_code==409
+        assert client.post(assessment_url,json={**assess,"expected_mandate_version":1}).status_code==409
+        assert client.post(assessment_url,json={**assess,"due_on":"2000-01-01"}).status_code==409
+        with Session(engine) as db:
+            assert db.scalar(select(func.count()).select_from(CardConsent))==1
+            assert db.scalar(select(func.count()).select_from(CardInstallment))==0
+            assert db.scalar(select(func.count()).select_from(JournalEntry))==0
+        mandate_revoke=mandates_url+"/"+mandate["id"]+"/revoke"
+        assert client.post(mandate_revoke,json={"expected_version":1}).status_code==409
+        actor.role="developer"
+        assert client.post(assessment_url,json=assess).status_code==403
+        assert client.post(mandate_revoke,json={"expected_version":0}).status_code==403
+        actor.role="platform_admin"
         revoke_url=vault_url+"/"+stored_id+"/revoke"
         actor.role="developer"
         assert client.get(vault_url).status_code==403
@@ -338,6 +391,12 @@ def test_staged_profiles(monkeypatch):
         assert revoked.status_code==200,revoked.text
         assert revoked.json()["state"]=="revoked"
         assert client.get(vault_url).json()["tokens"]==[]
+        assert client.post(assessment_url,json=assess).status_code==409
+        mandate_revoked=client.post(mandate_revoke,json={"expected_version":0})
+        assert mandate_revoked.status_code==200,mandate_revoked.text
+        assert mandate_revoked.json()["state"]=="revoked"
+        assert client.get(mandates_url).json()["mandates"]==[]
+        assert client.post(mandate_revoke,json={"expected_version":0}).status_code==409
         with Session(engine) as db:
             assert db.get(PaymentToken,stored_id).ciphertext is None
             audit=db.get(AuditLog,record["audit_id"])
