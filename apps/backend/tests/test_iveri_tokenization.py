@@ -40,9 +40,9 @@ def test_pantoken_response(scenario, expected):
         if scenario == "redirect":
             return httpx.Response(302, headers={"Location": "https://example.invalid"})
         if scenario == "duplicate":
-            return httpx.Response(200, content=b'{"Version":"2.0","Version":"2.0"}')
+            return httpx.Response(200, stream=httpx.ByteStream(b'{"Version":"2.0","Version":"2.0"}'))
         if scenario == "large":
-            return httpx.Response(200, content=b"x" * (adapter.MAX_RESPONSE + 1))
+            return httpx.Response(200, stream=httpx.ByteStream(b"x" * (adapter.MAX_RESPONSE + 1)))
         if scenario == "compressed":
             return httpx.Response(200, headers={"Content-Encoding": "br"}, stream=httpx.ByteStream(b"x"))
         result = {"ApplicationID": APP, "Command": "PANToken", "Mode": "Test",
@@ -56,7 +56,7 @@ def test_pantoken_response(scenario, expected):
             "declined": {"Result": {"Status": "-1", "Code": "4"}},
         }
         result.update(changes.get(scenario, {}))
-        return httpx.Response(200, json={"Version": "2.0", "Direction": "Response", "Enquiry": result})
+        return httpx.Response(200, stream=httpx.ByteStream(json.dumps({"Version": "2.0", "Direction": "Response", "Enquiry": result}).encode("utf-8")))
     with httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False) as client:
         evidence = adapter._exchange(client, CONFIG, expiry=EXPIRY, today=TODAY)
     assert len(seen) == 1
