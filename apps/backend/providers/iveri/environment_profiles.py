@@ -137,7 +137,9 @@ def summary(row, environment, merchant_id):
         "gateway_https_transport","provider_credential_authentication","environment_assignment",
         "currency_and_product_permissions","callback_authentication","three_ds_policy",
         "reporting_access","acquirer_certification","production_release_approval")}
+    from database.config.config import settings
     return {"assessment_schema":1,"local_checks":local_checks,"external_checks":external_checks,
+        "sandbox_tokenization_enabled":environment=="sandbox" and settings.IVERI_SANDBOX_TOKENIZATION_ENABLED is True,
         "activation_decision":"no_go","authentication_verified":False,"network_verified":False,
         "environment":environment,"provider_mode":"Test" if environment=="sandbox" else "Live",
         "gateway":NEDBANK_PORTAL,"version":row.version if row else 0,

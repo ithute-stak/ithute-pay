@@ -252,8 +252,67 @@ def test_staged_profiles(monkeypatch):
         assert client.post(enquiry_url,json={**enquiry_request,"command":"Debit"}).status_code==422
         assert client.post(enquiry_url,json={**enquiry_request,"confirm_acquirer_test_application":False}).status_code==422
         assert not gateway_calls
+        from providers.iveri import tokenization
+        from providers.iveri.cards import CardToken
+        from datetime import date
+        token_url=test+"/tokenization-test"
+        token_request={"expected_version":1,"expiry":date.today().strftime("%m%y"),
+            "confirm_acquirer_test_application":True,"confirm_legacy_authentication":True,
+            "confirm_acquirer_test_instrument":True}
+        token_calls=[]
+        token_id="55555555-5555-4555-8555-555555555555"
+        request_id="66666666-6666-4666-8666-666666666666"
+        def fake_tokenization(cfg,**kwargs):
+            token_calls.append((cfg.test_application_id,kwargs))
+            with Session(engine) as verification:
+                started=verification.scalar(select(AuditLog).where(
+                    AuditLog.merchant_id==mid,AuditLog.action=="iveri.sandbox_tokenization.attempt"))
+                assert started.metadata_json["outcome"]=="started"
+            return tokenization.TokenizationEvidence("reported_test_token",200,"0",
+                CardToken(token_id,tokenization._TEST_MASK,kwargs["expiry"]),request_id)
+        monkeypatch.setattr(tokenization,"tokenize_approved_test_fixture",fake_tokenization)
+        monkeypatch.setattr(settings,"IVERI_SANDBOX_TOKENIZATION_ENABLED",False)
+        assert client.get(test).json()["sandbox_tokenization_enabled"] is False
+        assert client.post(token_url,json=token_request).status_code==409
+        monkeypatch.setattr(settings,"IVERI_SANDBOX_TOKENIZATION_ENABLED",True)
+        assert client.get(test).json()["sandbox_tokenization_enabled"] is True
+        assert client.get(live).json()["sandbox_tokenization_enabled"] is False
+        assert client.post(token_url,json=token_request).status_code==409
+        assert client.post(live+"/tokenization-test",json={**token_request,"expected_version":3}).status_code==409
+        assert client.post(path(aid,"sandbox",oid)+"/tokenization-test",json=token_request).status_code==404
+        actor.role="developer"
+        assert client.post(token_url,json=token_request).status_code==403
+        actor.role="platform_admin"
+        assert client.post(token_url,json={**token_request,"pan":"private-sentinel"}).status_code==422
+        assert client.post(token_url,json={**token_request,"confirm_acquirer_test_instrument":False}).status_code==422
+        assert not token_calls
         legacy={**data,"expected_version":1,"authentication":"legacy","digest_secret":None}
         assert client.put(test,json=legacy).status_code==200
+        assert client.post(token_url,json=token_request).status_code==409
+        token_request["expected_version"]=2
+        response=client.post(token_url,json=token_request)
+        assert response.status_code==200,response.text
+        result=response.json()
+        assert result["token_reported"] is True and result["token_retained"] is False
+        assert all(result[k] is False for k in ("authentication_verified","provider_certified",
+            "payment_authorized","execution_authorized","dispatch_enabled","posting_enabled","live_enabled"))
+        assert response.headers["cache-control"]=="no-store"
+        assert len(token_calls)==1
+        assert token_calls[0][0]==data["provider_application_id"]
+        assert client.post(token_url,json=token_request).status_code==429
+        for secret in (token_id,request_id,tokenization._TEST_PAN,tokenization._TEST_MASK,data["certificate_id"]):
+            assert secret not in response.text
+        with Session(engine) as db:
+            audit=db.get(AuditLog,result["audit_id"])
+            assert audit.metadata_json["outcome"]=="reported_test_token"
+            assert audit.metadata_json["token_retained"] is False
+            assert all(secret not in str(audit.metadata_json) for secret in (token_id,request_id,tokenization._TEST_PAN))
+            audit.metadata_json={**audit.metadata_json,"outcome":"started"}
+            db.commit()
+        assert client.post(token_url,json=token_request).status_code==409
+        assert len(token_calls)==1
+        monkeypatch.setattr(settings,"IVERI_SANDBOX_TOKENIZATION_ENABLED",False)
+
         assert client.post(rehearsal_url,json=request).status_code==409
         legacy_report=client.post(rehearsal_url,json={**request,"expected_version":2})
         assert legacy_report.status_code==200,legacy_report.text

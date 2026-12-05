@@ -617,3 +617,93 @@ def sandbox_gateway_enquiry(merchant_id: str, application_id: str, environment: 
         "correlated_response":outcome=="correlated_test_response","authentication_verified":False,
         "provider_certified":False,"payment_verified":False,"execution_authorized":False,
         "dispatch_enabled":False,"posting_enabled":False,"live_enabled":False}
+
+
+class SandboxTokenizationRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid",strict=True)
+    expected_version: int=Field(gt=0,le=2147483647)
+    expiry: str=Field(pattern=r"^(0[1-9]|1[0-2])[0-9]{2}$")
+    confirm_acquirer_test_application: Literal[True]
+    confirm_legacy_authentication: Literal[True]
+    confirm_acquirer_test_instrument: Literal[True]
+
+
+TOKENIZATION_ACTION="iveri.sandbox_tokenization.attempt"
+
+
+@router.post(PROFILE_PATH+"/tokenization-test")
+def sandbox_tokenization_test(merchant_id: str, application_id: str, environment: profiles.Environment,
+                              data: SandboxTokenizationRequest, db: Session=Depends(get_db),
+                              user: User=Depends(_network_admin)):
+    """Test-only operator evidence. No customer PAN input, reusable token output or financial dispatch."""
+    from datetime import date
+    from providers.iveri import tokenization
+    if environment!="sandbox" or settings.IVERI_SANDBOX_TOKENIZATION_ENABLED is not True:
+        raise HTTPException(409,"Sandbox tokenization is disabled")
+    try:
+        row=profiles.scope(db,merchant_id,application_id,environment)
+        if row is None or row.state!="staged" or row.version!=data.expected_version:
+            raise ValueError("Current sandbox profile required")
+        profile=profiles._decode(row,merchant_id)
+        if profile.authentication!="legacy":
+            raise ValueError("Approved legacy authentication required; no digest fallback")
+        cfg=IVeriTestConfig(str(profile.certificate_id),str(profile.provider_application_id))
+        tokenization._body(cfg,expiry=data.expiry,today=date.today())
+        now=datetime.now(timezone.utc)
+        previous=db.scalars(select(AuditLog).where(AuditLog.merchant_id==merchant_id,
+            AuditLog.action==TOKENIZATION_ACTION).order_by(AuditLog.created_at.desc()).limit(1)).first()
+        if previous:
+            metadata=previous.metadata_json or {}
+            stamp=previous.created_at
+            if stamp.tzinfo is None:
+                stamp=stamp.replace(tzinfo=timezone.utc)
+            if metadata.get("outcome")=="started":
+                raise HTTPException(409,"Previous tokenization attempt requires manual review")
+            if stamp>=now-timedelta(seconds=60):
+                raise HTTPException(429,"Sandbox tokenization cooldown",headers={"Retry-After":"60"})
+        audit=write_audit(db,actor_type="user",actor_id=str(user.id),action=TOKENIZATION_ACTION,
+            resource_type="iveri_environment_profile",resource_id=application_id,merchant_id=merchant_id,
+            metadata={"environment":"sandbox","profile_version":row.version,"outcome":"started",
+                "command":"PANToken","authentication":"legacy","dispatch_enabled":False})
+        audit_id=audit.id
+        db.commit()
+    except LookupError:
+        db.rollback()
+        raise HTTPException(404,"Application unavailable") from None
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409,"Current valid legacy sandbox profile and test expiry required") from None
+    except HTTPException:
+        db.rollback()
+        raise
+
+    try:
+        result=tokenization.tokenize_approved_test_fixture(cfg,expiry=data.expiry,
+            operator_confirmed_test=True,legacy_confirmed=True,acquirer_confirmed_test_instrument=True)
+        outcome=result.outcome
+        if outcome not in ("reported_test_token","review_required","correlation_mismatch",
+                           "http_review_required","response_review_required","transport_unavailable"):
+            outcome="response_review_required"
+        code=result.http_status
+        if type(code) is not int or not 200<=code<=599:
+            code=None
+        if outcome=="reported_test_token" and (code!=200 or result.provider_code!="0"
+                or result.token is None or result.request_id is None):
+            outcome="response_review_required"
+    except Exception:
+        outcome="transport_unavailable"
+        code=None
+    # Never return or persist the provider token, request identifier, card data or credentials.
+    audit=db.get(AuditLog,audit_id)
+    if audit is None:
+        raise HTTPException(500,"Tokenization evidence unavailable")
+    observed_at=datetime.now(timezone.utc).isoformat()
+    audit.metadata_json={**audit.metadata_json,"outcome":outcome,"http_status":code,"observed_at":observed_at,
+        "token_retained":False}
+    db.commit()
+    return {"schema_version":1,"source":"sandbox_tokenization_test","environment":"sandbox",
+        "profile_version":data.expected_version,"command":"PANToken","authentication":"legacy",
+        "outcome":outcome,"http_status":code,"observed_at":observed_at,"audit_id":audit_id,
+        "token_reported":outcome=="reported_test_token","token_retained":False,
+        "authentication_verified":False,"provider_certified":False,"payment_authorized":False,
+        "execution_authorized":False,"dispatch_enabled":False,"posting_enabled":False,"live_enabled":False}
