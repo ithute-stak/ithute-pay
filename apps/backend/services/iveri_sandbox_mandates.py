@@ -123,6 +123,17 @@ def revoke_mandate(db, *, merchant_id,application_id,mandate_id,expected_version
         ).with_for_update().execution_options(populate_existing=True))
     if row is None or row.state!=STATE or row.version!=expected_version:
         raise ValueError("Unavailable mandate or version conflict")
+    # All local planned/held periods are cancelled atomically with the draft.
+    # There are no external payments or financial reservations to release.
+    from database.models import CardInstallment
+    from .iveri_sandbox_installments import PLANNED,HELD,CANCELLED
+    items=db.scalars(select(CardInstallment).where(CardInstallment.consent_id==row.id,
+        CardInstallment.state.in_((PLANNED,HELD))).with_for_update().execution_options(populate_existing=True)).all()
+    for item in items:
+        if item.draft_id is not None:
+            raise ValueError("Unexpected financial draft association")
+    for item in items:
+        item.state=CANCELLED;item.version+=1
     row.state="revoked";row.version+=1
     db.flush()
     return payload(row)
