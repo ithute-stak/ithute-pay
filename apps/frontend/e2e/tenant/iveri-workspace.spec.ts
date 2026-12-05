@@ -232,3 +232,85 @@ test("local sandbox installment controls never expose financial execution",async
   await expect(page.getByRole("button",{name:"Generate test schedule"})).toHaveCount(0);
   await expect(page.getByRole("region",{name:"Hypothetical repayment preview"})).toHaveCount(0);
 });
+
+
+test("fixed Nedbank certification controls require explicit approvals and never replay an observed attempt",async({page})=>{
+  let enabled=false,attempt:object|null=null,posts=0,malformed=false;
+  const flags={payment_verified:false,provider_certified:false,execution_authorized:false,retry_authorized:false,posting_enabled:false,live_enabled:false};
+  const result={schema_version:1,source:"fixed_instrument_certification_test",environment:"sandbox",
+    audit_id:"11111111-1111-4111-8111-111111111111",profile_version:2,reference:"cert-debit-"+"1".repeat(32),
+    trace:"cert-trace-"+"2".repeat(32),amount_minor:100,currency:"LSL",outcome:"reported_test_approval",
+    http_status:200,provider_code:"0",observed_at:"2026-12-05T16:00:00Z",...flags};
+  page.on("dialog",dialog=>dialog.accept());
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith("/auth/me"))return route.fulfill({json:{id:"fixture-admin",full_name:"Fixture Admin",email:"fixture@example.invalid",role:"platform_super_admin",is_active:true}});
+    if(path.endsWith("/admin/merchants"))return route.fulfill({json:[{id:"m1",name:"Test merchant",status:"active"}]});
+    if(path.endsWith("/admin/applications"))return route.fulfill({json:[
+      {id:"a1",merchant_id:"m1",name:"Test app",environment:"test",status:"active"},
+      {id:"a2",merchant_id:"m1",name:"Second test app",environment:"test",status:"active"},
+      {id:"a3",merchant_id:"m1",name:"Live app",environment:"live",status:"active"}]});
+    if(path.endsWith("/environment-profiles/sandbox"))return route.fulfill({json:{
+      assessment_schema:1,activation_decision:"no_go",authentication_verified:false,network_verified:false,
+      local_checks:Object.fromEntries(["dedicated_encryption_key","staged_profile","scope_bound_envelope","credential_format","requested_products","callback_registration","three_ds_return_registration","reporting_configuration","transaction_limit"].map(k=>[k,"pass"])),
+      external_checks:Object.fromEntries(["gateway_https_transport","provider_credential_authentication","environment_assignment","currency_and_product_permissions","callback_authentication","three_ds_policy","reporting_access","acquirer_certification","production_release_approval"].map(k=>[k,"unverified"])),
+      environment:"sandbox",provider_mode:"Test",gateway:"https://portal.nedsecure.co.za",version:2,state:"staged",configuration_valid:true,authentication:"legacy",currency:"LSL",products:["collections"],reporting_configured:true,callback_configured:true,three_ds_return_configured:true,limit_configured:true,provider_certified:false,dispatch_enabled:false,posting_enabled:false,live_enabled:false
+    }});
+    if(path.endsWith("/debit-certification-test")){
+      expect(path).toContain("/applications/a1/environment-profiles/sandbox/");
+      if(route.request().method()==="POST"){
+        posts++;
+        expect(route.request().postDataJSON()).toEqual({expected_version:2,expiry:"1229",confirm_test_application:true,confirm_legacy_authentication:true,confirm_test_instrument:true,confirm_lsl_test_debit:true});
+        attempt=result;
+        return route.fulfill({json:{...result,payment_verified:malformed}});
+      }
+      return route.fulfill({json:{environment:"sandbox",enabled,attempt:malformed&&attempt?{...result,posting_enabled:true}:attempt,retry_authorized:false,posting_enabled:false,live_enabled:false}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/dashboard/providers/iveri/environment-profiles");
+  const sandbox=page.getByRole("region",{name:"Sandbox configuration",exact:true});
+  await sandbox.getByLabel("Merchant",{exact:true}).selectOption("m1");
+  await sandbox.getByLabel("Internal test application").selectOption("a1");
+  await sandbox.getByRole("button",{name:"Load profile status"}).click();
+  await sandbox.getByRole("tab",{name:"Transaction tests"}).click();
+  const panel=sandbox.getByRole("region",{name:"Nedbank Debit certification"});
+  const load=panel.getByRole("button",{name:"Load Debit certification status"});
+  const run=panel.getByRole("button",{name:"Run approved M1.00 Test Debit"});
+  await expect(run).toBeDisabled();
+  await load.click();
+  await expect(panel.getByText("Certification gate locked",{exact:true})).toBeVisible();
+  await expect(run).toBeDisabled();
+  enabled=true;
+  await load.click();
+  await expect(panel.getByText("Certification server opt-in enabled",{exact:true})).toBeVisible();
+  await panel.getByLabel("Certification test expiry").fill("1229");
+  for(const checkbox of await panel.getByRole("checkbox").all())await checkbox.check();
+  await expect(run).toBeEnabled();
+  await panel.getByLabel("Certification test expiry").fill("1129");
+  await expect(run).toBeDisabled();
+  await panel.getByLabel("Certification test expiry").fill("1229");
+  for(const checkbox of await panel.getByRole("checkbox").all())await checkbox.check();
+  malformed=true;
+  await run.click();
+  await expect(sandbox.getByText("Certification status or outcome unavailable. Reload attempt history before proceeding. Never replay an uncertain debit.",{exact:true})).toBeVisible();
+  await expect(run).toBeDisabled();
+  await load.click();
+  await expect(panel.getByText("Load certification status",{exact:true})).toBeVisible();
+  await expect(run).toBeDisabled();
+  malformed=false;
+  await load.click();
+  await expect(panel.getByText("reported test approval",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Attempt recorded — no replay",{exact:true})).toBeVisible();
+  await expect(run).toBeDisabled();
+  attempt={...result,outcome:"started",http_status:null,provider_code:null,observed_at:null};
+  await load.click();
+  await expect(panel.getByText("Interrupted or in progress — reconciliation required",{exact:true})).toBeVisible();
+  await expect(run).toBeDisabled();
+  await sandbox.getByLabel("Internal test application").selectOption("a2");
+  await expect(panel.getByText("Load certification status",{exact:true})).toBeVisible();
+  await expect(run).toBeDisabled();
+  await page.getByRole("tab",{name:"Production / Live",exact:true}).click();
+  await expect(page.getByRole("region",{name:"Nedbank Debit certification"})).toHaveCount(0);
+  expect(posts).toBe(1);
+});
