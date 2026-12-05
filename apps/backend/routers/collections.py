@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from core.access_control import MerchantContext, merchant_context, idempotency_key
 from database.models import CollectionDraft
-from database.schemas.collections import CollectionRequest, LoanRepaymentPreview
+from database.schemas.collections import CollectionRequest, LoanRepaymentPreview, LenderSnapshotInput
 from database.session import get_db
 from services.collection_drafts import create_collection_draft, cancel_collection_draft, collection_payload, _scope
 
@@ -84,6 +84,37 @@ def loan_repayment_preview(data: LoanRepaymentPreview, ctx: MerchantContext=Depe
             today=datetime.now(ZoneInfo("Africa/Maseru")).date())
     except ValueError:
         raise HTTPException(422,"Invalid synthetic repayment snapshot") from None
+
+
+def _business_date():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo("Africa/Maseru")).date()
+
+
+@router.post("/lender-snapshots")
+def record_lender_snapshot(data: LenderSnapshotInput, db: Session=Depends(get_db),
+                           ctx: MerchantContext=Depends(collection_context)):
+    from services.lender_repayment_snapshots import submit_snapshot
+    try:
+        result=submit_snapshot(db,merchant_id=ctx.merchant.id,application_id=ctx.application.id,
+            key_id=ctx.api_key.id,data=data,today=_business_date())
+        db.commit()
+        return result
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409,"Lender snapshot unavailable or conflicting") from None
+
+
+@router.get("/lender-snapshots/{loan_reference}")
+def read_lender_snapshot(loan_reference: UUID,db: Session=Depends(get_db),
+                         ctx: MerchantContext=Depends(collection_context)):
+    from services.lender_repayment_snapshots import latest_snapshot
+    result=latest_snapshot(db,merchant_id=ctx.merchant.id,application_id=ctx.application.id,
+        loan_reference=str(loan_reference),today=_business_date())
+    if result is None:
+        raise HTTPException(404,"Lender snapshot unavailable")
+    return result
 
 
 @router.get("/{draft_id}")
