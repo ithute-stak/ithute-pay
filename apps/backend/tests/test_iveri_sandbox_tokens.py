@@ -23,6 +23,8 @@ from services.iveri_sandbox_mandates import stage_mandate,inspect_mandate,revoke
 from services.card_consents import register_consent_fixture
 from services.card_due_worker import discover_due
 from services.card_installments import plan_installment
+from services.iveri_sandbox_installments import generate_schedule,hold_due,cancel_installment
+from database.models import CardInstallment
 from database.schemas.collections import CollectionRequest
 
 
@@ -99,6 +101,39 @@ def test_scoped_sandbox_token_lifecycle(monkeypatch,tmp_path):
             with pytest.raises((ValueError,LookupError)):
                 inspect_mandate(db,**{**mandate_check,**changed})
         assert inspect_mandate(db,**{**mandate_check,"today":date(2027,1,5),"due_on":date(2027,1,5)})["local_terms_match"]
+        schedule_args=dict(**scope,mandate_id=mandate["id"],expected_profile_version=1,
+            expected_mandate_version=0,amount_minor=5000,today=today,confirm_synthetic_only=True)
+        for change in (dict(amount_minor=5001),dict(expected_mandate_version=1),
+                       dict(expected_profile_version=2),dict(confirm_synthetic_only=False),
+                       dict(merchant_id="other")):
+            with pytest.raises((ValueError,LookupError)):
+                generate_schedule(db,**{**schedule_args,**change})
+        assert db.scalar(select(func.count()).select_from(CardInstallment))==0
+        schedule=generate_schedule(db,**schedule_args)
+        assert len(schedule)==13
+        assert schedule[0]["due_on"]=="2026-12-05" and schedule[-1]["due_on"]=="2027-12-05"
+        assert all(i["state"]=="sandbox_planned" and i["amount_minor"]==5000 for i in schedule)
+        assert generate_schedule(db,**schedule_args)==schedule
+        with pytest.raises(ValueError):
+            generate_schedule(db,**{**schedule_args,"amount_minor":4500})
+        assert db.scalar(select(func.count()).select_from(CardInstallment))==13
+        hold_args=dict(**scope,mandate_id=mandate["id"],installment_id=schedule[0]["id"],
+            expected_profile_version=1,expected_mandate_version=0,expected_version=0,today=today)
+        for change in (dict(installment_id=schedule[1]["id"]),dict(expected_version=1),
+                       dict(expected_profile_version=2),dict(expected_mandate_version=1)):
+            with pytest.raises(ValueError):
+                hold_due(db,**{**hold_args,**change})
+        held=hold_due(db,**hold_args)
+        assert held["state"]=="sandbox_held" and held["version"]==1
+        assert all(held[k] is False for k in ("consent_verified","balance_verified","execution_authorized",
+            "dispatch_enabled","posting_enabled","retry_authorized"))
+        with pytest.raises(ValueError):
+            hold_due(db,**hold_args)
+        assert generate_schedule(db,**schedule_args)[0]==held
+        cancel_args=dict(**scope,mandate_id=mandate["id"],installment_id=schedule[1]["id"],expected_version=0)
+        assert cancel_installment(db,**cancel_args)["state"]=="sandbox_cancel"
+        with pytest.raises(ValueError):
+            hold_due(db,**{**hold_args,"installment_id":schedule[1]["id"],"today":date(2027,1,5),"expected_version":1})
         assert discover_due(db,**scope,today=today)==[]
         original=row.ciphertext
         row.ciphertext="invalid";db.flush()
@@ -129,6 +164,8 @@ def test_scoped_sandbox_token_lifecycle(monkeypatch,tmp_path):
     with Session(engine) as db:
         assert inspect_sandbox_token(db,**inspection)["id"]==token_id
         assert inspect_mandate(db,**mandate_check)["local_terms_match"]
+        assert db.get(CardInstallment,held["id"]).state=="sandbox_held"
+        assert generate_schedule(db,**schedule_args)[1]["state"]=="sandbox_cancel"
         revoke_profile(db,**scope,environment="sandbox",expected_version=1)
         with pytest.raises(ValueError):
             inspect_mandate(db,**mandate_check)
@@ -143,6 +180,11 @@ def test_scoped_sandbox_token_lifecycle(monkeypatch,tmp_path):
         assert result["state"]=="revoked" and result["version"]==1
         assert db.get(PaymentToken,token_id).ciphertext is None
         assert revoke_mandate(db,**scope,mandate_id=mandate["id"],expected_version=0)["state"]=="revoked"
+        items=db.scalars(select(CardInstallment)).all()
+        assert len(items)==13 and all(i.state=="sandbox_cancel" and i.draft_id is None for i in items)
+        assert db.get(CardInstallment,held["id"]).version==2
+        with pytest.raises((ValueError,LookupError)):
+            hold_due(db,**{**hold_args,"expected_version":2})
         with pytest.raises(ValueError):
             revoke_mandate(db,**scope,mandate_id=mandate["id"],expected_version=0)
         with pytest.raises(ValueError):
@@ -151,3 +193,14 @@ def test_scoped_sandbox_token_lifecycle(monkeypatch,tmp_path):
         assert db.scalar(select(func.count()).select_from(JournalEntry))==0
         db.commit()
     engine.dispose()
+
+
+def test_exact_calendar_days_without_rollover():
+    from types import SimpleNamespace
+    from services.iveri_sandbox_installments import _dates
+    row=SimpleNamespace(frequency="monthly",starts_on=date(2027,1,31),ends_on=date(2027,5,31))
+    assert _dates(row,date(2027,1,1))==[date(2027,1,31),date(2027,3,31),date(2027,5,31)]
+    assert _dates(row,date(2027,2,1))==[date(2027,3,31),date(2027,5,31)]
+    once=SimpleNamespace(frequency="once",starts_on=date(2027,1,31),ends_on=date(2027,1,31))
+    assert _dates(once,date(2027,1,1))==[date(2027,1,31)]
+    assert _dates(once,date(2027,2,1))==[]
