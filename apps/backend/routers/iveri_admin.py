@@ -1149,3 +1149,110 @@ def preview_sandbox_authorization(merchant_id: str,application_id: str,environme
     except (ValueError,LookupError):
         db.rollback()
         raise HTTPException(409,"Evidence-bound sandbox preview blocked") from None
+
+
+class SandboxDebitCertificationRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid",strict=True)
+    expected_version: int=Field(gt=0,le=2147483647)
+    expiry: str=Field(pattern=r"^(0[1-9]|1[0-2])[0-9]{2}$")
+    confirm_test_application: Literal[True]
+    confirm_legacy_authentication: Literal[True]
+    confirm_test_instrument: Literal[True]
+    confirm_lsl_test_debit: Literal[True]
+
+
+SANDBOX_DEBIT_ACTION="iveri.sandbox_debit_certification.attempt"
+SANDBOX_DEBIT_PATH=PROFILE_PATH+"/debit-certification-test"
+
+
+def _debit_test_summary(audit):
+    m=audit.metadata_json or {}
+    return {"schema_version":1,"source":"fixed_instrument_certification_test","environment":"sandbox",
+        "audit_id":audit.id,"profile_version":m["profile_version"],"reference":m["reference"],
+        "trace":m["trace"],"amount_minor":100,"currency":"LSL","outcome":m["outcome"],
+        "http_status":m.get("http_status"),"provider_code":m.get("provider_code"),
+        "observed_at":m.get("observed_at"),"payment_verified":False,"provider_certified":False,
+        "execution_authorized":False,"retry_authorized":False,"posting_enabled":False,"live_enabled":False}
+
+
+@router.post(SANDBOX_DEBIT_PATH)
+def run_sandbox_debit_certification(merchant_id: str,application_id: str,environment: profiles.Environment,
+                                    data: SandboxDebitCertificationRequest,db: Session=Depends(get_db),
+                                    user: User=Depends(_network_admin)):
+    from uuid import uuid4
+    import hashlib
+    from providers.iveri import sandbox_debit_test as adapter
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    if settings.IVERI_SANDBOX_DEBIT_TEST_ENABLED is not True:
+        raise HTTPException(409,"Sandbox debit certification disabled")
+    try:
+        # Merchant and application locks serialize the durable claim. Even a
+        # different profile/application cannot bypass an existing merchant test.
+        row=profiles.scope(db,merchant_id,application_id,environment)
+        if row is None or row.state!="staged" or row.version!=data.expected_version:
+            raise ValueError("Current sandbox profile required")
+        profile=profiles._decode(row,merchant_id)
+        if (profile.authentication!="legacy" or profile.currency!="LSL"
+                or "collections" not in profile.products or profile.max_amount_minor is None
+                or profile.max_amount_minor<adapter.TEST_AMOUNT_MINOR):
+            raise ValueError("Approved legacy LSL collection profile required")
+        previous=db.scalar(select(AuditLog.id).where(AuditLog.merchant_id==merchant_id,
+            AuditLog.action==SANDBOX_DEBIT_ACTION).limit(1))
+        if previous is not None:
+            raise ValueError("Existing certification attempt requires reconciliation")
+        cfg=IVeriTestConfig(str(profile.certificate_id),str(profile.provider_application_id))
+        reference="cert-debit-"+uuid4().hex
+        trace="cert-trace-"+uuid4().hex
+        today=_mandate_today()
+        body=adapter.prepare(cfg,expiry=data.expiry,today=today,reference=reference,trace=trace)
+        audit=write_audit(db,actor_type="user",actor_id=str(user.id),action=SANDBOX_DEBIT_ACTION,
+            resource_type="iveri_environment_profile",resource_id=application_id,merchant_id=merchant_id,
+            metadata={"environment":"sandbox","profile_version":row.version,
+                "credential_revision":credential_revision(row.ciphertext),"reference":reference,
+                "trace":trace,"packet_sha256":hashlib.sha256(body).hexdigest(),
+                "amount_minor":adapter.TEST_AMOUNT_MINOR,"currency":"LSL","outcome":"started",
+                "payment_verified":False,"posting_enabled":False,"live_enabled":False})
+        audit_id=audit.id
+        db.commit()
+    except (ValueError,LookupError):
+        db.rollback()
+        raise HTTPException(409,"Current approved test profile and unused certification attempt required") from None
+    # One external invocation after commit. Any crash or failed write leaves a
+    # permanently blocked started record. No replay or automatic retry route.
+    outcome="response_review_required"
+    status=code=None
+    try:
+        result=adapter.execute_confirmed_test(cfg,expiry=data.expiry,today=today,
+            reference=reference,trace=trace,**data.model_dump(exclude={"expected_version","expiry"}))
+        if type(result) is adapter.TestDebitEvidence:
+            if type(result.http_status) is int and 200<=result.http_status<=599:
+                status=result.http_status
+            if isinstance(result.provider_code,str) and result.provider_code.isascii() and result.provider_code.isdecimal() and 1<=len(result.provider_code)<=3:
+                code=result.provider_code
+            if result.outcome in ("http_review_required","response_review_required","transport_unavailable","review_required"):
+                outcome=result.outcome
+            elif result.outcome=="reported_test_approval" and status==200 and code=="0":
+                outcome=result.outcome
+    except Exception:
+        outcome="transport_unavailable"
+    audit=db.get(AuditLog,audit_id,populate_existing=True,with_for_update=True)
+    if audit is None or audit.metadata_json.get("outcome")!="started":
+        db.rollback()
+        raise HTTPException(409,"Certification attempt requires manual reconciliation")
+    audit.metadata_json={**audit.metadata_json,"outcome":outcome,"http_status":status,
+        "provider_code":code,"observed_at":datetime.now(timezone.utc).isoformat()}
+    payload=_debit_test_summary(audit)
+    db.commit()
+    return payload
+
+
+@router.get(SANDBOX_DEBIT_PATH)
+def read_sandbox_debit_certification(merchant_id: str,application_id: str,environment: profiles.Environment,
+                                     db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    audit=db.scalar(select(AuditLog).where(AuditLog.merchant_id==merchant_id,
+        AuditLog.resource_id==application_id,AuditLog.action==SANDBOX_DEBIT_ACTION)
+        .order_by(AuditLog.created_at.desc()).limit(1))
+    return {"environment":"sandbox","enabled":settings.IVERI_SANDBOX_DEBIT_TEST_ENABLED is True,
+        "attempt":_debit_test_summary(audit) if audit is not None else None,
+        "retry_authorized":False,"posting_enabled":False,"live_enabled":False}
