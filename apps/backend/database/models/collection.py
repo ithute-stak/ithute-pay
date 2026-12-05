@@ -1,5 +1,6 @@
 """Unified collection rehearsal identity; not a provider transaction."""
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Integer, String, UniqueConstraint
+from datetime import date
+from sqlalchemy import BigInteger, CheckConstraint, Date, ForeignKey, ForeignKeyConstraint, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from database.base import Base, TimestampMixin, uuid_str
 
@@ -71,4 +72,27 @@ class LoanRepaymentHoldEvent(Base, TimestampMixin):
         UniqueConstraint("hold_id","event",name="uq_loan_hold_event_type"),
         CheckConstraint("sequence BETWEEN 1 AND 2",name="ck_loan_hold_event_sequence"),
         CheckConstraint("(event = 'review_required' AND sequence = 1 AND reason IN ('unknown_outcome','conflicting_evidence')) OR (event = 'cancelled_offline' AND reason = 'operator_cancelled')",name="ck_loan_hold_event_type"),
+    )
+
+
+class LenderRepaymentSnapshot(Base, TimestampMixin):
+    """Immutable, application-attested test obligations; not certified debt or consent."""
+    __tablename__="lender_repayment_snapshots"
+    id: Mapped[str]=mapped_column(String(36),primary_key=True,default=uuid_str)
+    application_id: Mapped[str]=mapped_column(ForeignKey("applications.id",ondelete="RESTRICT"),nullable=False)
+    customer_id: Mapped[str]=mapped_column(String(36),nullable=False)
+    submitted_by_key_id: Mapped[str]=mapped_column(ForeignKey("api_keys.id",ondelete="RESTRICT"),nullable=False)
+    loan_reference: Mapped[str]=mapped_column(String(36),nullable=False)
+    installment_reference: Mapped[str]=mapped_column(String(36),nullable=False)
+    version: Mapped[int]=mapped_column(Integer,nullable=False)
+    as_of: Mapped[date]=mapped_column(Date,nullable=False)
+    due_on: Mapped[date]=mapped_column(Date,nullable=False)
+    outstanding_minor: Mapped[int]=mapped_column(BigInteger,nullable=False)
+    installment_remaining_minor: Mapped[int]=mapped_column(BigInteger,nullable=False)
+    currency: Mapped[str]=mapped_column(String(3),nullable=False)
+    fingerprint: Mapped[str]=mapped_column(String(64),nullable=False)
+    __table_args__=(
+        ForeignKeyConstraint(["customer_id","application_id"],["payment_customers.id","payment_customers.application_id"],ondelete="RESTRICT",name="fk_lender_snapshot_customer_scope"),
+        UniqueConstraint("application_id","loan_reference","version",name="uq_lender_snapshot_revision"),
+        CheckConstraint("version BETWEEN 1 AND 2147483647 AND outstanding_minor BETWEEN 0 AND 9999999999 AND installment_remaining_minor BETWEEN 0 AND outstanding_minor AND currency = 'LSL'",name="ck_lender_snapshot_terms"),
     )
