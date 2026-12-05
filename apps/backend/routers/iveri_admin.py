@@ -1394,3 +1394,14 @@ def read_sandbox_certification_status(merchant_id: str,application_id: str,envir
     return {"environment":"sandbox","enabled":settings.IVERI_SANDBOX_READONLY_ENABLED is True,
         "observations":[_certification_status_summary(r) for r in rows],
         "retry_authorized":False,"posting_enabled":False,"live_enabled":False}
+
+
+@router.get(PROFILE_PATH+"/accounting-rehearsal")
+def sandbox_accounting_rehearsal(merchant_id: str,application_id: str,environment: profiles.Environment,
+                                 db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    """Fixed synthetic lifecycle report, independent of real transaction evidence."""
+    from providers.iveri.accounting_lifecycle import fixed_lifecycle
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    report=fixed_lifecycle()
+    db.rollback()
+    return report

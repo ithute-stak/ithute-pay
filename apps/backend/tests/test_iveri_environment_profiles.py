@@ -85,6 +85,30 @@ def test_staged_profiles(monkeypatch):
         assert failed.status_code==200,failed.text
         assert failed.json()["transport_reachable"] is False and failed.json()["http_status"] is None
         assert failed.json()["environment"]=="production" and failed.json()["live_enabled"] is False
+        # Fixed accounting fixture is separate from any bank or merchant ledger.
+        from database.models import JournalLine,LedgerEntry,LedgerAccount
+        accounting_url=test+"/accounting-rehearsal"
+        actor.role="developer"
+        assert client.get(accounting_url).status_code==403
+        actor.role="platform_admin"
+        assert client.get(live+"/accounting-rehearsal").status_code==409
+        assert client.get(path(aid,"sandbox",oid)+"/accounting-rehearsal").status_code==404
+        import httpx
+        def blocked_network(*args,**kwargs):
+            raise AssertionError("Accounting rehearsal must not access network")
+        with monkeypatch.context() as patch:
+            patch.setattr(httpx.HTTPTransport,"handle_request",blocked_network)
+            accounting=client.get(accounting_url)
+            assert accounting.status_code==200,accounting.text
+            assert accounting.headers["cache-control"]=="no-store"
+            assert accounting.json()==client.get(accounting_url).json()
+        assert accounting.json()["total_debit_minor"]==accounting.json()["total_credit_minor"]==3700
+        assert accounting.json()["merchant_balance_effect_minor"]==0
+        assert accounting.json()["actual_recognized_revenue_minor"]==0
+        assert accounting.json()["posting_enabled"] is False
+        with Session(engine) as db:
+            for model in (JournalEntry,JournalLine,LedgerEntry,LedgerAccount):
+                assert db.scalar(select(func.count()).select_from(model))==0
         # Synthetic suite is available before acquirer credentials are provisioned.
         suite_url=test+"/transaction-suite"
         suite_request={"confirm_synthetic_only":True}
