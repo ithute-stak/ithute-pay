@@ -3,6 +3,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { PageHeader } from "@/components/dashboard/page-header";
+import { useAdminMerchantsQuery, useAdminApplicationsQuery } from "@/store/gateway-api";
 
 const API = process.env.NEXT_PUBLIC_API_BASE ?? "/api/v1";
 const field = "mt-1 h-11 w-full rounded-xl border border-border bg-background px-3 text-sm";
@@ -116,7 +117,21 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
   const [reporting,setReporting] = useState(false);
   const form = useRef<HTMLFormElement>(null);
   const inFlight = useRef(false);
-  const scoped = !!merchant.trim() && !!application.trim();
+  const merchantsQuery=useAdminMerchantsQuery(undefined,{refetchOnMountOrArgChange:true});
+  const applicationsQuery=useAdminApplicationsQuery(undefined,{refetchOnMountOrArgChange:true});
+  type ScopeOption={id:string;name:string;status:string;merchant_id?:string;environment?:string};
+  function validOption(x:unknown):x is ScopeOption {
+    if (!x||typeof x!=="object") return false;
+    const row=x as Record<string,unknown>;
+    return typeof row.id==="string"&&row.id.length>0&&typeof row.name==="string"&&row.status==="active";
+  }
+  const scopeLoading=merchantsQuery.isFetching||applicationsQuery.isFetching;
+  const scopeError=merchantsQuery.isError||applicationsQuery.isError||
+    (!scopeLoading&&(!Array.isArray(merchantsQuery.data)||!Array.isArray(applicationsQuery.data)));
+  const merchants:ScopeOption[]=Array.isArray(merchantsQuery.data)?merchantsQuery.data.filter(validOption):[];
+  const applications:ScopeOption[]=Array.isArray(applicationsQuery.data)?applicationsQuery.data.filter(validOption)
+    .filter(a=>a.merchant_id===merchant&&a.environment===(environment==="sandbox"?"test":"live")):[];
+  const scoped = !scopeLoading&&!scopeError&&merchants.some(m=>m.id===merchant)&&applications.some(a=>a.id===application);
   function clearForm() {
     form.current?.reset();
     setAuthentication("digest");
@@ -263,15 +278,25 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
     if((summary.state==="staged" || environment==="production")&&!window.confirm(environment==="production"?"Store or replace the entire inactive production profile? Omitted optional settings will be cleared. This does not enable payments.":"Replace this entire staged profile? Re-enter all required credentials; omitted optional settings will be cleared."))return;
     void run("save",new FormData(event.currentTarget));
   }
-  return <section className="rounded-2xl border border-border bg-card p-5 space-y-4">
+  return <section aria-label={environment==="sandbox"?"Sandbox configuration":"Production configuration"} className="rounded-2xl border border-border bg-card p-5 space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="text-lg font-semibold">{environment==="sandbox"?"Sandbox / Test":"Production / Live"}</h2>
       <span className="rounded-lg border border-border px-3 py-1 text-xs font-semibold">Dispatch locked</span>
     </div>
     <div className="grid gap-3 md:grid-cols-2">
-      <label className="text-sm font-medium">Merchant ID<input className={field} value={merchant} disabled={busy} onChange={e=>{setMerchant(e.target.value);clearScope();}} autoComplete="off"/></label>
-      <label className="text-sm font-medium">Internal {environment==="sandbox"?"test":"live"} application ID<input className={field} value={application} disabled={busy} onChange={e=>{setApplication(e.target.value);clearScope();}} autoComplete="off"/></label>
+      <label className="text-sm font-medium">Merchant<select aria-label="Merchant" className={field} value={merchant} disabled={busy||scopeLoading||scopeError} onChange={e=>{setMerchant(e.target.value);setApplication("");clearScope();}}>
+        <option value="">Choose active merchant</option>
+        {merchants.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
+      </select></label>
+      <label className="text-sm font-medium">Internal {environment==="sandbox"?"test":"live"} application<select aria-label={environment==="sandbox"?"Internal test application":"Internal live application"} className={field} value={application} disabled={busy||scopeLoading||scopeError||!merchant} onChange={e=>{setApplication(e.target.value);clearScope();}}>
+        <option value="">Choose {environment==="sandbox"?"test":"live"} application</option>
+        {applications.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
+      </select></label>
     </div>
+    {scopeLoading&&<p role="status" className="text-sm">Loading authorized merchant and application choices.</p>}
+    {scopeError&&<p role="alert" className="text-sm">Unable to load application choices. Check administrator access or reload this page.</p>}
+    {!scopeLoading&&!scopeError&&!merchants.length&&<p className="text-sm">No active merchant. <Link href="/dashboard/merchants" className="underline">Register a merchant</Link>.</p>}
+    {!scopeLoading&&!scopeError&&merchant&&applications.length===0&&<p className="rounded-xl border border-border p-3 text-sm">No active {environment==="sandbox"?"test":"live"} application for this merchant. <Link href="/dashboard/applications" className="underline">Create an internal application</Link> with the matching environment, then return here. This does not activate payments or create an API key.</p>}
     <div className="flex flex-wrap gap-2">
       <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void run("load")}>Load profile status</button>
       <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void testTransport()}>Test gateway HTTPS</button>
@@ -300,7 +325,7 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
       <p className="text-xs break-all text-muted-foreground">Audit reference: {transport.audit_id}</p>
     </section>}
     {message&&<p role="status" className="text-sm">{message}</p>}
-    {summary&&<>
+    {summary&&scoped&&<>
       <dl className="grid gap-2 rounded-xl border border-border p-3 text-sm md:grid-cols-2">
         <div><dt className="text-muted-foreground">Gateway</dt><dd className="break-all">{summary.gateway}</dd></div><div><dt className="text-muted-foreground">State / version</dt><dd className="font-semibold">{summary.state.replaceAll("_"," ")} / {summary.version}</dd></div>
         <div><dt className="text-muted-foreground">Local validation</dt><dd>{summary.configuration_valid?"Valid staged profile":"Not validated"}</dd></div>
