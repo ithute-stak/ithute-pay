@@ -626,6 +626,7 @@ class SandboxTokenizationRequest(BaseModel):
     confirm_acquirer_test_application: Literal[True]
     confirm_legacy_authentication: Literal[True]
     confirm_acquirer_test_instrument: Literal[True]
+    retain_test_token: bool=False
 
 
 TOKENIZATION_ACTION="iveri.sandbox_tokenization.attempt"
@@ -638,6 +639,8 @@ def sandbox_tokenization_test(merchant_id: str, application_id: str, environment
     """Test-only operator evidence. No customer PAN input, reusable token output or financial dispatch."""
     from datetime import date
     from providers.iveri import tokenization
+    from services import iveri_sandbox_tokens as vault
+    from services.payment_customers import register_customer
     if environment!="sandbox" or settings.IVERI_SANDBOX_TOKENIZATION_ENABLED is not True:
         raise HTTPException(409,"Sandbox tokenization is disabled")
     try:
@@ -649,6 +652,7 @@ def sandbox_tokenization_test(merchant_id: str, application_id: str, environment
             raise ValueError("Approved legacy authentication required; no digest fallback")
         cfg=IVeriTestConfig(str(profile.certificate_id),str(profile.provider_application_id))
         tokenization._body(cfg,expiry=data.expiry,today=date.today())
+        revision=credential_revision(row.ciphertext)
         now=datetime.now(timezone.utc)
         previous=db.scalars(select(AuditLog).where(AuditLog.merchant_id==merchant_id,
             AuditLog.action==TOKENIZATION_ACTION).order_by(AuditLog.created_at.desc()).limit(1)).first()
@@ -661,10 +665,17 @@ def sandbox_tokenization_test(merchant_id: str, application_id: str, environment
                 raise HTTPException(409,"Previous tokenization attempt requires manual review")
             if stamp>=now-timedelta(seconds=60):
                 raise HTTPException(429,"Sandbox tokenization cooldown",headers={"Retry-After":"60"})
+        customer_id=None
+        if data.retain_test_token:
+            customer=register_customer(db,merchant_id=merchant_id,application_id=application_id,
+                key=vault.FIXTURE_CUSTOMER,external_reference=vault.FIXTURE_CUSTOMER)
+            vault._fixture_customer(db,merchant_id,application_id,customer.id)
+            customer_id=customer.id
         audit=write_audit(db,actor_type="user",actor_id=str(user.id),action=TOKENIZATION_ACTION,
             resource_type="iveri_environment_profile",resource_id=application_id,merchant_id=merchant_id,
             metadata={"environment":"sandbox","profile_version":row.version,"outcome":"started",
-                "command":"PANToken","authentication":"legacy","dispatch_enabled":False})
+                "command":"PANToken","authentication":"legacy","dispatch_enabled":False,
+                "retention_requested":data.retain_test_token})
         audit_id=audit.id
         db.commit()
     except LookupError:
@@ -688,22 +699,99 @@ def sandbox_tokenization_test(merchant_id: str, application_id: str, environment
         if type(code) is not int or not 200<=code<=599:
             code=None
         if outcome=="reported_test_token" and (code!=200 or result.provider_code!="0"
-                or result.token is None or result.request_id is None):
+                or result.token is None or result.request_id is None
+                or result.config_binding!=tokenization.config_binding(cfg)):
             outcome="response_review_required"
     except Exception:
         outcome="transport_unavailable"
         code=None
-    # Never return or persist the provider token, request identifier, card data or credentials.
+    # Only explicitly requested, correlated fixed test tokens may be encrypted.
+    # Re-lock the current profile after I/O; no stale credential evidence is retained.
+    retained_id=None
+    retention_status="not_requested" if not data.retain_test_token else "not_reported"
+    if data.retain_test_token and outcome=="reported_test_token":
+        try:
+            with db.begin_nested():
+                retained=vault.register_sandbox_token(db,merchant_id=merchant_id,
+                    application_id=application_id,customer_id=customer_id,
+                    expected_version=data.expected_version,expected_revision=revision,
+                    evidence=result,today=date.today(),confirm_test_retention=True)
+                retained_id=retained.id
+            retention_status="retained"
+        except Exception:
+            # Savepoint rollback preserves the audit reservation and prevents partial retention.
+            retained_id=None
+            retention_status="review_required"
     audit=db.get(AuditLog,audit_id)
     if audit is None:
         raise HTTPException(500,"Tokenization evidence unavailable")
     observed_at=datetime.now(timezone.utc).isoformat()
     audit.metadata_json={**audit.metadata_json,"outcome":outcome,"http_status":code,"observed_at":observed_at,
-        "token_retained":False}
+        "token_retained":retained_id is not None,"retention_status":retention_status,"retained_token_id":retained_id}
     db.commit()
     return {"schema_version":1,"source":"sandbox_tokenization_test","environment":"sandbox",
         "profile_version":data.expected_version,"command":"PANToken","authentication":"legacy",
         "outcome":outcome,"http_status":code,"observed_at":observed_at,"audit_id":audit_id,
-        "token_reported":outcome=="reported_test_token","token_retained":False,
+        "token_reported":outcome=="reported_test_token","token_retained":retained_id is not None,
+        "retention_status":retention_status,"retained_token_id":retained_id,
         "authentication_verified":False,"provider_certified":False,"payment_authorized":False,
         "execution_authorized":False,"dispatch_enabled":False,"posting_enabled":False,"live_enabled":False}
+
+
+class RevokeSandboxToken(BaseModel):
+    model_config=ConfigDict(extra="forbid",strict=True)
+    expected_version: int=Field(ge=0,le=2147483646)
+
+
+SANDBOX_TOKENS_PATH=PROFILE_PATH+"/sandbox-tokens"
+
+
+def _sandbox_token_application(db,merchant_id,application_id,environment):
+    if environment!="sandbox":
+        raise HTTPException(409,"Sandbox tokens only")
+    if db.scalar(select(Application.id).where(Application.id==application_id,
+            Application.merchant_id==merchant_id,Application.environment=="test")) is None:
+        raise HTTPException(404,"Application unavailable")
+
+
+@router.get(SANDBOX_TOKENS_PATH)
+def list_retained_sandbox_tokens(merchant_id: str,application_id: str,environment: profiles.Environment,
+                                 db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    from database.models import PaymentToken,PaymentCustomer
+    from services.iveri_sandbox_tokens import FIXTURE_CUSTOMER,STATE
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    rows=db.scalars(select(PaymentToken).join(PaymentCustomer,
+        PaymentCustomer.id==PaymentToken.customer_id).where(
+        PaymentToken.application_id==application_id,PaymentToken.state==STATE,
+        PaymentCustomer.application_id==application_id,
+        PaymentCustomer.external_reference==FIXTURE_CUSTOMER,
+        PaymentCustomer.idempotency_key==FIXTURE_CUSTOMER)
+        .order_by(PaymentToken.created_at.desc(),PaymentToken.id).limit(100)).all()
+    # Metadata only. Presence in this list does not mean the token is usable or current.
+    return {"environment":"sandbox","tokens":[{"id":r.id,"state":r.state,"version":r.version,
+        "payment_enabled":False} for r in rows],"payment_enabled":False,"dispatch_enabled":False}
+
+
+@router.post(SANDBOX_TOKENS_PATH+"/{token_id}/revoke")
+def erase_retained_sandbox_token(merchant_id: str,application_id: str,environment: profiles.Environment,
+                                 token_id: UUID,data: RevokeSandboxToken,db: Session=Depends(get_db),
+                                 user: User=Depends(_network_admin)):
+    from database.models import PaymentToken
+    from services.iveri_sandbox_tokens import revoke_sandbox_token,STATE
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    row=db.scalar(select(PaymentToken).where(PaymentToken.id==str(token_id),
+        PaymentToken.application_id==application_id,PaymentToken.state==STATE))
+    if row is None:
+        raise HTTPException(404,"Retained sandbox token unavailable")
+    try:
+        result=revoke_sandbox_token(db,merchant_id=merchant_id,application_id=application_id,
+            customer_id=row.customer_id,public_token=row.public_token,expected_version=data.expected_version)
+        write_audit(db,actor_type="user",actor_id=str(user.id),action="iveri.sandbox_token.revoked",
+            resource_type="payment_token",resource_id=str(token_id),merchant_id=merchant_id,
+            metadata={"environment":"sandbox","application_id":application_id,"version":result["version"],
+                "payment_enabled":False})
+        db.commit()
+        return result
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409,"Sandbox token lifecycle conflict") from None
