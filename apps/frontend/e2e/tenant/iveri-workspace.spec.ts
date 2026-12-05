@@ -45,9 +45,11 @@ test("environment profile scope choices isolate merchant and test/live applicati
     return route.fulfill({json:[]});
   });
   await page.goto("/dashboard/providers/iveri/environment-profiles");
-  const sandbox=page.locator("section").filter({has:page.getByRole("heading",{name:"Sandbox / Test",exact:true})}).first();
-  const production=page.locator("section").filter({has:page.getByRole("heading",{name:"Production / Live",exact:true})}).first();
-  await sandbox.getByLabel("Merchant",{exact:true}).selectOption("m1");
+  const sandbox=page.getByRole("region",{name:"Sandbox configuration",exact:true});
+  const production=page.getByRole("region",{name:"Production configuration",exact:true});
+  await expect(sandbox).toBeVisible();
+  await expect(sandbox.getByRole("combobox",{name:"Merchant",exact:true})).toBeEnabled();
+  await sandbox.getByRole("combobox",{name:"Merchant",exact:true}).selectOption("m1");
   await expect(sandbox.getByLabel("Internal test application")).toBeEnabled();
   await expect(sandbox.getByLabel("Internal test application").locator("option")).toHaveText(["Choose test application","First test"]);
   await expect(sandbox.getByLabel("Merchant",{exact:true}).locator("option")).toHaveText(["Choose active merchant","First merchant","Second merchant"]);
