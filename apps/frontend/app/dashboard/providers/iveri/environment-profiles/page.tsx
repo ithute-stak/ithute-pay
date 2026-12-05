@@ -7,7 +7,8 @@ import { useAdminMerchantsQuery, useAdminApplicationsQuery } from "@/store/gatew
 
 const API = process.env.NEXT_PUBLIC_API_BASE ?? "/api/v1";
 const field = "mt-1 h-11 w-full rounded-xl border border-border bg-background px-3 text-sm";
-const button = "rounded-xl border border-border px-4 py-2 text-sm font-semibold disabled:opacity-50";
+const button = "rounded-lg border border-border bg-card px-4 py-2.5 text-sm font-semibold transition hover:bg-muted disabled:opacity-50 disabled:cursor-not-allowed";
+const primaryButton = "rounded-lg bg-primary text-primary-foreground px-4 py-2.5 text-sm font-semibold transition hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed";
 const products = ["collections","recurring","batch","refunds","payment_links","pos"] as const;
 type Environment = "sandbox" | "production";
 type Summary = {
@@ -101,7 +102,30 @@ function validSuite(report:SuiteReport){
     report.results.every((r,i)=>!!r&&r.scenario===suiteScenarios[i]&&typeof r.expected==="string"&&typeof r.observed==="string"&&
       typeof r.passed==="boolean"&&r.passed===(r.expected===r.observed))&&report.results.filter(r=>r.passed).length===report.passed;
 }
-function EnvironmentPanel({ environment }: { environment: Environment }) {
+type SectionTab="credentials"|"diagnostics"|"tests"|"readiness";
+function Tabs<T extends string>({id,label,items,value,onChange,disabled=false}:{id:string;label:string;items:readonly {id:T;label:string}[];value:T;onChange:(value:T)=>void;disabled?:boolean}){
+  return <div role="tablist" aria-label={label} className="flex flex-wrap gap-1 rounded-xl border border-border bg-muted/40 p-1.5">
+    {items.map((item,index)=><button key={item.id} type="button" role="tab" id={id+"-tab-"+item.id}
+      aria-selected={value===item.id} aria-controls={id+"-panel-"+item.id} tabIndex={value===item.id?0:-1}
+      disabled={disabled} onClick={()=>onChange(item.id)}
+      onKeyDown={event=>{
+        const next=event.key==="ArrowRight"?(index+1)%items.length:event.key==="ArrowLeft"?(index+items.length-1)%items.length:event.key==="Home"?0:event.key==="End"?items.length-1:-1;
+        if(next<0)return;
+        event.preventDefault();
+        onChange(items[next].id);
+        (event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]'))?.[next]?.focus();
+      }}
+      className={"min-h-10 flex-1 whitespace-nowrap rounded-lg px-3 py-2 text-sm font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-60 "+(value===item.id?"bg-primary text-primary-foreground shadow-sm":"text-muted-foreground hover:bg-card hover:text-foreground")}>{item.label}</button>)}
+  </div>;
+}
+const sectionTabs:readonly {id:SectionTab;label:string}[]=[
+  {id:"credentials",label:"Credentials & settings"},{id:"diagnostics",label:"Gateway diagnostics"},
+  {id:"tests",label:"Transaction tests"},{id:"readiness",label:"Readiness & validation"}
+];
+function EnvironmentPanel({ environment,onBusyChange }: { environment: Environment;onBusyChange:(value:boolean)=>void }) {
+  const [section,setSection]=useState<SectionTab>("credentials");
+  const tabs=environment==="sandbox"?sectionTabs:sectionTabs.filter(t=>t.id!=="tests");
+  const tabId="iveri-"+environment;
   const [merchant,setMerchant] = useState("");
   const [application,setApplication] = useState("");
   const [summary,setSummary] = useState<Summary|null>(null);
@@ -111,7 +135,8 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
   const [gatewayEvidence,setGatewayEvidence] = useState<{outcome:string;http_status:number|null;audit_id:string}|null>(null);
   const [suite,setSuite] = useState<SuiteReport|null>(null);
   const [history,setHistory] = useState<SuiteHistoryRow[]|null>(null);
-  const [busy,setBusy] = useState(false);
+  const [busy,setLocalBusy] = useState(false);
+  function setBusy(value:boolean){setLocalBusy(value);onBusyChange(value);}
   const [message,setMessage] = useState("");
   const [authentication,setAuthentication] = useState<"legacy"|"digest">("digest");
   const [reporting,setReporting] = useState(false);
@@ -297,26 +322,56 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
     {scopeError&&<p role="alert" className="text-sm">Unable to load application choices. Check administrator access or reload this page.</p>}
     {!scopeLoading&&!scopeError&&!merchants.length&&<p className="text-sm">No active merchant. <Link href="/dashboard/merchants" className="underline">Register a merchant</Link>.</p>}
     {!scopeLoading&&!scopeError&&merchant&&applications.length===0&&<p className="rounded-xl border border-border p-3 text-sm">No active {environment==="sandbox"?"test":"live"} application for this merchant. <Link href="/dashboard/applications" className="underline">Create an internal application</Link> with the matching environment, then return here. This does not activate payments or create an API key.</p>}
-    <div className="flex flex-wrap gap-2">
-      <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void run("load")}>Load profile status</button>
-      <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void testTransport()}>Test gateway HTTPS</button>
+    <div className="flex flex-wrap items-center gap-3">
+      <button type="button" className={primaryButton} disabled={!scoped||busy} onClick={()=>void run("load")}>Load profile status</button>
+      <span className="text-sm text-muted-foreground">{summary&&scoped?"Profile: "+summary.state.replaceAll("_"," ")+" · Version "+summary.version:"Select and load a profile to configure credentials."}</span>
     </div>
-    {environment==="sandbox"&&<section className="rounded-xl border border-border p-4 space-y-3" aria-label="Synthetic sandbox transaction testing">
-      <h3 className="font-semibold">Synthetic transaction testing</h3>
-      <p className="text-sm text-muted-foreground">Eleven fixed offline scenarios using synthetic tokens and LSL 20.00 fixture principal. No bank credentials, customer cards, ledger posting or real payments. Authorisation, cancellation and recurring cases check local request planning only.</p>
-      <div className="flex flex-wrap gap-2">
-        <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void runSuite("run")}>Run synthetic suite</button>
-        <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void runSuite("history")}>Load test history</button>
+    {message&&<p role="status" className="text-sm">{message}</p>}
+
+    <Tabs id={tabId} label="Configuration sections" items={tabs} value={section} onChange={setSection} disabled={busy}/>
+    <div role="tabpanel" id={tabId+"-panel-credentials"} aria-labelledby={tabId+"-tab-credentials"} hidden={section!=="credentials"}>
+      <div className="space-y-4">
+      {(!summary||!scoped)&&<p className="rounded-xl border border-dashed border-border p-5 text-sm text-muted-foreground">Select an active merchant and application, then load profile status to view or configure credentials.</p>}
+      {summary&&scoped&&<>
+      <form ref={form} onSubmit={submit} autoComplete="off" className="rounded-xl border border-border p-4 md:p-5 space-y-4">
+        <fieldset disabled={busy} className="space-y-4">
+          <h3 className="text-base font-semibold">Bank-issued credentials</h3>
+          <p className="text-sm text-muted-foreground">Full replacement only. Stored credentials are never returned. Enter all bank-issued values for this environment.</p>
+          <div className="grid gap-3 md:grid-cols-2">
+            <label className="text-sm font-medium">Certificate ID<input name="certificate" type="password" className={field} required maxLength={38} autoComplete="off"/></label>
+            <label className="text-sm font-medium">iVeri application ID<input name="providerApplication" type="password" className={field} required maxLength={36} autoComplete="off"/></label>
+            <label className="text-sm font-medium">Authentication<select className={field} value={authentication} onChange={e=>setAuthentication(e.target.value as "legacy"|"digest")}><option value="digest">Digest</option><option value="legacy">Legacy (only if approved)</option></select></label>
+            <label className="text-sm font-medium">Currency<select className={field} name="currency" defaultValue="LSL"><option value="LSL">LSL</option><option value="ZAR">ZAR</option></select></label>
+            {authentication==="digest"&&<label className="text-sm font-medium md:col-span-2">Digest secret<input name="digest" type="password" className={field} required maxLength={512} autoComplete="new-password"/></label>}
+            <label className="text-sm font-medium">Callback registration URL<input type="url" name="callback" className={field} placeholder="https://..." maxLength={512}/></label>
+            <label className="text-sm font-medium">3D Secure return URL<input type="url" name="returnUrl" className={field} placeholder="https://..." maxLength={512}/></label>
+            <label className="text-sm font-medium">Maximum transaction amount (minor units)<input name="limit" type="number" min={1} max={9999999999} step={1} className={field} placeholder="10000 = 100.00"/></label>
+          </div>
+          <div className="space-y-2"><h3 className="text-sm font-semibold">Requested products (not permissions)</h3><div className="flex flex-wrap gap-4">{products.map(product=><label key={product} className="flex items-center gap-2 text-sm"><input name="product" type="checkbox" value={product}/>{product.replaceAll("_"," ")}</label>)}</div></div>
+          <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={reporting} onChange={e=>setReporting(e.target.checked)}/>Configure reporting credentials</label>
+          {reporting&&<div className="grid gap-3 md:grid-cols-2">
+            <label className="text-sm font-medium">User group<input name="userGroup" required pattern="[0-9]{1,10}" className={field}/></label>
+            <label className="text-sm font-medium">Username<input name="username" type="password" required maxLength={16} autoComplete="off" className={field}/></label>
+            <label className="text-sm font-medium">Password<input name="password" type="password" required maxLength={32} autoComplete="new-password" className={field}/></label>
+            <label className="text-sm font-medium">Acquirer<input name="acquirer" required pattern="[A-Za-z0-9]{3,32}" className={field}/></label>
+            <label className="text-sm font-medium">Merchant USN<input name="merchantUsn" required pattern="[0-9]{5,20}" className={field}/></label>
+          </div>}
+          <div className="flex flex-wrap gap-2">
+            <button className={primaryButton} type="submit">Save encrypted {environment} profile</button>
+            <button className={button} type="button" disabled={summary.state!=="staged"} onClick={()=>{if(window.confirm("Revoke this staged profile and erase its stored credential payload?"))void run("revoke");}}>Revoke staged profile</button>
+          </div>
+        </fieldset>
+      </form>
+      </>}
       </div>
-      {suite&&<div className="space-y-2" role="status">
-        <p className="font-semibold">{suite.passed}/{suite.total} local scenarios passed</p>
-        <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="border-b border-border"><th className="p-2">Scenario</th><th className="p-2">Expected</th><th className="p-2">Observed</th><th className="p-2">Result</th></tr></thead><tbody>{suite.results.map(row=><tr key={row.scenario} className="border-b border-border"><td className="p-2 capitalize">{row.scenario.replaceAll("_"," ")}</td><td className="p-2">{row.expected.replaceAll("_"," ")}</td><td className="p-2">{row.observed.replaceAll("_"," ")}</td><td className="p-2 font-medium">{row.passed?"Passed locally":"Failed"}</td></tr>)}</tbody></table></div>
-        <p className="text-xs break-all text-muted-foreground">Audit reference: {suite.audit_id} · No provider certification.</p>
-      </div>}
-      {history&&<div className="space-y-2"><h4 className="text-sm font-semibold">Recent synthetic runs</h4>
-        {history.length===0?<p className="text-sm">No test history.</p>:<div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr><th className="p-2">Observed</th><th className="p-2">Passed</th><th className="p-2">Audit reference</th></tr></thead><tbody>{history.map(row=><tr key={row.audit_id} className="border-t border-border"><td className="p-2">{new Date(row.observed_at).toLocaleString()}</td><td className="p-2">{row.passed}/{row.total}</td><td className="p-2 break-all">{row.audit_id}</td></tr>)}</tbody></table></div>}
-      </div>}
-    </section>}
+    </div>
+    <div role="tabpanel" id={tabId+"-panel-diagnostics"} aria-labelledby={tabId+"-tab-diagnostics"} hidden={section!=="diagnostics"}>
+      <div className="space-y-4">
+      <section className="rounded-xl border border-border p-4 space-y-3">
+        <h3 className="font-semibold">Gateway HTTPS connectivity</h3>
+        <p className="text-sm text-muted-foreground">Test the shared Nedbank endpoint. Reachability does not establish bank authentication.</p>
+        <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void testTransport()}>Test gateway HTTPS</button>
+      </section>
     {transport&&<section className="rounded-xl border border-border p-4 space-y-2" aria-label="Gateway transport diagnostic">
       <h3 className="text-sm font-semibold">{transport.transport_reachable?"HTTPS reachable":"HTTPS unavailable"}</h3>
       <p className="text-sm">{transport.endpoint} · HEAD{transport.http_status!==null?" · HTTP "+transport.http_status:""}</p>
@@ -324,26 +379,8 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
       <p className="text-sm text-muted-foreground">{transport.transport_reachable?"An HTTP response confirms HTTPS reachability only; even 405 does not validate credentials.":"Check server DNS, TLS and outbound network access."} No payment instructions sent.</p>
       <p className="text-xs break-all text-muted-foreground">Audit reference: {transport.audit_id}</p>
     </section>}
-    {message&&<p role="status" className="text-sm">{message}</p>}
-    {summary&&scoped&&<>
-      <dl className="grid gap-2 rounded-xl border border-border p-3 text-sm md:grid-cols-2">
-        <div><dt className="text-muted-foreground">Gateway</dt><dd className="break-all">{summary.gateway}</dd></div><div><dt className="text-muted-foreground">State / version</dt><dd className="font-semibold">{summary.state.replaceAll("_"," ")} / {summary.version}</dd></div>
-        <div><dt className="text-muted-foreground">Local validation</dt><dd>{summary.configuration_valid?"Valid staged profile":"Not validated"}</dd></div>
-        <div><dt className="text-muted-foreground">Authentication / currency</dt><dd>{summary.authentication??"—"} / {summary.currency??"—"}</dd></div>
-        <div><dt className="text-muted-foreground">Requested products</dt><dd>{summary.products.join(", ")||"None"}</dd></div>
-        <div><dt className="text-muted-foreground">Reporting / callback</dt><dd>{summary.reporting_configured?"Set":"Not set"} / {summary.callback_configured?"Set":"Not set"}</dd></div>
-        <div><dt className="text-muted-foreground">3DS return / amount limit</dt><dd>{summary.three_ds_return_configured?"Set":"Not set"} / {summary.limit_configured?"Set":"Not set"}</dd></div>
-      </dl>
-      <details className="rounded-xl border border-border p-4" open>
-        <summary className="cursor-pointer text-sm font-semibold">Validation and release assessment — No go</summary>
-        <p className="mt-2 text-sm text-muted-foreground">Local checks validate stored configuration only. Optional entries may be absent. No bank authentication or network request is performed by loading this status.</p>
-        <div className="mt-3 grid gap-4 lg:grid-cols-2">
-          {[{title:"Local validation",checks:summary.local_checks},{title:"External bank verification",checks:summary.external_checks}].map(group=><div key={group.title}>
-            <h3 className="text-sm font-semibold">{group.title}</h3>
-            <dl className="divide-y divide-border">{Object.entries(group.checks).map(([name,state])=><div key={name} className="flex justify-between gap-3 py-2 text-sm"><dt className="capitalize">{name.replaceAll("_"," ")}</dt><dd className="font-medium">{state==="pass"?"Passed locally":state==="blocked"?"Blocked":state==="not_configured"?"Not configured":"Unverified"}</dd></div>)}</dl>
-          </div>)}
-        </div>
-      </details>
+
+      {summary&&scoped&&<>
       {environment==="sandbox"&&<section className="rounded-xl border border-border p-4 space-y-3" aria-label="Sandbox authentication rehearsal">
         <h3 className="text-sm font-semibold">Offline authentication rehearsal</h3>
         <p className="text-sm text-muted-foreground">Use stored sandbox credentials to prepare a test status enquiry locally. This does not send any request to Nedbank.</p>
@@ -363,43 +400,77 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
         <button type="button" className={button} disabled={busy||!summary.configuration_valid||summary.authentication!=="legacy"||summary.state!=="staged"||!/^[A-Za-z0-9_.-]{1,64}$/.test(gatewayReference)} onClick={()=>void gatewayEnquiry()}>Send approved read-only enquiry</button>
         {gatewayEvidence&&<div role="status" className="space-y-1 text-sm"><p>{gatewayEvidence.outcome.replaceAll("_"," ")}{gatewayEvidence.http_status!==null?" · HTTP "+gatewayEvidence.http_status:""}</p><p>Payment verification and provider certification remain unverified.</p><p className="text-xs break-all">Audit: {gatewayEvidence.audit_id}</p></div>}
       </section>}
-      <form ref={form} onSubmit={submit} autoComplete="off" className="space-y-4">
-        <fieldset disabled={busy} className="space-y-4">
-          <p className="text-sm text-muted-foreground">Full replacement only. Stored credentials are never returned. Enter all bank-issued values for this environment.</p>
-          <div className="grid gap-3 md:grid-cols-2">
-            <label className="text-sm font-medium">Certificate ID<input name="certificate" type="password" className={field} required maxLength={36} autoComplete="off"/></label>
-            <label className="text-sm font-medium">iVeri application ID<input name="providerApplication" type="password" className={field} required maxLength={36} autoComplete="off"/></label>
-            <label className="text-sm font-medium">Authentication<select className={field} value={authentication} onChange={e=>setAuthentication(e.target.value as "legacy"|"digest")}><option value="digest">Digest</option><option value="legacy">Legacy (only if approved)</option></select></label>
-            <label className="text-sm font-medium">Currency<select className={field} name="currency" defaultValue="LSL"><option value="LSL">LSL</option><option value="ZAR">ZAR</option></select></label>
-            {authentication==="digest"&&<label className="text-sm font-medium md:col-span-2">Digest secret<input name="digest" type="password" className={field} required maxLength={512} autoComplete="new-password"/></label>}
-            <label className="text-sm font-medium">Callback registration URL<input type="url" name="callback" className={field} placeholder="https://..." maxLength={512}/></label>
-            <label className="text-sm font-medium">3D Secure return URL<input type="url" name="returnUrl" className={field} placeholder="https://..." maxLength={512}/></label>
-            <label className="text-sm font-medium">Maximum transaction amount (minor units)<input name="limit" type="number" min={1} max={9999999999} step={1} className={field} placeholder="10000 = 100.00"/></label>
-          </div>
-          <div className="space-y-2"><h3 className="text-sm font-semibold">Requested products (not permissions)</h3><div className="flex flex-wrap gap-4">{products.map(product=><label key={product} className="flex items-center gap-2 text-sm"><input name="product" type="checkbox" value={product}/>{product.replaceAll("_"," ")}</label>)}</div></div>
-          <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={reporting} onChange={e=>setReporting(e.target.checked)}/>Configure reporting credentials</label>
-          {reporting&&<div className="grid gap-3 md:grid-cols-2">
-            <label className="text-sm font-medium">User group<input name="userGroup" required pattern="[0-9]{1,10}" className={field}/></label>
-            <label className="text-sm font-medium">Username<input name="username" type="password" required maxLength={16} autoComplete="off" className={field}/></label>
-            <label className="text-sm font-medium">Password<input name="password" type="password" required maxLength={32} autoComplete="new-password" className={field}/></label>
-            <label className="text-sm font-medium">Acquirer<input name="acquirer" required pattern="[A-Za-z0-9]{3,32}" className={field}/></label>
-            <label className="text-sm font-medium">Merchant USN<input name="merchantUsn" required pattern="[0-9]{5,20}" className={field}/></label>
-          </div>}
-          <div className="flex flex-wrap gap-2">
-            <button className={button} type="submit">Save encrypted {environment} profile</button>
-            <button className={button} type="button" disabled={summary.state!=="staged"} onClick={()=>{if(window.confirm("Revoke this staged profile and erase its stored credential payload?"))void run("revoke");}}>Revoke staged profile</button>
-          </div>
-        </fieldset>
-      </form>
+
+      </>}
+      {environment==="sandbox"&&(!summary||!scoped)&&<p className="text-sm text-muted-foreground">Load profile status to access authentication rehearsal and the approved read-only enquiry.</p>}
+      </div>
+    </div>
+    {environment==="sandbox"&&<>
+    <div role="tabpanel" id={tabId+"-panel-tests"} aria-labelledby={tabId+"-tab-tests"} hidden={section!=="tests"}>
+      <div className="space-y-4">
+    {environment==="sandbox"&&<section className="rounded-xl border border-border p-4 space-y-3" aria-label="Synthetic sandbox transaction testing">
+      <h3 className="font-semibold">Synthetic transaction testing</h3>
+      <p className="text-sm text-muted-foreground">Eleven fixed offline scenarios using synthetic tokens and LSL 20.00 fixture principal. No bank credentials, customer cards, ledger posting or real payments. Authorisation, cancellation and recurring cases check local request planning only.</p>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void runSuite("run")}>Run synthetic suite</button>
+        <button type="button" className={button} disabled={!scoped||busy} onClick={()=>void runSuite("history")}>Load test history</button>
+      </div>
+      {suite&&<div className="space-y-2" role="status">
+        <p className="font-semibold">{suite.passed}/{suite.total} local scenarios passed</p>
+        <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="border-b border-border"><th className="p-2">Scenario</th><th className="p-2">Expected</th><th className="p-2">Observed</th><th className="p-2">Result</th></tr></thead><tbody>{suite.results.map(row=><tr key={row.scenario} className="border-b border-border"><td className="p-2 capitalize">{row.scenario.replaceAll("_"," ")}</td><td className="p-2">{row.expected.replaceAll("_"," ")}</td><td className="p-2">{row.observed.replaceAll("_"," ")}</td><td className="p-2 font-medium">{row.passed?"Passed locally":"Failed"}</td></tr>)}</tbody></table></div>
+        <p className="text-xs break-all text-muted-foreground">Audit reference: {suite.audit_id} · No provider certification.</p>
+      </div>}
+      {history&&<div className="space-y-2"><h4 className="text-sm font-semibold">Recent synthetic runs</h4>
+        {history.length===0?<p className="text-sm">No test history.</p>:<div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr><th className="p-2">Observed</th><th className="p-2">Passed</th><th className="p-2">Audit reference</th></tr></thead><tbody>{history.map(row=><tr key={row.audit_id} className="border-t border-border"><td className="p-2">{new Date(row.observed_at).toLocaleString()}</td><td className="p-2">{row.passed}/{row.total}</td><td className="p-2 break-all">{row.audit_id}</td></tr>)}</tbody></table></div>}
+      </div>}
+    </section>}
+
+      </div>
+    </div>
     </>}
+    <div role="tabpanel" id={tabId+"-panel-readiness"} aria-labelledby={tabId+"-tab-readiness"} hidden={section!=="readiness"}>
+      <div className="space-y-4">
+      {(!summary||!scoped)&&<p className="rounded-xl border border-dashed border-border p-5 text-sm text-muted-foreground">Select an active merchant and application, then load profile status to view or configure credentials.</p>}
+      {summary&&scoped&&<>
+      <dl className="grid gap-2 rounded-xl border border-border p-3 text-sm md:grid-cols-2">
+        <div><dt className="text-muted-foreground">Gateway</dt><dd className="break-all">{summary.gateway}</dd></div><div><dt className="text-muted-foreground">State / version</dt><dd className="font-semibold">{summary.state.replaceAll("_"," ")} / {summary.version}</dd></div>
+        <div><dt className="text-muted-foreground">Local validation</dt><dd>{summary.configuration_valid?"Valid staged profile":"Not validated"}</dd></div>
+        <div><dt className="text-muted-foreground">Authentication / currency</dt><dd>{summary.authentication??"—"} / {summary.currency??"—"}</dd></div>
+        <div><dt className="text-muted-foreground">Requested products</dt><dd>{summary.products.join(", ")||"None"}</dd></div>
+        <div><dt className="text-muted-foreground">Reporting / callback</dt><dd>{summary.reporting_configured?"Set":"Not set"} / {summary.callback_configured?"Set":"Not set"}</dd></div>
+        <div><dt className="text-muted-foreground">3DS return / amount limit</dt><dd>{summary.three_ds_return_configured?"Set":"Not set"} / {summary.limit_configured?"Set":"Not set"}</dd></div>
+      </dl>
+      <details className="rounded-xl border border-border p-4" open>
+        <summary className="cursor-pointer text-sm font-semibold">Validation and release assessment — No go</summary>
+        <p className="mt-2 text-sm text-muted-foreground">Local checks validate stored configuration only. Optional entries may be absent. No bank authentication or network request is performed by loading this status.</p>
+        <div className="mt-3 grid gap-4 lg:grid-cols-2">
+          {[{title:"Local validation",checks:summary.local_checks},{title:"External bank verification",checks:summary.external_checks}].map(group=><div key={group.title}>
+            <h3 className="text-sm font-semibold">{group.title}</h3>
+            <dl className="divide-y divide-border">{Object.entries(group.checks).map(([name,state])=><div key={name} className="flex justify-between gap-3 py-2 text-sm"><dt className="capitalize">{name.replaceAll("_"," ")}</dt><dd className="font-medium">{state==="pass"?"Passed locally":state==="blocked"?"Blocked":state==="not_configured"?"Not configured":"Unverified"}</dd></div>)}</dl>
+          </div>)}
+        </div>
+      </details>
+
+      </>}
+      </div>
+    </div>
+
   </section>;
 }
 export default function EnvironmentProfilesPage(){
-  return <div className="w-full space-y-5">
-    <PageHeader title="Nedbank / iVeri environment profiles" description="Stage independent sandbox and production settings securely. No network dispatch, financial posting or payment activation."/>
-    <div className="flex flex-wrap gap-4"><Link className="text-sm underline" href="/dashboard/providers/iveri">Existing test configuration</Link><Link className="text-sm underline" href="/dashboard/providers/iveri/certification">Certification evidence and release assessment</Link></div>
-    <p className="rounded-xl border border-border p-4 text-sm">The Nedbank gateway is fixed by the server. Use separate internal test and live applications. Saving a profile does not provision an executable payment provider, grant product permissions, or replace existing test credentials. Do not enter real card numbers or cardholder data here.</p>
-    <EnvironmentPanel environment="sandbox"/>
-    <EnvironmentPanel environment="production"/>
+  const [environment,setEnvironment]=useState<Environment>("sandbox");
+  const [busy,setBusy]=useState(false);
+  const environments:readonly {id:Environment;label:string}[]=[{id:"sandbox",label:"Sandbox / Test"},{id:"production",label:"Production / Live"}];
+  return <div className="w-full space-y-4">
+    <PageHeader title="Nedbank / iVeri environment profiles" description="Configure bank-issued credentials, test connectivity and review certification readiness."/>
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-3">
+      <p className="text-sm text-muted-foreground">Profiles are encrypted and inactive. No payment activation. Never enter cardholder data.</p>
+      <div className="flex flex-wrap gap-3"><Link className="text-sm font-semibold text-primary underline-offset-4 hover:underline" href="/dashboard/providers/iveri">Legacy test configuration</Link><Link className="text-sm font-semibold text-primary underline-offset-4 hover:underline" href="/dashboard/providers/iveri/certification">Certification evidence</Link></div>
+    </div>
+    <Tabs id="iveri-environment" label="Payment environment" items={environments} value={environment} onChange={setEnvironment} disabled={busy}/>
+    <p className="text-xs text-muted-foreground">Switching environments clears unsaved inputs and displayed diagnostics. Saved profiles are unaffected.</p>
+    {environments.map(item=><div key={item.id} role="tabpanel" id={"iveri-environment-panel-"+item.id} aria-labelledby={"iveri-environment-tab-"+item.id} hidden={environment!==item.id}>
+      {environment===item.id&&<EnvironmentPanel key={item.id} environment={item.id} onBusyChange={setBusy}/>}
+    </div>)}
   </div>;
 }
