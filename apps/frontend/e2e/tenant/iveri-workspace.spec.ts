@@ -125,3 +125,74 @@ test("configuration tabs keep credentials, diagnostics, tests and readiness sepa
   await expect(page.getByRole("button",{name:"Save encrypted sandbox profile"})).toHaveCount(0);
   expect(requests.filter(r=>/^(POST|PUT|PATCH|DELETE) .*\/admin\/iveri\//.test(r))).toEqual([]);
 });
+
+
+test("local sandbox installment controls never expose financial execution",async({page})=>{
+  const mid="11111111-1111-4111-8111-111111111111";
+  const tid="22222222-2222-4222-8222-222222222222";
+  const iid="33333333-3333-4333-8333-333333333333";
+  const day="2026-12-05";
+  const flags={consent_verified:false,provider_certified:false,payment_enabled:false,dispatch_enabled:false,posting_enabled:false};
+  const mandate={id:mid,token_id:tid,reference:"LOCAL-PLAN",maximum_minor:5000,currency:"LSL",frequency:"once",starts_on:day,ends_on:day,state:"sandbox_test",version:0,...flags};
+  const item={id:iid,mandate_id:mid,period:"once",due_on:day,amount_minor:5000,currency:"LSL",state:"sandbox_planned",version:0,mandate_version:0,consent_verified:false,balance_verified:false,execution_authorized:false,dispatch_enabled:false,posting_enabled:false,retry_authorized:false};
+  let items:typeof item[]=[];
+  const requests:string[]=[];
+  page.on("dialog",dialog=>dialog.accept());
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    const method=route.request().method();
+    if(path.endsWith("/auth/me"))return route.fulfill({json:{id:"fixture-admin",full_name:"Fixture Admin",email:"fixture@example.invalid",role:"platform_super_admin",is_active:true}});
+    if(path.endsWith("/admin/merchants"))return route.fulfill({json:[{id:"m1",name:"Test merchant",status:"active"}]});
+    if(path.endsWith("/admin/applications"))return route.fulfill({json:[{id:"a1",merchant_id:"m1",name:"Test app",environment:"test",status:"active"}]});
+    if(path.endsWith("/environment-profiles/sandbox"))return route.fulfill({json:{
+      assessment_schema:1,activation_decision:"no_go",authentication_verified:false,network_verified:false,
+      local_checks:Object.fromEntries(["dedicated_encryption_key","staged_profile","scope_bound_envelope","credential_format","requested_products","callback_registration","three_ds_return_registration","reporting_configuration","transaction_limit"].map(k=>[k,"pass"])),
+      external_checks:Object.fromEntries(["gateway_https_transport","provider_credential_authentication","environment_assignment","currency_and_product_permissions","callback_authentication","three_ds_policy","reporting_access","acquirer_certification","production_release_approval"].map(k=>[k,"unverified"])),
+      environment:"sandbox",provider_mode:"Test",gateway:"https://portal.nedsecure.co.za",version:2,state:"staged",configuration_valid:true,authentication:"legacy",currency:"LSL",products:["recurring"],reporting_configured:true,callback_configured:true,three_ds_return_configured:true,limit_configured:true,provider_certified:false,dispatch_enabled:false,posting_enabled:false,live_enabled:false
+    }});
+    if(path.endsWith("/sandbox-mandates"))return route.fulfill({json:{environment:"sandbox",today:day,mandates:[mandate],consent_verified:false,payment_enabled:false}});
+    if(path.endsWith("/installments")){
+      if(method==="POST"){
+        expect(route.request().postDataJSON()).toEqual({expected_profile_version:2,expected_mandate_version:0,amount_minor:5000,confirm_synthetic_only:true});
+        requests.push("generate");items=[{...item}];
+      }
+      return route.fulfill({json:{environment:"sandbox",mandate_id:mid,mandate_state:"sandbox_test",today:day,installments:items,execution_authorized:false,dispatch_enabled:false,posting_enabled:false}});
+    }
+    if(path.endsWith("/hold")){
+      expect(method).toBe("POST");
+      expect(route.request().postDataJSON()).toEqual({expected_profile_version:2,expected_mandate_version:0,expected_version:0,confirm_local_hold_only:true});
+      requests.push("hold");items=[{...item,state:"sandbox_held",version:1}];
+      return route.fulfill({json:items[0]});
+    }
+    if(path.endsWith("/cancel")){
+      expect(method).toBe("POST");
+      expect(route.request().postDataJSON()).toEqual({expected_version:1});
+      requests.push("cancel");items=[{...item,state:"sandbox_cancel",version:2}];
+      return route.fulfill({json:items[0]});
+    }
+    if(method!=="GET"&&path.includes("/admin/iveri/"))throw new Error("Unexpected mutation "+path);
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/dashboard/providers/iveri/environment-profiles");
+  const sandbox=page.getByRole("region",{name:"Sandbox configuration",exact:true});
+  await sandbox.getByLabel("Merchant",{exact:true}).selectOption("m1");
+  await sandbox.getByLabel("Internal test application").selectOption("a1");
+  await sandbox.getByRole("button",{name:"Load profile status"}).click();
+  await sandbox.getByRole("tab",{name:"Transaction tests"}).click();
+  await sandbox.getByRole("button",{name:"Load mandate drafts"}).click();
+  await expect(sandbox.getByText("LOCAL-PLAN",{exact:true})).toBeVisible();
+  await sandbox.getByRole("button",{name:"Load installments"}).click();
+  await expect(sandbox.getByText("No installments yet.")).toBeVisible();
+  await sandbox.getByLabel("Installment amount (lisente)").fill("5000");
+  await sandbox.getByRole("button",{name:"Generate test schedule"}).click();
+  await expect(sandbox.getByText("Planned · version 0")).toBeVisible();
+  await sandbox.getByRole("button",{name:"Hold locally"}).click();
+  await expect(sandbox.getByText("Locally held · version 1")).toBeVisible();
+  await expect(sandbox.getByRole("button",{name:"Hold locally"})).toBeDisabled();
+  await sandbox.getByRole("button",{name:"Cancel installment"}).click();
+  await expect(sandbox.getByText("Cancelled · version 2")).toBeVisible();
+  await expect(sandbox.getByRole("button",{name:"Cancel installment"})).toBeDisabled();
+  expect(requests).toEqual(["generate","hold","cancel"]);
+  await page.getByRole("tab",{name:"Production / Live",exact:true}).click();
+  await expect(page.getByRole("button",{name:"Generate test schedule"})).toHaveCount(0);
+});

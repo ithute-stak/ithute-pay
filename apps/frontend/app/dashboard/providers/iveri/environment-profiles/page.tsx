@@ -25,6 +25,18 @@ function validMandate(value:unknown):value is SandboxMandate{
     ["sandbox_test","revoked"].includes(m.state)&&Number.isSafeInteger(m.version)&&m.version>=0&&
     [m.consent_verified,m.provider_certified,m.payment_enabled,m.dispatch_enabled,m.posting_enabled].every(x=>x===false);
 }
+type SandboxInstallment={id:string;mandate_id:string;period:string;due_on:string;amount_minor:number;currency:"LSL";state:"sandbox_planned"|"sandbox_held"|"sandbox_cancel";version:number;mandate_version:number;consent_verified:false;balance_verified:false;execution_authorized:false;dispatch_enabled:false;posting_enabled:false;retry_authorized:false};
+function validInstallment(value:unknown,mandateId:string):value is SandboxInstallment{
+  if(!value||typeof value!=="object")return false;
+  const i=value as SandboxInstallment;
+  return typeof i.id==="string"&&/^[0-9a-f-]{36}$/.test(i.id)&&i.mandate_id===mandateId&&
+    typeof i.period==="string"&&/^(once|[0-9]{4}-[0-9]{2})$/.test(i.period)&&
+    typeof i.due_on==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(i.due_on)&&
+    Number.isSafeInteger(i.amount_minor)&&i.amount_minor>0&&i.amount_minor<=100000&&i.currency==="LSL"&&
+    ["sandbox_planned","sandbox_held","sandbox_cancel"].includes(i.state)&&
+    Number.isSafeInteger(i.version)&&i.version>=0&&Number.isSafeInteger(i.mandate_version)&&i.mandate_version>=0&&
+    [i.consent_verified,i.balance_verified,i.execution_authorized,i.dispatch_enabled,i.posting_enabled,i.retry_authorized].every(v=>v===false);
+}
 const emptyMandate={token_id:"",reference:"",maximum_minor:"",starts_on:"",ends_on:"",frequency:"once" as "once"|"monthly"};
 type Summary = {
   assessment_schema: 1; activation_decision: "no_go"; sandbox_tokenization_enabled?: boolean;
@@ -156,7 +168,10 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   const [mandateForm,setMandateForm]=useState(emptyMandate);
   const [assessmentAmount,setAssessmentAmount]=useState("");
   const [mandateAssessment,setMandateAssessment]=useState<{id:string;amount_minor:number;due_on:string}|null>(null);
-  function resetMandates(){setMandates(null);setMandateToday("");setMandateForm(emptyMandate);setAssessmentAmount("");setMandateAssessment(null);}
+  const [scheduleAmount,setScheduleAmount]=useState("");
+  const [schedule,setSchedule]=useState<{mandate_id:string;today:string;items:SandboxInstallment[]}|null>(null);
+  function resetSchedule(){setSchedule(null);setScheduleAmount("");}
+  function resetMandates(){resetSchedule();setMandates(null);setMandateToday("");setMandateForm(emptyMandate);setAssessmentAmount("");setMandateAssessment(null);}
   const [storedTokens,setStoredTokens] = useState<{id:string;state:"sandbox_test";version:number;payment_enabled:false}[]|null>(null);
   const [tokenEvidence,setTokenEvidence] = useState<{outcome:string;http_status:number|null;audit_id:string;observed_at:string;token_retained:boolean;retention_status:string}|null>(null);
   const [suite,setSuite] = useState<SuiteReport|null>(null);
@@ -312,7 +327,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
       !Number.isSafeInteger(assessment)||assessment<1||assessment>mandate.maximum_minor))return;
     if(action==="revoke"&&(!mandate||!window.confirm("Revoke this local test mandate draft? No bank instruction will be submitted.")))return;
     if(action==="create"&&!window.confirm("Create a synthetic local test mandate? This is not cardholder consent and cannot authorize a payment."))return;
-    inFlight.current=true;setBusy(true);setMessage("");setMandateAssessment(null);
+    inFlight.current=true;setBusy(true);setMessage("");setMandateAssessment(null);resetSchedule();
     try{
       const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant)+
         "/applications/"+encodeURIComponent(application)+"/environment-profiles/sandbox/sandbox-mandates";
@@ -352,6 +367,47 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
       setMandates(d.mandates);setMandateToday(d.today);
       setMessage(action==="create"?"Synthetic mandate draft saved. No payment authorized.":action==="revoke"?"Local mandate draft revoked.":"Local mandate metadata loaded.");
     }catch{setMandates(null);setMandateToday("");setMessage("Mandate operation blocked or unverified. Reload drafts and review token and profile state before retrying.");}
+    finally{setBusy(false);inFlight.current=false;}
+  }
+  async function manageSchedule(action:"load"|"generate"|"hold"|"cancel",mandate:SandboxMandate,item?:SandboxInstallment){
+    if(environment!=="sandbox"||!scoped||inFlight.current)return;
+    const amount=Number(scheduleAmount);
+    if(action==="generate"&&(!summary?.configuration_valid||!Number.isSafeInteger(amount)||amount<1||amount>mandate.maximum_minor))return;
+    if(action==="hold"&&(!item||!summary?.configuration_valid||item.state!=="sandbox_planned"||item.due_on!==schedule?.today||item.mandate_version!==mandate.version))return;
+    if(action==="cancel"&&(!item||item.state==="sandbox_cancel"))return;
+    if(action!=="load"&&!window.confirm(action==="generate"?"Generate local synthetic installments only?":action==="hold"?"Record a local hold only? No funds will be reserved or collected.":"Cancel this local installment permanently? No bank instruction will be sent."))return;
+    inFlight.current=true;setBusy(true);setMessage("");setMandateAssessment(null);
+    try{
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant)+"/applications/"+encodeURIComponent(application)+
+        "/environment-profiles/sandbox/sandbox-mandates/"+encodeURIComponent(mandate.id)+"/installments";
+      if(action!=="load"){
+        const target=action==="generate"?url:url+"/"+encodeURIComponent(item!.id)+"/"+action;
+        const data=action==="generate"?{expected_profile_version:summary!.version,expected_mandate_version:mandate.version,amount_minor:amount,confirm_synthetic_only:true}:
+          action==="hold"?{expected_profile_version:summary!.version,expected_mandate_version:mandate.version,expected_version:item!.version,confirm_local_hold_only:true}:{expected_version:item!.version};
+        const response=await fetch(target,{method:"POST",credentials:"include",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},body:JSON.stringify(data)});
+        if(!response.ok)throw new Error("Operation rejected");
+        const d=await response.json();
+        if(action==="generate"){
+          if(d.environment!=="sandbox"||d.mandate_id!==mandate.id||d.mandate_state!=="sandbox_test"||
+            d.execution_authorized!==false||d.dispatch_enabled!==false||d.posting_enabled!==false||
+            !Array.isArray(d.installments)||d.installments.length<1||d.installments.length>13||
+            !d.installments.every((i:unknown)=>validInstallment(i,mandate.id)&&i.amount_minor===amount&&i.mandate_version===mandate.version))
+              throw new Error("Unexpected schedule");
+        }else if(!validInstallment(d,mandate.id)||d.id!==item!.id||d.version!==item!.version+1||
+          d.state!==(action==="hold"?"sandbox_held":"sandbox_cancel")||d.amount_minor!==item!.amount_minor||d.due_on!==item!.due_on)
+            throw new Error("Unexpected installment");
+      }
+      const response=await fetch(url,{credentials:"include",cache:"no-store"});
+      if(!response.ok)throw new Error("Schedule unavailable");
+      const d=await response.json();
+      if(d.environment!=="sandbox"||d.mandate_id!==mandate.id||!["sandbox_test","revoked"].includes(d.mandate_state)||
+        typeof d.today!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(d.today)||
+        d.execution_authorized!==false||d.dispatch_enabled!==false||d.posting_enabled!==false||
+        !Array.isArray(d.installments)||d.installments.length>13||!d.installments.every((i:unknown)=>validInstallment(i,mandate.id)))
+          throw new Error("Unexpected schedule list");
+      setSchedule({mandate_id:mandate.id,today:d.today,items:d.installments});
+      setMessage(action==="hold"?"Local hold recorded. No funds reserved.":action==="cancel"?"Local installment cancelled.":action==="generate"?"Local test schedule generated. No payment authorized.":"Local installments loaded.");
+    }catch{setSchedule(null);setMessage("Schedule operation blocked or unverified. Reload installments before retrying.");}
     finally{setBusy(false);inFlight.current=false;}
   }
   async function testTransport(){
@@ -591,6 +647,22 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
           <p className="font-semibold text-sm break-all">{m.reference}</p><p className="text-sm">M{(m.maximum_minor/100).toFixed(2)} maximum · {m.frequency} · {m.starts_on} to {m.ends_on}</p>
           <p className="text-xs text-muted-foreground">Test draft · version {m.version} · consent unverified · payment disabled</p>
           <div className="flex flex-wrap gap-2"><button type="button" className={button} disabled={busy||!summary?.configuration_valid||!mandateToday||!/^\d+$/.test(assessmentAmount)||Number(assessmentAmount)<1||Number(assessmentAmount)>m.maximum_minor} onClick={()=>void manageMandates("assess",m)}>Assess today's test terms</button><button type="button" className={button} disabled={busy} onClick={()=>void manageMandates("revoke",m)}>Revoke test mandate</button></div>
+          <div className="border-t border-border pt-3 space-y-2">
+            <h4 className="text-sm font-semibold">Local installment schedule</h4>
+            <p className="text-xs text-muted-foreground">Exact dates only. Holds are non-financial records; they do not reserve or debit bank funds.</p>
+            <label className="block max-w-xs text-sm font-medium">Installment amount (lisente)<input className={field} type="number" min={1} max={m.maximum_minor} step={1} disabled={busy} value={scheduleAmount} onChange={e=>setScheduleAmount(e.target.value)}/></label>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={button} disabled={busy} onClick={()=>void manageSchedule("load",m)}>Load installments</button>
+              <button type="button" className={button} disabled={busy||!summary?.configuration_valid||!/^\d+$/.test(scheduleAmount)||Number(scheduleAmount)<1||Number(scheduleAmount)>m.maximum_minor} onClick={()=>void manageSchedule("generate",m)}>Generate test schedule</button>
+            </div>
+            {schedule?.mandate_id===m.id&&<div className="space-y-2">
+              <p className="text-xs text-muted-foreground">Business date: {schedule.today}. {schedule.items.length} local installments.</p>
+              {schedule.items.length===0?<p className="text-sm">No installments yet.</p>:schedule.items.map(i=><div key={i.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-2">
+                <div><p className="text-sm font-medium">{i.due_on} · M{(i.amount_minor/100).toFixed(2)}</p><p className="text-xs text-muted-foreground">{i.state==="sandbox_planned"?"Planned":i.state==="sandbox_held"?"Locally held":"Cancelled"} · version {i.version}</p></div>
+                <div className="flex flex-wrap gap-2"><button type="button" className={button} disabled={busy||!summary?.configuration_valid||i.state!=="sandbox_planned"||i.due_on!==schedule.today||i.mandate_version!==m.version} onClick={()=>void manageSchedule("hold",m,i)}>Hold locally</button><button type="button" className={button} disabled={busy||i.state==="sandbox_cancel"} onClick={()=>void manageSchedule("cancel",m,i)}>Cancel installment</button></div>
+              </div>)}
+            </div>}
+          </div>
           {mandateAssessment?.id===m.id&&<p role="status" className="text-sm">Local terms match: M{(mandateAssessment.amount_minor/100).toFixed(2)} on {mandateAssessment.due_on}. No payment authorized.</p>}
         </div>)}
       </div>}

@@ -374,6 +374,56 @@ def test_staged_profiles(monkeypatch):
             assert db.scalar(select(func.count()).select_from(CardConsent))==1
             assert db.scalar(select(func.count()).select_from(CardInstallment))==0
             assert db.scalar(select(func.count()).select_from(JournalEntry))==0
+        # Non-financial installment lifecycle over the same retained test mandate.
+        schedule_url=mandates_url+"/"+mandate["id"]+"/installments"
+        schedule_request={"expected_profile_version":2,"expected_mandate_version":0,
+            "amount_minor":5000,"confirm_synthetic_only":True}
+        assert client.get(schedule_url).json()["installments"]==[]
+        assert client.get(schedule_url.replace(test,live,1)).status_code==409
+        assert client.get(schedule_url.replace(test,path(aid,"sandbox",oid),1)).status_code==404
+        actor.role="developer"
+        assert client.get(schedule_url).status_code==403
+        assert client.post(schedule_url,json=schedule_request).status_code==403
+        actor.role="platform_admin"
+        assert client.post(schedule_url,json={**schedule_request,"amount_minor":5001}).status_code==409
+        assert client.post(schedule_url,json={**schedule_request,"confirm_synthetic_only":False}).status_code==422
+        assert client.post(schedule_url,json={**schedule_request,"expected_mandate_version":1}).status_code==409
+        planned=client.post(schedule_url,json=schedule_request)
+        assert planned.status_code==200,planned.text
+        plan=planned.json()
+        assert planned.headers["cache-control"]=="no-store"
+        assert len(plan["installments"])==1
+        item=plan["installments"][0]
+        assert item["state"]=="sandbox_planned" and item["due_on"]==day and item["amount_minor"]==5000
+        assert client.post(schedule_url,json=schedule_request).json()==plan
+        assert client.post(schedule_url,json={**schedule_request,"amount_minor":4999}).status_code==409
+        hold_url=schedule_url+"/"+item["id"]+"/hold"
+        cancel_url=schedule_url+"/"+item["id"]+"/cancel"
+        hold={"expected_profile_version":2,"expected_mandate_version":0,"expected_version":0,"confirm_local_hold_only":True}
+        actor.role="developer"
+        assert client.post(hold_url,json=hold).status_code==403
+        assert client.post(cancel_url,json={"expected_version":0}).status_code==403
+        actor.role="platform_admin"
+        assert client.post(hold_url,json={**hold,"expected_version":1}).status_code==409
+        assert client.post(hold_url,json={**hold,"confirm_local_hold_only":False}).status_code==422
+        held=client.post(hold_url,json=hold)
+        assert held.status_code==200,held.text
+        assert held.json()["state"]=="sandbox_held" and held.json()["version"]==1
+        assert all(held.json()[k] is False for k in ("consent_verified","balance_verified",
+            "execution_authorized","dispatch_enabled","posting_enabled","retry_authorized"))
+        assert client.post(hold_url,json=hold).status_code==409
+        assert client.post(cancel_url,json={"expected_version":0}).status_code==409
+        cancelled=client.post(cancel_url,json={"expected_version":1})
+        assert cancelled.status_code==200,cancelled.text
+        assert cancelled.json()["state"]=="sandbox_cancel"
+        assert client.post(hold_url,json={**hold,"expected_version":2}).status_code==409
+        assert client.get(schedule_url).json()["installments"]==[cancelled.json()]
+        from database.models import PaymentIntent
+        with Session(engine) as db:
+            assert db.scalar(select(func.count()).select_from(CardInstallment))==1
+            assert db.get(CardInstallment,item["id"]).draft_id is None
+            assert db.scalar(select(func.count()).select_from(PaymentIntent))==0
+            assert db.scalar(select(func.count()).select_from(JournalEntry))==0
         mandate_revoke=mandates_url+"/"+mandate["id"]+"/revoke"
         assert client.post(mandate_revoke,json={"expected_version":1}).status_code==409
         actor.role="developer"
@@ -396,6 +446,8 @@ def test_staged_profiles(monkeypatch):
         assert mandate_revoked.status_code==200,mandate_revoked.text
         assert mandate_revoked.json()["state"]=="revoked"
         assert client.get(mandates_url).json()["mandates"]==[]
+        assert client.get(schedule_url).json()["mandate_state"]=="revoked"
+        assert client.get(schedule_url).json()["installments"]==[cancelled.json()]
         assert client.post(mandate_revoke,json={"expected_version":0}).status_code==409
         with Session(engine) as db:
             assert db.get(PaymentToken,stored_id).ciphertext is None
