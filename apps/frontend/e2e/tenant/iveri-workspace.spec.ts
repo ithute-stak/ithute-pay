@@ -418,3 +418,77 @@ test("certification reconciliation binds read-only status evidence to the origin
   await expect(page.getByRole("region",{name:"Certification reconciliation",exact:true})).toHaveCount(0);
   expect(posts).toBe(1);
 });
+
+test("synthetic accounting panel reconciles journals and rejects unsafe or inconsistent evidence",async({page})=>{
+  let mode="valid",gets=0;
+  const line=(account:string,debit_minor:number,credit_minor:number)=>({account,debit_minor,credit_minor});
+  const journal=(event_id:string,collection_id:string,kind:string,lines:object[])=>({event_id,collection_id,kind,reference:"iveri:synthetic:"+event_id,lines});
+  const report={schema_version:1,source:"offline_accounting_fixture",currency:"LSL",mode:"provider_direct",event_count:5,journal_count:5,
+    journals:[
+      journal("synthetic-collection-1","synthetic-payment-1","collection",[line("gateway_fee_receivable",2000,0),line("gateway_fee_revenue",0,2000)]),
+      journal("synthetic-refund-1","synthetic-payment-1","refund",[line("gateway_fee_receivable",500,0),line("gateway_fee_revenue",0,500)]),
+      journal("synthetic-fee-receipt-1","synthetic-payment-1","fee_receipt",[line("synthetic_fee_cash",1000,0),line("gateway_fee_receivable",0,1000)]),
+      journal("synthetic-collection-2","synthetic-payment-2","collection",[line("gateway_fee_receivable",100,0),line("gateway_fee_revenue",0,100)]),
+      journal("synthetic-void-2","synthetic-payment-2","void_with_fee_waiver",[line("gateway_fee_revenue",100,0),line("gateway_fee_receivable",0,100)])],
+    trial_balance:{gateway_fee_receivable:{debit_minor:2600,credit_minor:1100},gateway_fee_revenue:{debit_minor:100,credit_minor:2600},synthetic_fee_cash:{debit_minor:1000,credit_minor:0}},
+    total_debit_minor:3700,total_credit_minor:3700,fee_receivable_minor:1500,hypothetical_fee_revenue_minor:2500,synthetic_fee_cash_minor:1000,
+    actual_recognized_revenue_minor:0,merchant_balance_effect_minor:0,provider_certified:false,payment_verified:false,
+    settlement_verified:false,execution_authorized:false,posting_enabled:false,live_enabled:false,evidence_sha256:"a".repeat(64)};
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith("/auth/me"))return route.fulfill({json:{id:"fixture-admin",full_name:"Fixture Admin",email:"fixture@example.invalid",role:"platform_super_admin",is_active:true}});
+    if(path.endsWith("/admin/merchants"))return route.fulfill({json:[{id:"m1",name:"Test merchant",status:"active"}]});
+    if(path.endsWith("/admin/applications"))return route.fulfill({json:[
+      {id:"a1",merchant_id:"m1",name:"Test app",environment:"test",status:"active"},
+      {id:"a2",merchant_id:"m1",name:"Second test app",environment:"test",status:"active"},
+      {id:"a3",merchant_id:"m1",name:"Live app",environment:"live",status:"active"}]});
+    if(path.endsWith("/environment-profiles/sandbox"))return route.fulfill({json:{
+      assessment_schema:1,activation_decision:"no_go",authentication_verified:false,network_verified:false,
+      local_checks:Object.fromEntries(["dedicated_encryption_key","staged_profile","scope_bound_envelope","credential_format","requested_products","callback_registration","three_ds_return_registration","reporting_configuration","transaction_limit"].map(k=>[k,"pass"])),
+      external_checks:Object.fromEntries(["gateway_https_transport","provider_credential_authentication","environment_assignment","currency_and_product_permissions","callback_authentication","three_ds_policy","reporting_access","acquirer_certification","production_release_approval"].map(k=>[k,"unverified"])),
+      environment:"sandbox",provider_mode:"Test",gateway:"https://portal.nedsecure.co.za",version:2,state:"staged",configuration_valid:true,authentication:"legacy",currency:"LSL",products:["collections"],reporting_configured:true,callback_configured:true,three_ds_return_configured:true,limit_configured:true,provider_certified:false,dispatch_enabled:false,posting_enabled:false,live_enabled:false
+    }});
+    if(path.endsWith("/accounting-rehearsal")){
+      expect(path).toContain("/applications/a1/environment-profiles/sandbox/");
+      expect(route.request().method()).toBe("GET");
+      gets++;
+      if(mode==="unavailable")return route.fulfill({status:503,json:{}});
+      if(mode==="posting")return route.fulfill({json:{...report,posting_enabled:true}});
+      if(mode==="balance")return route.fulfill({json:{...report,total_credit_minor:3701}});
+      if(mode==="merchant")return route.fulfill({json:{...report,merchant_balance_effect_minor:1}});
+      if(mode==="duplicate")return route.fulfill({json:{...report,journals:[...report.journals.slice(0,4),report.journals[0]]}});
+      if(mode==="line")return route.fulfill({json:{...report,journals:[{...report.journals[0],lines:[line("merchant_payable",2000,0),line("gateway_fee_revenue",0,2000)]},...report.journals.slice(1)]}});
+      return route.fulfill({json:report});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/dashboard/providers/iveri/environment-profiles");
+  const sandbox=page.getByRole("region",{name:"Sandbox configuration",exact:true});
+  await sandbox.getByRole("tab",{name:"Transaction tests"}).click();
+  const panel=sandbox.getByRole("region",{name:"Synthetic accounting rehearsal",exact:true});
+  const load=panel.getByRole("button",{name:"Load synthetic accounting report"});
+  await expect(load).toBeDisabled();
+  await sandbox.getByLabel("Merchant",{exact:true}).selectOption("m1");
+  await sandbox.getByLabel("Internal test application").selectOption("a1");
+  await expect(load).toBeEnabled();
+  await load.click();
+  const balance=panel.getByRole("table",{name:"Synthetic trial balance"});
+  await expect(balance).toBeVisible();
+  await expect(balance.getByRole("row",{name:"Total M37.00 M37.00"})).toBeVisible();
+  await expect(panel.getByText("Balanced synthetic trial balance · 5 journals",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Actual recognized revenue: M0.00 · Posting disabled · Settlement unverified",{exact:true})).toBeVisible();
+  for(const bad of ["posting","balance","merchant","duplicate","line","unavailable"]){
+    mode=bad;
+    await load.click();
+    await expect(sandbox.getByText("Accounting rehearsal unavailable or inconsistent. No financial evidence displayed.",{exact:true})).toBeVisible();
+    await expect(balance).toHaveCount(0);
+  }
+  mode="valid";
+  await load.click();
+  await expect(balance).toBeVisible();
+  await sandbox.getByLabel("Internal test application").selectOption("a2");
+  await expect(balance).toHaveCount(0);
+  await page.getByRole("tab",{name:"Production / Live",exact:true}).click();
+  await expect(page.getByRole("region",{name:"Synthetic accounting rehearsal"})).toHaveCount(0);
+  expect(gets).toBe(8);
+});
