@@ -182,3 +182,60 @@ def test_fixed_debit_opaque_identity_and_expiry():
     for invalid in ({"expiry":"1126"},{"reference":"arbitrary"},{"trace":"arbitrary"}):
         with pytest.raises(ValueError):
             debit_adapter.prepare(CONFIG,**{**DEBIT_TERMS,**invalid})
+
+
+from providers.iveri import certification_status as status_adapter
+import hashlib
+from uuid import UUID
+
+
+@pytest.mark.parametrize("scenario,expected",[
+    ("approved","reported_test_approval"),("denied","review_required"),
+    ("wrong_ref","correlation_mismatch"),("wrong_trace","correlation_mismatch"),
+    ("wrong_app","correlation_mismatch"),("wrong_amount","correlation_mismatch"),
+    ("wrong_currency","correlation_mismatch"),("wrong_request","correlation_mismatch"),
+    ("live","correlation_mismatch"),("wrong_command","correlation_mismatch"),
+    ("duplicate","response_review_required"),("oversize","response_review_required"),
+    ("redirect","http_review_required"),("timeout","transport_unavailable"),
+])
+def test_certification_status_correlates_original_debit(scenario,expected):
+    seen=[]
+    def handler(request):
+        seen.append(request)
+        body=json.loads(request.content)
+        assert "Transaction" not in body
+        assert body["Enquiry"]=={"ApplicationID":"{"+APP.upper()+"}","Command":"TransactionStatus",
+            "Mode":"Test","OriginalMerchantReference":DEBIT_REF}
+        if scenario=="timeout":
+            raise httpx.ReadTimeout("redacted")
+        if scenario=="redirect":
+            return httpx.Response(302,headers={"Location":"https://example.invalid"})
+        if scenario=="duplicate":
+            return httpx.Response(200,stream=httpx.ByteStream(b'{"Version":"2.0","Version":"2.0"}'))
+        if scenario=="oversize":
+            return httpx.Response(200,stream=httpx.ByteStream(b"x"*(status_adapter.MAX_RESPONSE+1)))
+        tx={"ApplicationID":APP,"Mode":"Test","Command":"Debit","MerchantReference":DEBIT_REF,
+            "MerchantTrace":DEBIT_TRACE,"Amount":"100","Currency":"LSL","RequestID":REQ,
+            "Result":{"Status":"0","Code":"0"}}
+        tx.update({"denied":{"Result":{"Status":"-1","Code":"4"}},
+            "wrong_ref":{"MerchantReference":"other"},"wrong_trace":{"MerchantTrace":"other"},
+            "wrong_app":{"ApplicationID":TOKEN},"wrong_amount":{"Amount":"101"},
+            "wrong_currency":{"Currency":"ZAR"},"wrong_request":{"RequestID":TOKEN},
+            "live":{"Mode":"Live"},"wrong_command":{"Command":"Credit"}}.get(scenario,{}))
+        enquiry={**body["Enquiry"],"TransactionStatus":tx}
+        return httpx.Response(200,stream=httpx.ByteStream(json.dumps({
+            "Version":"2.0","Direction":"Response","Enquiry":enquiry}).encode()))
+    with httpx.Client(transport=httpx.MockTransport(handler),follow_redirects=False) as client:
+        evidence=status_adapter._exchange(client,CONFIG,reference=DEBIT_REF,trace=DEBIT_TRACE,
+            expected_request_sha256=hashlib.sha256(str(UUID(REQ)).encode("ascii")).hexdigest())
+    assert len(seen)==1 and evidence.outcome==expected
+    assert not any((evidence.payment_verified,evidence.provider_certified,evidence.retry_authorized,evidence.posting_enabled))
+
+
+@pytest.mark.parametrize("missing",["switch","confirm_test_application","confirm_legacy_authentication","confirm_readonly_only"])
+def test_certification_status_requires_readonly_gate(monkeypatch,missing):
+    monkeypatch.setattr(status_adapter.settings,"IVERI_SANDBOX_READONLY_ENABLED",missing!="switch")
+    monkeypatch.setattr(status_adapter,"_client",lambda:pytest.fail("Network must not open"))
+    with pytest.raises(ValueError):
+        status_adapter.observe_confirmed_test(CONFIG,reference=DEBIT_REF,trace=DEBIT_TRACE,
+            **{k:k!=missing for k in ("confirm_test_application","confirm_legacy_authentication","confirm_readonly_only")})

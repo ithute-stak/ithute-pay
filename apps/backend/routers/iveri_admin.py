@@ -1220,7 +1220,7 @@ def run_sandbox_debit_certification(merchant_id: str,application_id: str,environ
     # One external invocation after commit. Any crash or failed write leaves a
     # permanently blocked started record. No replay or automatic retry route.
     outcome="response_review_required"
-    status=code=None
+    status=code=request_sha256=None
     try:
         result=adapter.execute_confirmed_test(cfg,expiry=data.expiry,today=today,
             reference=reference,trace=trace,**data.model_dump(exclude={"expected_version","expiry"}))
@@ -1233,6 +1233,8 @@ def run_sandbox_debit_certification(merchant_id: str,application_id: str,environ
                 outcome=result.outcome
             elif result.outcome=="reported_test_approval" and status==200 and code=="0":
                 outcome=result.outcome
+                if isinstance(result.request_sha256,str) and len(result.request_sha256)==64 and all(c in "0123456789abcdef" for c in result.request_sha256):
+                    request_sha256=result.request_sha256
     except Exception:
         outcome="transport_unavailable"
     audit=db.get(AuditLog,audit_id,populate_existing=True,with_for_update=True)
@@ -1240,7 +1242,7 @@ def run_sandbox_debit_certification(merchant_id: str,application_id: str,environ
         db.rollback()
         raise HTTPException(409,"Certification attempt requires manual reconciliation")
     audit.metadata_json={**audit.metadata_json,"outcome":outcome,"http_status":status,
-        "provider_code":code,"observed_at":datetime.now(timezone.utc).isoformat()}
+        "provider_code":code,"request_sha256":request_sha256,"observed_at":datetime.now(timezone.utc).isoformat()}
     payload=_debit_test_summary(audit)
     db.commit()
     return payload
@@ -1255,4 +1257,140 @@ def read_sandbox_debit_certification(merchant_id: str,application_id: str,enviro
         .order_by(AuditLog.created_at.desc()).limit(1))
     return {"environment":"sandbox","enabled":settings.IVERI_SANDBOX_DEBIT_TEST_ENABLED is True,
         "attempt":_debit_test_summary(audit) if audit is not None else None,
+        "retry_authorized":False,"posting_enabled":False,"live_enabled":False}
+
+
+class SandboxCertificationStatusRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid",strict=True)
+    expected_version: int=Field(gt=0,le=2147483647)
+    debit_audit_id: str=Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    confirm_test_application: Literal[True]
+    confirm_legacy_authentication: Literal[True]
+    confirm_readonly_only: Literal[True]
+
+
+SANDBOX_CERTIFICATION_STATUS_ACTION="iveri.sandbox_debit_certification.status"
+SANDBOX_CERTIFICATION_STATUS_PATH=SANDBOX_DEBIT_PATH+"/status"
+
+
+def _certification_status_summary(row):
+    m=row.metadata_json
+    return {"schema_version":1,"source":"certification_status_enquiry","environment":"sandbox",
+        "audit_id":row.id,"debit_audit_id":m["debit_audit_id"],"profile_version":m["profile_version"],
+        "reference":m["reference"],"trace":m["trace"],"amount_minor":100,"currency":"LSL",
+        "outcome":m["outcome"],"http_status":m.get("http_status"),"provider_code":m.get("provider_code"),
+        "observed_at":m.get("observed_at"),"comparison":m.get("comparison","review_required"),
+        "payment_verified":False,"provider_certified":False,"retry_authorized":False,
+        "execution_authorized":False,"posting_enabled":False,"live_enabled":False}
+
+
+@router.post(SANDBOX_CERTIFICATION_STATUS_PATH)
+def observe_sandbox_certification_status(merchant_id: str,application_id: str,environment: profiles.Environment,
+                                          data: SandboxCertificationStatusRequest,db: Session=Depends(get_db),
+                                          user: User=Depends(_network_admin)):
+    from providers.iveri import certification_status as adapter
+    import hashlib
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    if settings.IVERI_SANDBOX_READONLY_ENABLED is not True:
+        raise HTTPException(409,"Sandbox read-only enquiry disabled")
+    try:
+        row=profiles.scope(db,merchant_id,application_id,environment)
+        if row is None or row.state!="staged" or row.version!=data.expected_version:
+            raise ValueError("Current sandbox profile required")
+        profile=profiles._decode(row,merchant_id)
+        if profile.authentication!="legacy" or profile.currency!="LSL":
+            raise ValueError("Original approved legacy LSL profile required")
+        original=db.scalar(select(AuditLog).where(AuditLog.id==str(data.debit_audit_id),
+            AuditLog.merchant_id==merchant_id,AuditLog.resource_id==application_id,
+            AuditLog.action==SANDBOX_DEBIT_ACTION).with_for_update())
+        if original is None:
+            raise ValueError("Original certification attempt unavailable")
+        m=original.metadata_json or {}
+        if (m.get("environment")!="sandbox" or m.get("profile_version")!=row.version
+                or m.get("credential_revision")!=credential_revision(row.ciphertext)
+                or m.get("amount_minor")!=100 or m.get("currency")!="LSL"
+                or m.get("outcome") not in ("started","reported_test_approval","review_required",
+                    "http_review_required","response_review_required","transport_unavailable")):
+            raise ValueError("Original profile or attempt mismatch")
+        # A started Debit may still be in flight; permit status only after a
+        # conservative interval. Never alter the original Debit observation.
+        now=datetime.now(timezone.utc)
+        created=original.created_at
+        if created.tzinfo is None:
+            created=created.replace(tzinfo=timezone.utc)
+        if now-created<timedelta(seconds=60):
+            raise ValueError("Certification attempt too recent")
+        previous=db.scalars(select(AuditLog).where(AuditLog.merchant_id==merchant_id,
+            AuditLog.resource_id==application_id,AuditLog.action==SANDBOX_CERTIFICATION_STATUS_ACTION)
+            .order_by(AuditLog.created_at.desc()).limit(3)).all()
+        if len(previous)>=3:
+            raise ValueError("Manual reconciliation required")
+        if previous:
+            last=previous[0]
+            stamp=last.created_at
+            if stamp.tzinfo is None:
+                stamp=stamp.replace(tzinfo=timezone.utc)
+            if now-stamp<timedelta(seconds=60) or last.metadata_json.get("outcome")=="started":
+                raise ValueError("Previous status observation requires review")
+        cfg=IVeriTestConfig(str(profile.certificate_id),str(profile.provider_application_id))
+        terms={"reference":m["reference"],"trace":m["trace"],"expected_request_sha256":m.get("request_sha256")}
+        body=adapter.prepare(cfg,**terms)
+        original_outcome=m["outcome"]
+        original_code=m.get("provider_code")
+        audit=write_audit(db,actor_type="user",actor_id=str(user.id),action=SANDBOX_CERTIFICATION_STATUS_ACTION,
+            resource_type="iveri_environment_profile",resource_id=application_id,merchant_id=merchant_id,
+            metadata={"environment":"sandbox","profile_version":row.version,
+                "debit_audit_id":original.id,"reference":terms["reference"],"trace":terms["trace"],
+                "packet_sha256":hashlib.sha256(body).hexdigest(),"outcome":"started",
+                "original_outcome":original_outcome,"original_code":original_code})
+        audit_id=audit.id
+        db.commit()
+    except (ValueError,LookupError,KeyError):
+        db.rollback()
+        raise HTTPException(409,"Current original certification attempt and permitted read-only observation required") from None
+    outcome="response_review_required"
+    status=code=None
+    try:
+        result=adapter.observe_confirmed_test(cfg,**terms,
+            confirm_test_application=data.confirm_test_application,
+            confirm_legacy_authentication=data.confirm_legacy_authentication,
+            confirm_readonly_only=data.confirm_readonly_only)
+        if type(result) is adapter.CertificationStatusEvidence:
+            if type(result.http_status) is int and 200<=result.http_status<=599:
+                status=result.http_status
+            if isinstance(result.provider_code,str) and result.provider_code.isascii() and result.provider_code.isdecimal() and 1<=len(result.provider_code)<=3:
+                code=result.provider_code
+            if result.outcome in ("http_review_required","response_review_required","transport_unavailable","correlation_mismatch"):
+                outcome=result.outcome
+            elif status==200 and code is not None and (result.outcome=="review_required" or
+                    (result.outcome=="reported_test_approval" and code=="0")):
+                outcome=result.outcome
+    except Exception:
+        outcome="transport_unavailable"
+    comparison="review_required"
+    if outcome in ("reported_test_approval","review_required"):
+        if original_outcome in ("reported_test_approval","review_required"):
+            comparison="consistent_reported_outcome" if outcome==original_outcome and code==original_code else "conflicting_reported_outcome"
+        else:
+            comparison="previous_outcome_uncertain"
+    audit=db.get(AuditLog,audit_id,populate_existing=True,with_for_update=True)
+    if audit is None or audit.metadata_json.get("outcome")!="started":
+        db.rollback()
+        raise HTTPException(409,"Status observation requires manual reconciliation")
+    audit.metadata_json={**audit.metadata_json,"outcome":outcome,"http_status":status,
+        "provider_code":code,"comparison":comparison,"observed_at":datetime.now(timezone.utc).isoformat()}
+    payload=_certification_status_summary(audit)
+    db.commit()
+    return payload
+
+
+@router.get(SANDBOX_CERTIFICATION_STATUS_PATH)
+def read_sandbox_certification_status(merchant_id: str,application_id: str,environment: profiles.Environment,
+                                       db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    _sandbox_token_application(db,merchant_id,application_id,environment)
+    rows=db.scalars(select(AuditLog).where(AuditLog.merchant_id==merchant_id,
+        AuditLog.resource_id==application_id,AuditLog.action==SANDBOX_CERTIFICATION_STATUS_ACTION)
+        .order_by(AuditLog.created_at.desc()).limit(3)).all()
+    return {"environment":"sandbox","enabled":settings.IVERI_SANDBOX_READONLY_ENABLED is True,
+        "observations":[_certification_status_summary(r) for r in rows],
         "retry_authorized":False,"posting_enabled":False,"live_enabled":False}
