@@ -142,6 +142,9 @@ def _release_failed_payout_funding(db: Session, transaction: ProviderTransaction
 
 
 def apply_provider_result(db: Session, *, transaction: ProviderTransaction, result: ProviderResult) -> None:
+    from providers.iveri.financial_boundary import is_iveri
+    if is_iveri(transaction.provider):
+        raise HTTPException(status_code=409, detail="iVeri payment results require certified verification")
     previous_status = transaction.status
     previously_confirmed = transaction.confirmed_at is not None
     # Status queries and callbacks can arrive out of order. A confirmed

@@ -15,7 +15,8 @@ def record_fixture(db: Session, *, merchant_id: str, application_id: str,
     draft = db.scalar(select(IVeriTransactionDraft).where(
         IVeriTransactionDraft.id == draft_id,
         IVeriTransactionDraft.application_id == application_id,
-        IVeriTransactionDraft.application_id.in_(_scope(merchant_id, application_id))))
+        IVeriTransactionDraft.application_id.in_(_scope(merchant_id, application_id)))
+        .with_for_update().execution_options(populate_existing=True))
     if draft is None or draft.state == "cancelled":
         raise ValueError("Unavailable test draft")
     evidence = inspect_notification(body, ExpectedNotification(provider_application_id,
@@ -26,17 +27,31 @@ def record_fixture(db: Session, *, merchant_id: str, application_id: str,
     lookup = select(model).where(model.provider_identity == evidence.identity)
     row = db.scalar(lookup)
     if row is None:
+        # Same draft is locked across receipt writers on PostgreSQL. A second
+        # provider request identity is evidence of ambiguity, not another payment.
+        previous = db.scalar(select(model.id).where(model.draft_id == draft.id).limit(1))
         try:
             with db.begin_nested():
                 db.add(model(draft_id=draft.id, provider_identity=evidence.identity,
                     fingerprint=evidence.fingerprint, outcome=evidence.outcome, conflict_count=0))
                 db.flush()
+            if previous is not None:
+                db.execute(update(model).where(model.draft_id == draft.id)
+                    .values(conflict_count=model.conflict_count + 1))
+                return "multiple_provider_identities"
             return "recorded_unverified"
         except IntegrityError:
             row = db.scalar(lookup)
             if row is None:
                 raise
     if row.draft_id != draft.id:
+        # Quarantine the existing identity and the incoming draft. Never transfer
+        # receipt ownership or expose the other application's identifiers.
+        db.execute(update(model).where(model.id == row.id)
+            .values(conflict_count=model.conflict_count + 1))
+        db.execute(update(IVeriTransactionDraft).where(
+            IVeriTransactionDraft.id == draft.id, IVeriTransactionDraft.state == "draft")
+            .values(state="review", version=IVeriTransactionDraft.version + 1))
         return "identity_scope_conflict"
     if row.fingerprint == evidence.fingerprint:
         return "duplicate"

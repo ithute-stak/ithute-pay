@@ -20,7 +20,7 @@ from services.payments import apply_provider_result
 )
 def test_stale_provider_response_does_not_downgrade_payment(previous, incoming):
     db = MagicMock()
-    tx = SimpleNamespace(status=previous, confirmed_at=object() if previous == "succeeded" else None)
+    tx = SimpleNamespace(provider="mpesa", status=previous, confirmed_at=object() if previous == "succeeded" else None)
     result = SimpleNamespace(status=incoming)
     apply_provider_result(db, transaction=tx, result=result)
     assert tx.status == previous

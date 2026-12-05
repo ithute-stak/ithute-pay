@@ -18,7 +18,10 @@ def test_scope_and_rotation(monkeypatch):
     for changed in ({"merchant_id":"merchant-two"},{"application_id":"application-two"}):
         with pytest.raises(ValueError):
             open_credentials(first,**{**scope,**changed})
-    for bad in (first[:20]+"X"+first[21:],encrypt_local_secret("{}")):
+    # Always change the encoded ciphertext, even when the random character is X.
+    tampered = first[:20] + ("Y" if first[20] == "X" else "X") + first[21:]
+    assert tampered != first
+    for bad in (tampered,encrypt_local_secret("{}")):
         with pytest.raises(ValueError):
             open_credentials(bad,**scope)
     monkeypatch.setattr(settings,"DATA_ENCRYPTION_KEY","")

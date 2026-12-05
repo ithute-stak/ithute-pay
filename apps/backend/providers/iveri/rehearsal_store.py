@@ -6,7 +6,7 @@ from datetime import datetime
 import httpx
 from sqlalchemy import select
 from database.models import ProviderConfiguration
-from database.models.iveri import IVeriAttempt, IVeriJournalPreparation, IVeriRehearsalRecord
+from database.models.iveri import IVeriAttempt, IVeriJournalPreparation, IVeriRehearsalRecord, IVeriCommandClaim
 from .pricing_store import _draft
 from .journal_preparation import prepare_journal
 from .credential_binding import credential_revision
@@ -40,6 +40,8 @@ def run_prepared_fixture(db, *, merchant_id, application_id, draft_id, now,
     if validated["journal_preparation_id"]!=prep.id:
         raise ValueError("Preparation mismatch")
     attempt=db.get(IVeriAttempt,prep.attempt_id,populate_existing=True)
+    if db.get(IVeriCommandClaim,attempt.id) is not None:
+        raise ValueError("Existing command claim requires reconciliation")
     cfg=db.scalar(select(ProviderConfiguration).where(
         ProviderConfiguration.merchant_id==merchant_id,ProviderConfiguration.application_id==application_id,
         ProviderConfiguration.provider=="iveri",ProviderConfiguration.environment=="sandbox",

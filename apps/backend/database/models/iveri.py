@@ -175,3 +175,19 @@ class IVeriEnvironmentProfile(Base, TimestampMixin):
         CheckConstraint("environment IN ('sandbox','production')",name="ck_iveri_profile_environment"),
         CheckConstraint("version > 0 AND ((state = 'staged' AND ciphertext <> '') OR (state = 'revoked' AND ciphertext = ''))",name="ck_iveri_profile_staged"),
     )
+
+
+class IVeriCommandClaim(Base, TimestampMixin):
+    """Durable one-shot simulated Debit claim. Never a financial dispatch permit."""
+    __tablename__="iveri_command_claims"
+    attempt_id: Mapped[str]=mapped_column(ForeignKey("iveri_attempts.id",ondelete="RESTRICT"),primary_key=True)
+    packet_sha256: Mapped[str]=mapped_column(String(64),nullable=False,unique=True)
+    claim_id: Mapped[str]=mapped_column(String(36),nullable=False,unique=True)
+    source: Mapped[str]=mapped_column(String(24),nullable=False,default="offline_fixture")
+    state: Mapped[str]=mapped_column(String(24),nullable=False,default="claimed")
+    outcome: Mapped[str | None]=mapped_column(String(24),nullable=True)
+    result_code: Mapped[str | None]=mapped_column(String(3),nullable=True)
+    __table_args__=(
+        CheckConstraint("source = 'offline_fixture'",name="ck_iveri_command_claim_source"),
+        CheckConstraint("(state = 'claimed' AND outcome IS NULL AND result_code IS NULL) OR (state = 'observed' AND outcome IS NOT NULL AND outcome IN ('reported_approved','review_required','unknown','correlation_mismatch'))",name="ck_iveri_command_claim_state"),
+    )

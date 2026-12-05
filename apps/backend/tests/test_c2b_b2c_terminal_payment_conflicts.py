@@ -14,7 +14,7 @@ from services.payments import apply_provider_result
 def test_failed_payment_stays_failed_without_ledger_or_event(resource_type, direction):
     db = MagicMock()
     transaction = SimpleNamespace(
-        status="failed", confirmed_at=None, resource_type=resource_type,
+        provider="mpesa", status="failed", confirmed_at=None, resource_type=resource_type,
         direction=direction, provider_transaction_id="original-transaction",
     )
     contradictory = SimpleNamespace(

@@ -31,7 +31,7 @@ def test_timeout_then_late_success_requires_reconciliation():
 
 def test_out_of_order_query_does_not_downgrade_success():
     db = MagicMock()
-    tx = SimpleNamespace(status="succeeded", confirmed_at=object())
+    tx = SimpleNamespace(provider="mpesa", status="succeeded", confirmed_at=object())
     incoming = SimpleNamespace(status="failed")
     apply_provider_result(db, transaction=tx, result=incoming)
     assert tx.status == "succeeded"

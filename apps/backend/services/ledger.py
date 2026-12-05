@@ -6,8 +6,9 @@ from decimal import Decimal, ROUND_HALF_UP
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from database.models import JournalEntry, JournalLine, LedgerAccount, LedgerEntry, PaymentIntent, ProviderTransaction, Settlement, SettlementInstruction
+from database.models import JournalEntry, JournalLine, LedgerAccount, LedgerEntry, PaymentIntent, ProviderTransaction, Reversal, Settlement, SettlementInstruction
 from services.fees import calculate_fee
+from providers.iveri.financial_boundary import reject_iveri_financial_effect, reject_iveri_journal_namespace
 from utils.helpers import public_id
 
 ZERO = Decimal('0.00')
@@ -41,6 +42,24 @@ def ensure_account(db: Session, merchant_id: str, account_key: str, currency: st
 
 
 def post_journal(db: Session, *, merchant_id: str, application_id: str | None, source_type: str, source_id: str, reference: str, description: str, currency: str, lines: list[tuple[str, Decimal, Decimal, str | None]], posting_date: date | None = None) -> JournalEntry:
+    reject_iveri_journal_namespace(source_type, reference)
+    if source_type == 'provider_transaction':
+        transaction = db.get(ProviderTransaction, source_id)
+        if transaction is not None:
+            reject_iveri_financial_effect(transaction.provider)
+    elif source_type == 'reversal':
+        reversal = db.get(Reversal, source_id)
+        if reversal is not None:
+            original = db.get(ProviderTransaction, reversal.provider_transaction_id)
+            if original is not None:
+                reject_iveri_financial_effect(original.provider)
+    elif source_type == 'settlement_instruction':
+        instruction = db.get(SettlementInstruction, source_id)
+        if instruction is not None:
+            reject_iveri_financial_effect(instruction.provider)
+            original = db.get(ProviderTransaction, instruction.source_transaction_id)
+            if original is not None:
+                reject_iveri_financial_effect(original.provider)
     existing = db.scalar(select(JournalEntry).where(JournalEntry.source_type == source_type, JournalEntry.source_id == source_id, JournalEntry.reference == reference))
     if existing: return existing
     debit_total = sum((money(d) for _, d, _, _ in lines), ZERO)
@@ -69,6 +88,7 @@ def _provider_direct_collection(db: Session, transaction: ProviderTransaction) -
 
 
 def book_success(db: Session, transaction: ProviderTransaction) -> JournalEntry | None:
+    reject_iveri_financial_effect(transaction.provider)
     gross = money(transaction.amount); fee = money(calculate_fee(db, transaction)); currency = transaction.currency.upper()
     if _provider_direct_collection(db, transaction):
         if fee <= ZERO: return None
@@ -91,6 +111,10 @@ def book_settlement(db: Session, settlement: Settlement) -> JournalEntry:
 
 
 def book_settlement_instruction(db: Session, settlement: SettlementInstruction) -> JournalEntry:
+    reject_iveri_financial_effect(settlement.provider)
+    original = db.get(ProviderTransaction, settlement.source_transaction_id)
+    if original is not None:
+        reject_iveri_financial_effect(original.provider)
     amount = money(settlement.net_amount)
     return post_journal(db, merchant_id=settlement.merchant_id, application_id=settlement.application_id, source_type='settlement_instruction', source_id=settlement.id, reference=f'settlement_instruction:{settlement.id}', description=f'Automated provider settlement {settlement.public_id}', currency=settlement.currency.upper(), lines=[('merchant_payable', amount, ZERO, f'Pay merchant net amount {settlement.public_id}'), ('provider_clearing', ZERO, amount, f'M-Pesa settlement sent {settlement.public_id}')])
 
@@ -131,6 +155,7 @@ def _gateway_fee_for_transaction(db: Session, transaction: ProviderTransaction) 
 
 
 def book_reversal(db: Session, *, reversal, transaction: ProviderTransaction) -> JournalEntry | None:
+    reject_iveri_financial_effect(transaction.provider)
     from database.config.config import settings
     gross = money(transaction.amount)
     reversal_amount = money(reversal.amount if reversal.amount is not None else gross)
