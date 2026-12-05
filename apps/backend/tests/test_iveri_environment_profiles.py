@@ -289,6 +289,61 @@ def test_staged_profiles(monkeypatch):
         legacy={**data,"expected_version":1,"authentication":"legacy","digest_secret":None}
         assert client.put(test,json=legacy).status_code==200
         assert client.post(token_url,json=token_request).status_code==409
+        # Fixed certification Debit is distinct from tokenization, uses an
+        # explicit gate and leaves a durable claim before any external call.
+        from providers.iveri import sandbox_debit_test
+        debit_url=test+"/debit-certification-test"
+        debit_input={"expected_version":2,"expiry":token_request["expiry"],
+            "confirm_test_application":True,"confirm_legacy_authentication":True,
+            "confirm_test_instrument":True,"confirm_lsl_test_debit":True}
+        debit_calls=[]
+        def fake_debit(cfg,**kwargs):
+            debit_calls.append(kwargs)
+            with Session(engine) as verify:
+                claim=verify.scalar(select(AuditLog).where(AuditLog.merchant_id==mid,
+                    AuditLog.action=="iveri.sandbox_debit_certification.attempt"))
+                assert claim.metadata_json["outcome"]=="started"
+                assert claim.metadata_json["reference"]==kwargs["reference"]
+                assert claim.metadata_json["trace"]==kwargs["trace"]
+            return sandbox_debit_test.TestDebitEvidence("reported_test_approval",200,"0")
+        monkeypatch.setattr(sandbox_debit_test,"execute_confirmed_test",fake_debit)
+        monkeypatch.setattr(settings,"IVERI_SANDBOX_DEBIT_TEST_ENABLED",False)
+        assert client.get(debit_url).json()["attempt"] is None
+        assert client.post(debit_url,json=debit_input).status_code==409
+        monkeypatch.setattr(settings,"IVERI_SANDBOX_DEBIT_TEST_ENABLED",True)
+        actor.role="developer"
+        assert client.post(debit_url,json=debit_input).status_code==403
+        actor.role="platform_admin"
+        assert client.post(live+"/debit-certification-test",json=debit_input).status_code==409
+        assert client.post(path(aid,"sandbox",oid)+"/debit-certification-test",json=debit_input).status_code==404
+        assert client.post(debit_url,json={**debit_input,"expected_version":1}).status_code==409
+        for invalid in ({"amount_minor":200},{"pan":"private-fixture"},{"confirm_lsl_test_debit":False}):
+            assert client.post(debit_url,json={**debit_input,**invalid}).status_code==422
+        assert not debit_calls
+        debit_response=client.post(debit_url,json=debit_input)
+        assert debit_response.status_code==200,debit_response.text
+        debit_report=debit_response.json()
+        assert debit_report["outcome"]=="reported_test_approval" and debit_report["amount_minor"]==100
+        assert all(debit_report[k] is False for k in ("payment_verified","provider_certified",
+            "execution_authorized","retry_authorized","posting_enabled","live_enabled"))
+        assert debit_response.headers["cache-control"]=="no-store"
+        assert client.get(debit_url).json()["attempt"]==debit_report
+        assert client.post(debit_url,json=debit_input).status_code==409
+        assert len(debit_calls)==1
+        with Session(engine) as db:
+            debit_claim=db.get(AuditLog,debit_report["audit_id"])
+            assert debit_claim.metadata_json["outcome"]=="reported_test_approval"
+            assert len(debit_claim.metadata_json["packet_sha256"])==64
+            assert data["certificate_id"] not in str(debit_claim.metadata_json)
+            assert tokenization._TEST_PAN not in str(debit_claim.metadata_json)
+            # Simulate an interrupted observation: even the started state is
+            # visible for reconciliation and cannot be sent again.
+            debit_claim.metadata_json={**debit_claim.metadata_json,"outcome":"started"}
+            db.commit()
+        assert client.get(debit_url).json()["attempt"]["outcome"]=="started"
+        assert client.post(debit_url,json=debit_input).status_code==409
+        assert len(debit_calls)==1
+        monkeypatch.setattr(settings,"IVERI_SANDBOX_DEBIT_TEST_ENABLED",False)
         token_request["expected_version"]=2
         response=client.post(token_url,json=token_request)
         assert response.status_code==200,response.text
