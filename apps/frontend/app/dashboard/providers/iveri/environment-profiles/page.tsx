@@ -278,17 +278,17 @@ function EnvironmentPanel({ environment }: { environment: Environment }) {
     if((summary.state==="staged" || environment==="production")&&!window.confirm(environment==="production"?"Store or replace the entire inactive production profile? Omitted optional settings will be cleared. This does not enable payments.":"Replace this entire staged profile? Re-enter all required credentials; omitted optional settings will be cleared."))return;
     void run("save",new FormData(event.currentTarget));
   }
-  return <section className="rounded-2xl border border-border bg-card p-5 space-y-4">
+  return <section aria-label={environment==="sandbox"?"Sandbox configuration":"Production configuration"} className="rounded-2xl border border-border bg-card p-5 space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="text-lg font-semibold">{environment==="sandbox"?"Sandbox / Test":"Production / Live"}</h2>
       <span className="rounded-lg border border-border px-3 py-1 text-xs font-semibold">Dispatch locked</span>
     </div>
     <div className="grid gap-3 md:grid-cols-2">
-      <label className="text-sm font-medium">Merchant<select className={field} value={merchant} disabled={busy||scopeLoading||scopeError} onChange={e=>{setMerchant(e.target.value);setApplication("");clearScope();}}>
+      <label className="text-sm font-medium">Merchant<select aria-label="Merchant" className={field} value={merchant} disabled={busy||scopeLoading||scopeError} onChange={e=>{setMerchant(e.target.value);setApplication("");clearScope();}}>
         <option value="">Choose active merchant</option>
         {merchants.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
       </select></label>
-      <label className="text-sm font-medium">Internal {environment==="sandbox"?"test":"live"} application<select className={field} value={application} disabled={busy||scopeLoading||scopeError||!merchant} onChange={e=>{setApplication(e.target.value);clearScope();}}>
+      <label className="text-sm font-medium">Internal {environment==="sandbox"?"test":"live"} application<select aria-label={environment==="sandbox"?"Internal test application":"Internal live application"} className={field} value={application} disabled={busy||scopeLoading||scopeError||!merchant} onChange={e=>{setApplication(e.target.value);clearScope();}}>
         <option value="">Choose {environment==="sandbox"?"test":"live"} application</option>
         {applications.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
       </select></label>
