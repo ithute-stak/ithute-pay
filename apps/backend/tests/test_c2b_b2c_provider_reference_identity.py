@@ -16,7 +16,7 @@ from services.payments import apply_provider_result
 def test_conflicting_provider_reference_rejected_before_posting(resource_type, direction, state):
     db = MagicMock()
     tx = SimpleNamespace(
-        resource_type=resource_type, direction=direction, status=state,
+        provider="mpesa", resource_type=resource_type, direction=direction, status=state,
         confirmed_at=None, provider_transaction_id="original-provider-id",
         conversation_id=None, reversed=False,
     )
@@ -43,7 +43,7 @@ def test_conflicting_provider_reference_rejected_before_posting(resource_type, d
 def test_matching_or_omitted_provider_reference_still_accepted(resource_type, reported):
     db = MagicMock()
     tx = SimpleNamespace(
-        resource_type=resource_type, status="processing",
+        provider="mpesa", resource_type=resource_type, status="processing",
         confirmed_at=None, provider_transaction_id="original-provider-id",
         conversation_id=None, reversed=False,
     )
@@ -62,7 +62,7 @@ def test_matching_or_omitted_provider_reference_still_accepted(resource_type, re
 def test_first_provider_reference_can_be_recorded():
     db = MagicMock()
     tx = SimpleNamespace(
-        resource_type="payout", status="processing",
+        provider="mpesa", resource_type="payout", status="processing",
         confirmed_at=None, provider_transaction_id=None,
         conversation_id=None, reversed=False,
     )
