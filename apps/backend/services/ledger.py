@@ -6,7 +6,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from database.models import JournalEntry, JournalLine, LedgerAccount, LedgerEntry, PaymentIntent, ProviderTransaction, Settlement, SettlementInstruction
+from database.models import JournalEntry, JournalLine, LedgerAccount, LedgerEntry, PaymentIntent, ProviderTransaction, Reversal, Settlement, SettlementInstruction
 from services.fees import calculate_fee
 from providers.iveri.financial_boundary import reject_iveri_financial_effect, reject_iveri_journal_namespace
 from utils.helpers import public_id
@@ -47,6 +47,12 @@ def post_journal(db: Session, *, merchant_id: str, application_id: str | None, s
         transaction = db.get(ProviderTransaction, source_id)
         if transaction is not None:
             reject_iveri_financial_effect(transaction.provider)
+    elif source_type == 'reversal':
+        reversal = db.get(Reversal, source_id)
+        if reversal is not None:
+            original = db.get(ProviderTransaction, reversal.provider_transaction_id)
+            if original is not None:
+                reject_iveri_financial_effect(original.provider)
     elif source_type == 'settlement_instruction':
         instruction = db.get(SettlementInstruction, source_id)
         if instruction is not None:
