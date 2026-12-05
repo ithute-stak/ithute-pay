@@ -7,7 +7,7 @@ posting is performed by this service. All callers own their transactions.
 from datetime import date,timedelta
 import re
 from sqlalchemy import select
-from database.models import CardConsent,PaymentToken,CardInstallment
+from database.models import CardConsent,PaymentToken
 from providers.iveri import environment_profiles as profiles
 from providers.iveri.credential_binding import credential_revision
 from . import iveri_sandbox_tokens as vault
