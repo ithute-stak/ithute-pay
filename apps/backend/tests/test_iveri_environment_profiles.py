@@ -472,26 +472,26 @@ def test_staged_profiles(monkeypatch):
                 db.commit()
                 return result
         evidence=record_statement(statement)
-        request={k:v for k,v in preview.items() if k!="outstanding_minor"}
-        request.update(loan_reference=loan,expected_snapshot_version=1,
+        stored_request={k:v for k,v in preview.items() if k!="outstanding_minor"}
+        stored_request.update(loan_reference=loan,expected_snapshot_version=1,
             expected_snapshot_fingerprint=evidence["fingerprint"])
         actor.role="developer"
-        assert client.post(stored_url,json=request).status_code==403
+        assert client.post(stored_url,json=stored_request).status_code==403
         actor.role="platform_admin"
-        assert client.post(stored_url.replace(test,live,1),json=request).status_code==409
-        assert client.post(stored_url.replace(test,path(aid,"sandbox",oid),1),json=request).status_code==404
+        assert client.post(stored_url.replace(test,live,1),json=stored_request).status_code==409
+        assert client.post(stored_url.replace(test,path(aid,"sandbox",oid),1),json=stored_request).status_code==404
         for changes in ({"expected_snapshot_fingerprint":"0"*64},{"expected_snapshot_version":2},
                 {"expected_version":1},{"expected_profile_version":1},{"loan_reference":str(uuid4())}):
-            assert client.post(stored_url,json={**request,**changes}).status_code==409
+            assert client.post(stored_url,json={**stored_request,**changes}).status_code==409
         for changes in ({"outstanding_minor":99999},{"expected_snapshot_version":True},
                 {"expected_snapshot_fingerprint":"invalid"},{"assume_partial_permission":"true"},
                 {"confirm_synthetic_only":False}):
-            assert client.post(stored_url,json={**request,**changes}).status_code==422
-        response=client.post(stored_url,json=request)
+            assert client.post(stored_url,json={**stored_request,**changes}).status_code==422
+        response=client.post(stored_url,json=stored_request)
         assert response.status_code==200,response.text
         assert response.json()["outcome"]=="amount_change_requires_permission"
         assert response.json()["proposed_minor"]==0
-        permitted_request={**request,"assume_partial_permission":True}
+        permitted_request={**stored_request,"assume_partial_permission":True}
         response=client.post(stored_url,json=permitted_request)
         assert response.status_code==200,response.text
         result=response.json()
