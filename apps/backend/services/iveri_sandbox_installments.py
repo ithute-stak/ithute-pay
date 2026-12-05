@@ -163,6 +163,53 @@ def preview_repayment(db, *, merchant_id,application_id,mandate_id,installment_i
         "debt_verified":False,"partial_permission_verified":False,"reservation_created":False}
 
 
+def preview_stored_repayment(db, *, merchant_id,application_id,mandate_id,installment_id,
+                             expected_profile_version,expected_mandate_version,expected_version,today,
+                             loan_reference,expected_snapshot_version,expected_snapshot_fingerprint,
+                             requested_minor,assume_partial_permission,confirm_synthetic_only):
+    """Read-only calculation bound to the latest scoped test lender revision.
+
+    All debt amounts come from the stored assertion. No claim of independently
+    verified debt, actual consent, available funds or payment authority.
+    """
+    from database.models.collection import LoanRepaymentHold
+    from services.lender_repayment_snapshots import _latest
+    from providers.iveri.collection_planner import bounded_collection_amount
+    if (confirm_synthetic_only is not True or type(expected_snapshot_version) is not int
+            or expected_snapshot_version<1):
+        raise ValueError("Explicit current synthetic revision required")
+    # Existing profile scope takes the application lock before customer/token
+    # and mandate locks, serializing with lender revision submission.
+    item,limit=_eligible_due(db,merchant_id=merchant_id,application_id=application_id,
+        mandate_id=mandate_id,installment_id=installment_id,expected_profile_version=expected_profile_version,
+        expected_mandate_version=expected_mandate_version,expected_version=expected_version,today=today)
+    customer_id=db.scalar(select(PaymentToken.customer_id).join(CardConsent,
+        CardConsent.token_id==PaymentToken.id).where(CardConsent.id==item.consent_id,
+        PaymentToken.application_id==application_id))
+    snapshot=_latest(db,application_id,loan_reference)
+    if (snapshot is None or snapshot.version!=expected_snapshot_version
+            or snapshot.fingerprint!=expected_snapshot_fingerprint
+            or snapshot.customer_id!=customer_id or snapshot.installment_reference!=item.id
+            or snapshot.as_of!=today or snapshot.due_on!=today or snapshot.currency!="LSL"):
+        raise ValueError("Current matching lender assertion required")
+    if db.scalar(select(LoanRepaymentHold.id).where(LoanRepaymentHold.application_id==application_id,
+            LoanRepaymentHold.loan_reference==loan_reference)) is not None:
+        raise ValueError("Existing loan hold requires reconciliation")
+    outcome,amount=bounded_collection_amount(requested_minor=requested_minor,
+        outstanding_minor=snapshot.outstanding_minor,
+        installment_remaining_minor=min(item.amount_minor,snapshot.installment_remaining_minor),
+        mandate_remaining_minor=limit,transaction_limit_minor=limit,
+        partial_amount_allowed=assume_partial_permission)
+    return {**_payload(item),"outcome":outcome,"source":"authenticated_test_application_assertion",
+        "snapshot_id":snapshot.id,"snapshot_version":snapshot.version,"snapshot_fingerprint":snapshot.fingerprint,
+        "as_of":snapshot.as_of.isoformat(),"requested_minor":requested_minor,
+        "outstanding_minor":snapshot.outstanding_minor,"installment_remaining_minor":snapshot.installment_remaining_minor,
+        "effective_limit_minor":limit,"proposed_minor":amount,
+        "hypothetical_remaining_minor":snapshot.outstanding_minor-amount,
+        "assumed_partial_permission":assume_partial_permission,"debt_verified":False,
+        "partial_permission_verified":False,"reservation_created":False}
+
+
 def cancel_installment(db, *, merchant_id,application_id,mandate_id,installment_id,expected_version):
     # Local cancellation remains possible after token/profile/customer deactivation.
     if type(expected_version) is not int or expected_version<0:
