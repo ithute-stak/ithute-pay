@@ -1,4 +1,4 @@
-"""Internal test token registry; no raw PAN or CVV fields."""
+"""Isolated test token registry; no raw PAN or CVV fields."""
 from sqlalchemy import CheckConstraint, ForeignKeyConstraint, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from database.base import Base, TimestampMixin, uuid_str
@@ -20,5 +20,5 @@ class PaymentToken(Base, TimestampMixin):
         ForeignKeyConstraint(["customer_id","application_id"],["payment_customers.id","payment_customers.application_id"],name="fk_payment_token_customer_scope",ondelete="RESTRICT"),
         UniqueConstraint("application_id","provider_fingerprint",name="uq_payment_token_provider_identity"),
         CheckConstraint("provider = 'iveri' AND version >= 0",name="ck_payment_token_provider"),
-        CheckConstraint("(state = 'fixture' AND ciphertext IS NOT NULL) OR (state = 'revoked' AND ciphertext IS NULL)",name="ck_payment_token_state"),
+        CheckConstraint("(state IN ('fixture','sandbox_test') AND ciphertext IS NOT NULL) OR (state = 'revoked' AND ciphertext IS NULL)",name="ck_payment_token_state"),
     )
