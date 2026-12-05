@@ -57,6 +57,43 @@ function validRepaymentPreview(value:unknown,m:SandboxMandate,i:SandboxInstallme
   const proposed=outcome==="amount_prepared"?cap:0;
   return d.outcome===outcome&&d.proposed_minor===proposed&&d.hypothetical_remaining_minor===debt-proposed;
 }
+type DebitAttempt={schema_version:1;source:"fixed_instrument_certification_test";environment:"sandbox";
+  audit_id:string;profile_version:number;reference:string;trace:string;amount_minor:100;currency:"LSL";
+  outcome:"started"|"reported_test_approval"|"review_required"|"http_review_required"|"response_review_required"|"transport_unavailable";
+  http_status:number|null;provider_code:string|null;observed_at:string|null;
+  payment_verified:false;provider_certified:false;execution_authorized:false;retry_authorized:false;posting_enabled:false;live_enabled:false};
+type DebitStatus={environment:"sandbox";enabled:boolean;attempt:DebitAttempt|null;retry_authorized:false;posting_enabled:false;live_enabled:false};
+function validDebitAttempt(value:unknown):value is DebitAttempt{
+  if(!value||typeof value!=="object")return false;
+  const d=value as DebitAttempt;
+  return d.schema_version===1&&d.source==="fixed_instrument_certification_test"&&d.environment==="sandbox"&&
+    typeof d.audit_id==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(d.audit_id)&&
+    Number.isSafeInteger(d.profile_version)&&d.profile_version>0&&
+    typeof d.reference==="string"&&/^cert-debit-[0-9a-f]{32}$/.test(d.reference)&&
+    typeof d.trace==="string"&&/^cert-trace-[0-9a-f]{32}$/.test(d.trace)&&
+    d.amount_minor===100&&d.currency==="LSL"&&
+    ["started","reported_test_approval","review_required","http_review_required","response_review_required","transport_unavailable"].includes(d.outcome)&&
+    (d.http_status===null||(Number.isInteger(d.http_status)&&d.http_status>=200&&d.http_status<=599))&&
+    (d.provider_code===null||(typeof d.provider_code==="string"&&/^[0-9]{1,3}$/.test(d.provider_code)))&&
+    (d.outcome==="started"?(d.observed_at===null&&d.http_status===null&&d.provider_code===null):
+      typeof d.observed_at==="string"&&Number.isFinite(Date.parse(d.observed_at)))&&
+    (d.outcome!=="reported_test_approval"||(d.http_status===200&&d.provider_code==="0"))&&
+    [d.payment_verified,d.provider_certified,d.execution_authorized,d.retry_authorized,d.posting_enabled,d.live_enabled].every(v=>v===false);
+}
+function validDebitStatus(value:unknown):value is DebitStatus{
+  if(!value||typeof value!=="object")return false;
+  const d=value as DebitStatus;
+  return d.environment==="sandbox"&&typeof d.enabled==="boolean"&&
+    (d.attempt===null||validDebitAttempt(d.attempt))&&
+    [d.retry_authorized,d.posting_enabled,d.live_enabled].every(v=>v===false);
+}
+const debitConfirmations=[
+  {key:"confirm_test_application",label:"Nedbank approved this Test application"},
+  {key:"confirm_legacy_authentication",label:"Nedbank approved legacy certificate authentication"},
+  {key:"confirm_test_instrument",label:"Nedbank approved the fixed synthetic test instrument and expiry"},
+  {key:"confirm_lsl_test_debit",label:"Nedbank approved a M1.00 LSL Test Debit"}
+] as const;
+const emptyDebitConfirmations={confirm_test_application:false,confirm_legacy_authentication:false,confirm_test_instrument:false,confirm_lsl_test_debit:false};
 const emptyMandate={token_id:"",reference:"",maximum_minor:"",starts_on:"",ends_on:"",frequency:"once" as "once"|"monthly"};
 type Summary = {
   assessment_schema: 1; activation_decision: "no_go"; sandbox_tokenization_enabled?: boolean;
@@ -181,6 +218,10 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   const [rehearsal,setRehearsal] = useState<RehearsalResult|null>(null);
   const [gatewayReference,setGatewayReference] = useState("");
   const [gatewayEvidence,setGatewayEvidence] = useState<{outcome:string;http_status:number|null;audit_id:string}|null>(null);
+  const [debitStatus,setDebitStatus]=useState<DebitStatus|null>(null);
+  const [debitExpiry,setDebitExpiry]=useState("");
+  const [debitConfirmed,setDebitConfirmed]=useState(emptyDebitConfirmations);
+  function resetDebit(){setDebitStatus(null);setDebitExpiry("");setDebitConfirmed(emptyDebitConfirmations);}
   const [tokenExpiry,setTokenExpiry] = useState("");
   const [retainToken,setRetainToken] = useState(false);
   const [mandates,setMandates]=useState<SandboxMandate[]|null>(null);
@@ -229,11 +270,11 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     setReporting(false);
   }
   function clearScope() {
-    setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null); setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
+    resetDebit(); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null); setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
   }
   async function run(action: "load" | "save" | "revoke", values?: FormData) {
     if (!scoped || inFlight.current || (action !== "load" && !summary)) return;
-    inFlight.current=true; setBusy(true); setMessage(""); setRehearsal(null); setGatewayReference(""); setGatewayEvidence(null); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null);
+    inFlight.current=true; setBusy(true); resetDebit(); setMessage(""); setRehearsal(null); setGatewayReference(""); setGatewayEvidence(null); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null);
     const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
       "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/"+environment;
     try {
@@ -277,6 +318,36 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     } finally {
       clearForm();setBusy(false);inFlight.current=false;
     }
+  }
+  const debitReady=environment==="sandbox"&&scoped&&summary?.configuration_valid===true&&summary.state==="staged"&&
+    summary.authentication==="legacy"&&summary.currency==="LSL"&&summary.products.includes("collections")&&
+    summary.limit_configured&&debitStatus?.enabled===true&&debitStatus.attempt===null;
+  async function manageDebitCertification(action:"load"|"run"){
+    if(environment!=="sandbox"||!scoped||inFlight.current)return;
+    if(action==="run"&&(!debitReady||!summary||!/^(0[1-9]|1[0-2])[0-9]{2}$/.test(debitExpiry)||
+      !debitConfirmations.every(c=>debitConfirmed[c.key]===true)))return;
+    if(action==="run"&&!window.confirm("Submit exactly one M1.00 Test Debit using the fixed Nedbank-approved synthetic instrument? This is a real sandbox network request. No retries, live payment or ledger posting are permitted."))return;
+    const expectedVersion=summary?.version;
+    inFlight.current=true;setBusy(true);setMessage("");setDebitStatus(null);
+    try{
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant)+
+        "/applications/"+encodeURIComponent(application)+"/environment-profiles/sandbox/debit-certification-test";
+      const response=await fetch(url,{method:action==="load"?"GET":"POST",credentials:"include",cache:"no-store",
+        headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},
+        body:action==="run"?JSON.stringify({expected_version:expectedVersion,expiry:debitExpiry,...debitConfirmed}):undefined});
+      if(!response.ok)throw new Error("Unavailable");
+      const d:unknown=await response.json();
+      if(action==="load"){
+        if(!validDebitStatus(d))throw new Error("Invalid certification status");
+        setDebitStatus(d);
+        setMessage("Certification attempt status loaded. No transaction submitted.");
+      }else{
+        if(!validDebitAttempt(d)||d.profile_version!==expectedVersion||d.outcome==="started")throw new Error("Invalid certification evidence");
+        setDebitStatus({environment:"sandbox",enabled:false,attempt:d,retry_authorized:false,posting_enabled:false,live_enabled:false});
+        setMessage("Test Debit outcome recorded. Review and reconcile this attempt; no payment verified.");
+      }
+    }catch{setMessage("Certification status or outcome unavailable. Reload attempt history before proceeding. Never replay an uncertain debit.");}
+    finally{setDebitExpiry("");setDebitConfirmed(emptyDebitConfirmations);setBusy(false);inFlight.current=false;}
   }
   async function testTokenization(){
     if(environment!=="sandbox"||!summary?.configuration_valid||summary.state!=="staged"||
@@ -654,6 +725,24 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     {environment==="sandbox"&&<>
     <div role="tabpanel" id={tabId+"-panel-tests"} aria-labelledby={tabId+"-tab-tests"} hidden={section!=="tests"}>
       <div className="space-y-4">
+    <section className="rounded-xl border border-border p-4 space-y-3" aria-label="Nedbank Debit certification">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">Nedbank Debit certification</h3>
+        <span className="rounded-lg border border-border px-2 py-1 text-xs font-semibold">{debitStatus?.attempt?"Attempt recorded — no replay":debitStatus?.enabled===true?"Certification server opt-in enabled":debitStatus?"Certification gate locked":"Load certification status"}</span>
+      </div>
+      <p className="text-sm text-muted-foreground">One fixed M1.00 LSL Test Debit for a bank-approved synthetic instrument. Not a customer collection. A committed attempt prevents replay even when the outcome is uncertain. Bank certification, payment verification and posting remain unverified or disabled.</p>
+      <button type="button" className={button} disabled={busy||!scoped} onClick={()=>void manageDebitCertification("load")}>Load Debit certification status</button>
+      {debitStatus?.attempt?<div role="status" className="rounded-lg border border-border p-3 space-y-2 text-sm">
+        <p className="font-semibold">{debitStatus.attempt.outcome==="started"?"Interrupted or in progress — reconciliation required":debitStatus.attempt.outcome.replaceAll("_"," ")}</p>
+        <p>M1.00 LSL · Profile version {debitStatus.attempt.profile_version}{debitStatus.attempt.http_status!==null?" · HTTP "+debitStatus.attempt.http_status:""}{debitStatus.attempt.provider_code!==null?" · Provider code "+debitStatus.attempt.provider_code:""}</p>
+        <dl className="grid gap-2 sm:grid-cols-2 text-xs"><div><dt>Reference</dt><dd className="break-all font-mono">{debitStatus.attempt.reference}</dd></div><div><dt>Trace</dt><dd className="break-all font-mono">{debitStatus.attempt.trace}</dd></div><div><dt>Audit ID</dt><dd className="break-all">{debitStatus.attempt.audit_id}</dd></div><div><dt>Observed</dt><dd>{debitStatus.attempt.observed_at?new Date(debitStatus.attempt.observed_at).toLocaleString():"Not yet observed"}</dd></div></dl>
+        <p>Manual reconciliation required. No retry, payment verification or financial posting authorized.</p>
+      </div>:<>
+        <label className="block max-w-xs text-sm font-medium">Certification test expiry (MMYY)<input aria-label="Certification test expiry" className={field} value={debitExpiry} maxLength={4} inputMode="numeric" autoComplete="off" disabled={busy||!debitReady} onChange={e=>{setDebitExpiry(e.target.value);setDebitConfirmed(emptyDebitConfirmations);}}/></label>
+        <div className="grid gap-2 sm:grid-cols-2">{debitConfirmations.map(c=><label key={c.key} className="flex items-start gap-2 text-sm"><input type="checkbox" checked={debitConfirmed[c.key]} disabled={busy||!debitReady} onChange={e=>setDebitConfirmed(previous=>({...previous,[c.key]:e.target.checked}))}/>{c.label}</label>)}</div>
+      </>}
+      <button type="button" className={primaryButton} disabled={busy||!debitReady||!/^(0[1-9]|1[0-2])[0-9]{2}$/.test(debitExpiry)||!debitConfirmations.every(c=>debitConfirmed[c.key])} onClick={()=>void manageDebitCertification("run")}>Run approved M1.00 Test Debit</button>
+    </section>
     {environment==="sandbox"&&<section className="rounded-xl border border-border p-4 space-y-3" aria-label="Bank-approved sandbox tokenization">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold">Bank-approved PANToken test</h3>
