@@ -135,7 +135,9 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   const [gatewayReference,setGatewayReference] = useState("");
   const [gatewayEvidence,setGatewayEvidence] = useState<{outcome:string;http_status:number|null;audit_id:string}|null>(null);
   const [tokenExpiry,setTokenExpiry] = useState("");
-  const [tokenEvidence,setTokenEvidence] = useState<{outcome:string;http_status:number|null;audit_id:string;observed_at:string}|null>(null);
+  const [retainToken,setRetainToken] = useState(false);
+  const [storedTokens,setStoredTokens] = useState<{id:string;state:"sandbox_test";version:number;payment_enabled:false}[]|null>(null);
+  const [tokenEvidence,setTokenEvidence] = useState<{outcome:string;http_status:number|null;audit_id:string;observed_at:string;token_retained:boolean;retention_status:string}|null>(null);
   const [suite,setSuite] = useState<SuiteReport|null>(null);
   const [history,setHistory] = useState<SuiteHistoryRow[]|null>(null);
   const [busy,setLocalBusy] = useState(false);
@@ -166,11 +168,11 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     setReporting(false);
   }
   function clearScope() {
-    setTokenExpiry(""); setTokenEvidence(null); setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
+    setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); setTokenEvidence(null); setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
   }
   async function run(action: "load" | "save" | "revoke", values?: FormData) {
     if (!scoped || inFlight.current || (action !== "load" && !summary)) return;
-    inFlight.current=true; setBusy(true); setMessage(""); setRehearsal(null); setGatewayReference(""); setGatewayEvidence(null); setTokenExpiry(""); setTokenEvidence(null);
+    inFlight.current=true; setBusy(true); setMessage(""); setRehearsal(null); setGatewayReference(""); setGatewayEvidence(null); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); setTokenEvidence(null);
     const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
       "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/"+environment;
     try {
@@ -219,7 +221,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     if(environment!=="sandbox"||!summary?.configuration_valid||summary.state!=="staged"||
        summary.authentication!=="legacy"||summary.sandbox_tokenization_enabled!==true||!scoped||
        inFlight.current||!/^(0[1-9]|1[0-2])[0-9]{2}$/.test(tokenExpiry))return;
-    if(!window.confirm("Confirm Nedbank has approved this test application, legacy authentication and the fixed documented test instrument with this expiry. Request one sandbox PANToken? No customer card or financial transaction will be submitted."))return;
+    if(!window.confirm("Confirm Nedbank has approved this test application, legacy authentication and the fixed documented test instrument with this expiry. Request one sandbox PANToken? No customer card or financial transaction will be submitted."+ (retainToken?" Retain a successful test token in the encrypted, non-executable test vault?":" Discard the returned token?")))return;
     inFlight.current=true;setBusy(true);setTokenEvidence(null);setMessage("");
     try{
       const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant)+
@@ -227,7 +229,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
       const response=await fetch(url,{method:"POST",credentials:"include",cache:"no-store",
         headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},
         body:JSON.stringify({expected_version:summary.version,expiry:tokenExpiry,
-          confirm_acquirer_test_application:true,confirm_legacy_authentication:true,confirm_acquirer_test_instrument:true})});
+          confirm_acquirer_test_application:true,confirm_legacy_authentication:true,confirm_acquirer_test_instrument:true,retain_test_token:retainToken})});
       if(!response.ok){setMessage(response.status===429?"Tokenization cooldown. Review the previous attempt before retrying.":"Sandbox tokenization rejected. Check the server gate, current profile and bank approval.");return;}
       const d=await response.json();
       if(!d||d.schema_version!==1||d.source!=="sandbox_tokenization_test"||d.environment!=="sandbox"||
@@ -235,13 +237,45 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
           !["reported_test_token","review_required","correlation_mismatch","http_review_required","response_review_required","transport_unavailable"].includes(d.outcome)||
           d.token_reported!==(d.outcome==="reported_test_token")||(d.token_reported&&d.http_status!==200)||
           !(d.http_status===null||(Number.isInteger(d.http_status)&&d.http_status>=200&&d.http_status<=599))||
-          !["token_retained","authentication_verified","provider_certified","payment_authorized","execution_authorized","dispatch_enabled","posting_enabled","live_enabled"].every(k=>d[k]===false)||
+          typeof d.token_retained!=="boolean"||!["not_requested","not_reported","retained","review_required"].includes(d.retention_status)||
+          d.token_retained!==(d.retention_status==="retained")||(d.token_retained&&(!retainToken||!d.token_reported||typeof d.retained_token_id!=="string"))||(!d.token_retained&&d.retained_token_id!==null)||
+          !["authentication_verified","provider_certified","payment_authorized","execution_authorized","dispatch_enabled","posting_enabled","live_enabled"].every(k=>d[k]===false)||
           typeof d.audit_id!=="string"||typeof d.observed_at!=="string"||!Number.isFinite(Date.parse(d.observed_at))){
         setMessage("Unexpected tokenization evidence. Review the audit record before retrying.");return;
       }
-      setTokenEvidence({outcome:d.outcome,http_status:d.http_status,audit_id:d.audit_id,observed_at:d.observed_at});
-      setMessage("Sandbox tokenization evidence recorded. No reusable token retained or payment authorized.");
+      setTokenEvidence({outcome:d.outcome,http_status:d.http_status,audit_id:d.audit_id,observed_at:d.observed_at,token_retained:d.token_retained,retention_status:d.retention_status});
+      setStoredTokens(null);
+      setMessage(d.token_retained?"Encrypted sandbox test token retained. No payment authorized.":d.retention_status==="review_required"?"Token retention requires review. No token retained by this attempt.":"Sandbox tokenization evidence recorded. No token retained or payment authorized.");
     }catch{setMessage("Tokenization outcome unavailable. Review the audit record before retrying.");}
+    finally{setBusy(false);inFlight.current=false;}
+  }
+  async function manageStoredTokens(token?:{id:string;version:number}){
+    if(environment!=="sandbox"||!scoped||inFlight.current)return;
+    if(token&&!window.confirm("Revoke this local sandbox token and erase its encrypted payload? This does not revoke anything at the bank."))return;
+    inFlight.current=true;setBusy(true);setMessage("");
+    try{
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant)+
+        "/applications/"+encodeURIComponent(application)+"/environment-profiles/sandbox/sandbox-tokens";
+      if(token){
+        const revoked=await fetch(url+"/"+encodeURIComponent(token.id)+"/revoke",{method:"POST",credentials:"include",cache:"no-store",
+          headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},body:JSON.stringify({expected_version:token.version})});
+        if(!revoked.ok)throw new Error("Revocation rejected");
+        const d=await revoked.json();
+        if(d.id!==token.id||d.state!=="revoked"||d.version!==token.version+1||d.payment_enabled!==false)throw new Error("Unexpected revocation result");
+        setTokenEvidence(null);
+      }
+      const response=await fetch(url,{credentials:"include",cache:"no-store"});
+      if(!response.ok)throw new Error("List rejected");
+      const d=await response.json();
+      if(d.environment!=="sandbox"||d.payment_enabled!==false||d.dispatch_enabled!==false||
+         !Array.isArray(d.tokens)||d.tokens.length>100||!d.tokens.every((t:unknown)=>{
+           if(!t||typeof t!=="object")return false;
+           const row=t as Record<string,unknown>;
+           return typeof row.id==="string"&&row.state==="sandbox_test"&&typeof row.version==="number"&&Number.isSafeInteger(row.version)&&row.version>=0&&row.payment_enabled===false;
+         }))throw new Error("Unexpected list");
+      setStoredTokens(d.tokens.map((t:{id:string;state:"sandbox_test";version:number;payment_enabled:false})=>({id:t.id,state:t.state,version:t.version,payment_enabled:false})));
+      setMessage(token?"Local sandbox token revoked. No provider-side revocation performed.":"Retained sandbox token metadata loaded.");
+    }catch{setStoredTokens(null);setMessage("Sandbox token operation could not be verified. Reload stored tokens before retrying.");}
     finally{setBusy(false);inFlight.current=false;}
   }
   async function testTransport(){
@@ -445,14 +479,21 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
         <h3 className="font-semibold">Bank-approved PANToken test</h3>
         <span className="rounded-lg border border-border px-2 py-1 text-xs font-semibold">{summary?.sandbox_tokenization_enabled===true?"Server opt-in enabled":"Server gate locked"}</span>
       </div>
-      <p className="text-sm text-muted-foreground">One real sandbox tokenization request for a fixed documented test instrument only. Requires a current legacy profile and explicit Nedbank approval of that instrument. No customer card numbers, payments or reusable token storage.</p>
+      <p className="text-sm text-muted-foreground">One real sandbox tokenization request for a fixed documented test instrument only. Requires a current legacy profile and explicit Nedbank approval of that instrument. No customer card numbers or payments. Optional encrypted retention is limited to the dedicated synthetic test customer.</p>
       <label className="block max-w-xs text-sm font-medium">Approved test expiry (MMYY)<input aria-label="Approved test expiry" className={field} value={tokenExpiry} maxLength={4} inputMode="numeric" autoComplete="off" disabled={busy||!scoped||!summary?.configuration_valid||summary.authentication!=="legacy"||summary.sandbox_tokenization_enabled!==true} onChange={e=>{setTokenExpiry(e.target.value);setTokenEvidence(null);}}/></label>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={retainToken} disabled={busy||summary?.sandbox_tokenization_enabled!==true} onChange={e=>{setRetainToken(e.target.checked);setTokenEvidence(null);}}/> Retain successful test token in encrypted storage</label>
       <button type="button" className={primaryButton} disabled={busy||!scoped||!summary?.configuration_valid||summary.state!=="staged"||summary.authentication!=="legacy"||summary.sandbox_tokenization_enabled!==true||!/^(0[1-9]|1[0-2])[0-9]{2}$/.test(tokenExpiry)} onClick={()=>void testTokenization()}>Run approved PANToken test</button>
       {tokenEvidence&&<div role="status" className="rounded-lg border border-border p-3 space-y-1 text-sm">
         <p className="font-semibold">{tokenEvidence.outcome.replaceAll("_"," ")}{tokenEvidence.http_status!==null?" · HTTP "+tokenEvidence.http_status:""}</p>
-        <p>Token discarded. No payment verified or authorized. Provider certification remains pending.</p>
+        <p>{tokenEvidence.token_retained?"Encrypted test token retained.":tokenEvidence.retention_status==="review_required"?"Retention requires review.":"No token retained."} No payment verified or authorized. Provider certification remains pending.</p>
         <p className="text-xs break-all text-muted-foreground">Audit: {tokenEvidence.audit_id} · {new Date(tokenEvidence.observed_at).toLocaleString()}</p>
       </div>}
+    </section>}
+    {environment==="sandbox"&&<section className="rounded-xl border border-border p-4 space-y-3" aria-label="Retained sandbox tokens">
+      <h3 className="font-semibold">Retained sandbox tokens</h3>
+      <p className="text-sm text-muted-foreground">Metadata only. Stored tokens are non-executable and may be stale. Local revocation erases the encrypted payload, not the provider-side token.</p>
+      <button type="button" className={button} disabled={busy||!scoped} onClick={()=>void manageStoredTokens()}>Load retained tokens</button>
+      {storedTokens&&<div className="space-y-2">{storedTokens.length===0?<p className="text-sm text-muted-foreground">No retained test tokens.</p>:storedTokens.map(t=><div key={t.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3"><div className="min-w-0"><p className="break-all text-xs font-mono">{t.id}</p><p className="text-xs text-muted-foreground">Sandbox test · version {t.version} · payment disabled</p></div><button type="button" className={button} disabled={busy} onClick={()=>void manageStoredTokens(t)}>Revoke local token</button></div>)}</div>}
     </section>}
     {environment==="sandbox"&&<section className="rounded-xl border border-border p-4 space-y-3" aria-label="Synthetic sandbox transaction testing">
       <h3 className="font-semibold">Synthetic transaction testing</h3>
