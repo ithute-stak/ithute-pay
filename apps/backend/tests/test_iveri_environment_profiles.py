@@ -343,6 +343,63 @@ def test_staged_profiles(monkeypatch):
         assert client.get(debit_url).json()["attempt"]["outcome"]=="started"
         assert client.post(debit_url,json=debit_input).status_code==409
         assert len(debit_calls)==1
+        # Status is a separate read-only observation of the original attempt,
+        # never a replacement for its durable audit record.
+        from datetime import timedelta
+        from providers.iveri import certification_status
+        status_url=debit_url+"/status"
+        status_input={"expected_version":2,"debit_audit_id":debit_report["audit_id"],
+            "confirm_test_application":True,"confirm_legacy_authentication":True,"confirm_readonly_only":True}
+        status_calls=[]
+        def fake_status(cfg,**kwargs):
+            status_calls.append(kwargs)
+            with Session(engine) as verify:
+                record=verify.scalar(select(AuditLog).where(AuditLog.action=="iveri.sandbox_debit_certification.status",
+                    AuditLog.merchant_id==mid).order_by(AuditLog.created_at.desc()).limit(1))
+                assert record.metadata_json["outcome"]=="started"
+                assert record.metadata_json["debit_audit_id"]==debit_report["audit_id"]
+            return certification_status.CertificationStatusEvidence("reported_test_approval",200,"0")
+        monkeypatch.setattr(certification_status,"observe_confirmed_test",fake_status)
+        monkeypatch.setattr(settings,"IVERI_SANDBOX_READONLY_ENABLED",False)
+        assert client.get(status_url).json()["observations"]==[]
+        assert client.post(status_url,json=status_input).status_code==409
+        monkeypatch.setattr(settings,"IVERI_SANDBOX_READONLY_ENABLED",True)
+        actor.role="developer"
+        assert client.post(status_url,json=status_input).status_code==403
+        actor.role="platform_admin"
+        assert client.post(live+"/debit-certification-test/status",json=status_input).status_code==409
+        assert client.post(status_url,json={**status_input,"expected_version":1}).status_code==409
+        assert client.post(status_url,json={**status_input,"debit_audit_id":str(uuid4())}).status_code==409
+        assert client.post(status_url,json={**status_input,"reference":"arbitrary"}).status_code==422
+        assert client.post(status_url,json={**status_input,"confirm_readonly_only":False}).status_code==422
+        assert client.post(status_url,json=status_input).status_code==409
+        assert not status_calls
+        with Session(engine) as db:
+            claim=db.get(AuditLog,debit_report["audit_id"])
+            claim.created_at-=timedelta(minutes=2)
+            db.commit()
+        observed=client.post(status_url,json=status_input)
+        assert observed.status_code==200,observed.text
+        status_report=observed.json()
+        assert status_report["outcome"]=="reported_test_approval"
+        assert status_report["comparison"]=="previous_outcome_uncertain"
+        assert all(status_report[k] is False for k in ("payment_verified","provider_certified",
+            "execution_authorized","retry_authorized","posting_enabled","live_enabled"))
+        assert observed.headers["cache-control"]=="no-store"
+        assert status_calls[0]["reference"]==debit_report["reference"]
+        assert status_calls[0]["trace"]==debit_report["trace"]
+        assert client.get(status_url).json()["observations"]==[status_report]
+        assert client.post(status_url,json=status_input).status_code==409
+        assert client.get(debit_url).json()["attempt"]["outcome"]=="started"
+        assert client.post(debit_url,json=debit_input).status_code==409
+        with Session(engine) as db:
+            row=db.get(AuditLog,status_report["audit_id"])
+            row.created_at-=timedelta(minutes=2)
+            row.metadata_json={**row.metadata_json,"outcome":"started"}
+            db.commit()
+        assert client.post(status_url,json=status_input).status_code==409
+        assert len(status_calls)==len(debit_calls)==1
+        monkeypatch.setattr(settings,"IVERI_SANDBOX_READONLY_ENABLED",False)
         monkeypatch.setattr(settings,"IVERI_SANDBOX_DEBIT_TEST_ENABLED",False)
         token_request["expected_version"]=2
         response=client.post(token_url,json=token_request)
