@@ -59,3 +59,29 @@ class LoanRepaymentPreview(BaseModel):
         from datetime import date
         date.fromisoformat(self.due_on)
         return self
+
+
+class LenderSnapshotInput(BaseModel):
+    """Test-only lender assertion. No card or consent fields are accepted."""
+    model_config=ConfigDict(extra="forbid",frozen=True)
+    customer_id: UUID
+    loan_reference: UUID
+    installment_reference: UUID
+    version: int=Field(ge=1,le=2147483647,strict=True)
+    as_of: str=Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    due_on: str=Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    outstanding_minor: int=Field(ge=0,le=9999999999,strict=True)
+    installment_remaining_minor: int=Field(ge=0,le=9999999999,strict=True)
+    currency: Literal["LSL"]="LSL"
+    confirm_synthetic_only: Literal[True]
+
+    @model_validator(mode="after")
+    def validate_terms(self):
+        from datetime import date
+        date.fromisoformat(self.as_of)
+        date.fromisoformat(self.due_on)
+        if self.installment_remaining_minor>self.outstanding_minor:
+            raise ValueError("Installment exceeds outstanding debt")
+        if any(v.int==0 for v in (self.customer_id,self.loan_reference,self.installment_reference)):
+            raise ValueError("Nonzero opaque identifiers required")
+        return self
