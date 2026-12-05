@@ -108,3 +108,77 @@ def test_explicit_opt_in_uses_exact_transport(monkeypatch):
     evidence = adapter.tokenize_approved_test_fixture(CONFIG, expiry=expiry,
         operator_confirmed_test=True, legacy_confirmed=True, acquirer_confirmed_test_instrument=True)
     assert evidence.outcome == "http_review_required" and len(seen) == 1
+
+
+from providers.iveri import sandbox_debit_test as debit_adapter
+
+DEBIT_REF="cert-debit-"+"1"*32
+DEBIT_TRACE="cert-trace-"+"2"*32
+DEBIT_TERMS=dict(expiry=EXPIRY,today=TODAY,reference=DEBIT_REF,trace=DEBIT_TRACE)
+
+
+@pytest.mark.parametrize("scenario,expected",[
+    ("approved","reported_test_approval"),("denied","review_required"),
+    ("wrong_ref","response_review_required"),("wrong_trace","response_review_required"),
+    ("wrong_app","response_review_required"),("wrong_amount","response_review_required"),
+    ("wrong_currency","response_review_required"),("live","response_review_required"),
+    ("zero_id","response_review_required"),("duplicate","response_review_required"),
+    ("oversize","response_review_required"),("redirect","http_review_required"),
+    ("timeout","transport_unavailable"),("compressed","response_review_required"),
+])
+def test_fixed_debit_certification_transport(scenario,expected):
+    seen=[]
+    def handler(request):
+        seen.append(request)
+        assert request.method=="POST"
+        assert str(request.url)=="https://portal.nedsecure.co.za/api/transactions"
+        body=json.loads(request.content)
+        tx=body["Transaction"]
+        assert body["Direction"]=="Request" and body["ProductVersion"]=="WebAPI"
+        assert tx=={"ApplicationID":"{"+APP.upper()+"}","Command":"Debit","Mode":"Test",
+            "Amount":"100","Currency":"LSL","ExpiryDate":EXPIRY,"PAN":adapter._TEST_PAN,
+            "MerchantReference":DEBIT_REF,"MerchantTrace":DEBIT_TRACE}
+        if scenario=="timeout":
+            raise httpx.ReadTimeout("redacted")
+        if scenario=="redirect":
+            return httpx.Response(302,headers={"Location":"https://example.invalid"})
+        if scenario=="duplicate":
+            return httpx.Response(200,stream=httpx.ByteStream(b'{"Version":"2.0","Version":"2.0"}'))
+        if scenario=="oversize":
+            return httpx.Response(200,stream=httpx.ByteStream(b"x"*(debit_adapter.MAX_RESPONSE+1)))
+        if scenario=="compressed":
+            return httpx.Response(200,headers={"Content-Encoding":"br"},stream=httpx.ByteStream(b"x"))
+        received={k:v for k,v in tx.items() if k not in ("PAN","ExpiryDate")}
+        received.update(RequestID=REQ,TransactionIndex=TOKEN,Result={"Status":"0","Code":"0"})
+        received.update({
+            "denied":{"Result":{"Status":"-1","Code":"4"}},
+            "wrong_ref":{"MerchantReference":"other"},"wrong_trace":{"MerchantTrace":"other"},
+            "wrong_app":{"ApplicationID":REQ},"wrong_amount":{"Amount":"101"},
+            "wrong_currency":{"Currency":"ZAR"},"live":{"Mode":"Live"},
+            "zero_id":{"RequestID":"00000000-0000-0000-0000-000000000000"},
+        }.get(scenario,{}))
+        return httpx.Response(200,stream=httpx.ByteStream(json.dumps({
+            "Version":"2.0","Direction":"Response","Transaction":received}).encode()))
+    with httpx.Client(transport=httpx.MockTransport(handler),follow_redirects=False) as client:
+        result=debit_adapter._exchange(client,CONFIG,**DEBIT_TERMS)
+    assert len(seen)==1 and result.outcome==expected
+    assert not any((result.payment_verified,result.provider_certified,result.retry_authorized,
+        result.posting_enabled,result.live_enabled))
+    assert TOKEN not in repr(result) and REQ not in repr(result)
+
+
+@pytest.mark.parametrize("missing",["switch","confirm_test_application","confirm_legacy_authentication",
+    "confirm_test_instrument","confirm_lsl_test_debit"])
+def test_fixed_debit_requires_all_explicit_gates(monkeypatch,missing):
+    monkeypatch.setattr(debit_adapter.settings,"IVERI_SANDBOX_DEBIT_TEST_ENABLED",missing!="switch")
+    monkeypatch.setattr(debit_adapter,"_client",lambda:pytest.fail("Network must not open"))
+    confirmations={k:k!=missing for k in ("confirm_test_application","confirm_legacy_authentication",
+        "confirm_test_instrument","confirm_lsl_test_debit")}
+    with pytest.raises(ValueError):
+        debit_adapter.execute_confirmed_test(CONFIG,**DEBIT_TERMS,**confirmations)
+
+
+def test_fixed_debit_opaque_identity_and_expiry():
+    for invalid in ({"expiry":"1126"},{"reference":"arbitrary"},{"trace":"arbitrary"}):
+        with pytest.raises(ValueError):
+            debit_adapter.prepare(CONFIG,**{**DEBIT_TERMS,**invalid})
