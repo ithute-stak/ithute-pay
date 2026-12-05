@@ -143,3 +143,25 @@ def test_scheduled_repayment_mandate_and_due_date():
 def test_scheduled_repayment_rejects_invalid_values(changes):
     with pytest.raises(ValueError):
         repayment_fixture(**changes)
+
+
+@pytest.mark.parametrize("cap",["outstanding_minor","installment_remaining_minor","mandate_remaining_minor","transaction_limit_minor"])
+def test_shared_bounded_collection_amount_caps(cap):
+    from providers.iveri.collection_planner import bounded_collection_amount
+    terms=dict(requested_minor=5000,outstanding_minor=6000,installment_remaining_minor=6000,
+        mandate_remaining_minor=6000,transaction_limit_minor=6000,partial_amount_allowed=False)
+    terms[cap]=3500
+    assert bounded_collection_amount(**terms)==("amount_change_requires_permission",0)
+    assert bounded_collection_amount(**{**terms,"partial_amount_allowed":True})==("amount_prepared",3500)
+
+
+@pytest.mark.parametrize("change",[
+    {"requested_minor":0},{"requested_minor":True},{"outstanding_minor":-1},
+    {"installment_remaining_minor":1.5},{"mandate_remaining_minor":10000000000},
+    {"transaction_limit_minor":False},{"partial_amount_allowed":"true"}])
+def test_shared_bounded_collection_amount_strict_inputs(change):
+    from providers.iveri.collection_planner import bounded_collection_amount
+    terms=dict(requested_minor=5000,outstanding_minor=6000,installment_remaining_minor=6000,
+        mandate_remaining_minor=6000,transaction_limit_minor=6000,partial_amount_allowed=False)
+    with pytest.raises(ValueError):
+        bounded_collection_amount(**{**terms,**change})
