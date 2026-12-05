@@ -19,6 +19,10 @@ from services.payment_customers import register_customer,disable_customer
 from services.payment_tokens import resolve_fixture,register_fixture,token_payload
 from services.iveri_sandbox_tokens import FIXTURE_CUSTOMER,register_sandbox_token,inspect_sandbox_token,revoke_sandbox_token
 from services.collection_drafts import create_collection_draft
+from services.iveri_sandbox_mandates import stage_mandate,inspect_mandate,revoke_mandate
+from services.card_consents import register_consent_fixture
+from services.card_due_worker import discover_due
+from services.card_installments import plan_installment
 from database.schemas.collections import CollectionRequest
 
 
@@ -41,7 +45,7 @@ def test_scoped_sandbox_token_lifecycle(monkeypatch,tmp_path):
         customer=register_customer(db,**scope,key=FIXTURE_CUSTOMER,external_reference=FIXTURE_CUSTOMER)
         other=register_customer(db,**scope,key="other-fixture",external_reference="other-fixture")
         profile=ProfileInput(expected_version=0,certificate_id=cfg.certificate_id,
-            provider_application_id=cfg.test_application_id,authentication="legacy")
+            provider_application_id=cfg.test_application_id,authentication="legacy",products=["recurring"],max_amount_minor=5000)
         save_profile(db,**scope,environment="sandbox",data=profile)
         revision=credential_revision(db.get(IVeriEnvironmentProfile,app.id).ciphertext)
         terms=dict(**scope,customer_id=customer.id,expected_version=1,expected_revision=revision,today=today,
@@ -70,6 +74,32 @@ def test_scoped_sandbox_token_lifecycle(monkeypatch,tmp_path):
         report=inspect_sandbox_token(db,**inspection)
         assert report["local_binding_valid"] is True and report["payment_enabled"] is False
         assert all(secret not in str(report) for secret in (token.transaction_index,token.masked_pan,request_id))
+        mandate_terms=dict(**scope,token_id=row.id,expected_profile_version=1,expected_token_version=0,
+            reference="synthetic-mandate",evidence_sha256="a"*64,maximum_minor=5000,
+            starts_on=today,ends_on=date(2027,12,5),frequency="monthly",today=today,confirm_synthetic_only=True)
+        for changed in (dict(maximum_minor=5001),dict(expected_token_version=1),
+                        dict(expected_profile_version=2),dict(confirm_synthetic_only=False),
+                        dict(frequency="once"),dict(ends_on=date(2030,1,1)),dict(evidence_sha256="0"*64)):
+            with pytest.raises(ValueError):
+                stage_mandate(db,**{**mandate_terms,**changed})
+        mandate=stage_mandate(db,**mandate_terms)
+        assert mandate["state"]=="sandbox_test" and not mandate["consent_verified"]
+        assert stage_mandate(db,**mandate_terms)==mandate
+        with pytest.raises(ValueError):
+            stage_mandate(db,**{**mandate_terms,"maximum_minor":4000})
+        mandate_check=dict(**scope,mandate_id=mandate["id"],expected_profile_version=1,
+            expected_mandate_version=0,amount_minor=5000,due_on=today,today=today)
+        assessed=inspect_mandate(db,**mandate_check)
+        assert assessed["local_terms_match"] is True
+        assert all(assessed[k] is False for k in ("payment_enabled","consent_verified","execution_authorized",
+            "balance_verified","retry_authorized","schedule_verified","posting_enabled"))
+        for changed in (dict(amount_minor=5001),dict(expected_mandate_version=1),
+                        dict(merchant_id="wrong"),dict(due_on=date(2026,12,6)),
+                        dict(due_on=date(2027,1,6),today=date(2027,1,6))):
+            with pytest.raises((ValueError,LookupError)):
+                inspect_mandate(db,**{**mandate_check,**changed})
+        assert inspect_mandate(db,**{**mandate_check,"today":date(2027,1,5),"due_on":date(2027,1,5)})["local_terms_match"]
+        assert discover_due(db,**scope,today=today)==[]
         original=row.ciphertext
         row.ciphertext="invalid";db.flush()
         with pytest.raises(ValueError):
@@ -87,12 +117,21 @@ def test_scoped_sandbox_token_lifecycle(monkeypatch,tmp_path):
             create_collection_draft(db,**scope,key="sandbox-debit",request=CollectionRequest.model_validate({
                 "amount":"20.00","reference":"sandbox-debit","instrument":{"type":"card",
                     "customer_id":customer.id,"payment_token":row.public_token}}))
+        with pytest.raises(ValueError):
+            plan_installment(db,**scope,customer_id=customer.id,consent_id=mandate["id"],
+                due_on=today,amount_minor=5000)
+        with pytest.raises(ValueError):
+            register_consent_fixture(db,**lookup,reference="old-fixture-consent",evidence_sha256="a"*64,
+                maximum_minor=5000,starts_on=today,ends_on=today,frequency="once")
         db.commit()
         token_id=row.id
     engine.dispose()
     with Session(engine) as db:
         assert inspect_sandbox_token(db,**inspection)["id"]==token_id
+        assert inspect_mandate(db,**mandate_check)["local_terms_match"]
         revoke_profile(db,**scope,environment="sandbox",expected_version=1)
+        with pytest.raises(ValueError):
+            inspect_mandate(db,**mandate_check)
         with pytest.raises(ValueError):
             inspect_sandbox_token(db,**inspection)
         assert disable_customer(db,**scope,customer_id=lookup["customer_id"],expected_version=0)
@@ -103,6 +142,9 @@ def test_scoped_sandbox_token_lifecycle(monkeypatch,tmp_path):
         result=revoke_sandbox_token(db,**lookup,expected_version=0)
         assert result["state"]=="revoked" and result["version"]==1
         assert db.get(PaymentToken,token_id).ciphertext is None
+        assert revoke_mandate(db,**scope,mandate_id=mandate["id"],expected_version=0)["state"]=="revoked"
+        with pytest.raises(ValueError):
+            revoke_mandate(db,**scope,mandate_id=mandate["id"],expected_version=0)
         with pytest.raises(ValueError):
             revoke_sandbox_token(db,**lookup,expected_version=0)
         assert db.scalar(select(func.count()).select_from(PaymentIntent))==0
