@@ -87,6 +87,43 @@ function validDebitStatus(value:unknown):value is DebitStatus{
     (d.attempt===null||validDebitAttempt(d.attempt))&&
     [d.retry_authorized,d.posting_enabled,d.live_enabled].every(v=>v===false);
 }
+type StatusObservation=Omit<DebitAttempt,"source"|"outcome">&{
+  source:"certification_status_enquiry";debit_audit_id:string;
+  outcome:DebitAttempt["outcome"]|"correlation_mismatch";
+  comparison:"review_required"|"consistent_reported_outcome"|"conflicting_reported_outcome"|"previous_outcome_uncertain"
+};
+type CertificationHistory={environment:"sandbox";enabled:boolean;observations:StatusObservation[];retry_authorized:false;posting_enabled:false;live_enabled:false};
+function validStatusObservation(value:unknown,original:DebitAttempt):value is StatusObservation{
+  if(!value||typeof value!=="object")return false;
+  const d=value as StatusObservation;
+  if(d.source!=="certification_status_enquiry"||d.debit_audit_id!==original.audit_id||
+    d.audit_id===original.audit_id||d.profile_version!==original.profile_version||
+    d.reference!==original.reference||d.trace!==original.trace||
+    !validDebitAttempt({...d,source:"fixed_instrument_certification_test",
+      outcome:d.outcome==="correlation_mismatch"?"response_review_required":d.outcome}))return false;
+  if(d.outcome==="reported_test_approval"||d.outcome==="review_required"){
+    return d.http_status===200&&d.provider_code!==null&&
+      ["consistent_reported_outcome","conflicting_reported_outcome","previous_outcome_uncertain"].includes(d.comparison);
+  }
+  return d.comparison==="review_required";
+}
+function validCertificationHistory(value:unknown,original:DebitAttempt):value is CertificationHistory{
+  if(!value||typeof value!=="object")return false;
+  const d=value as CertificationHistory;
+  return d.environment==="sandbox"&&typeof d.enabled==="boolean"&&
+    Array.isArray(d.observations)&&d.observations.length<=3&&
+    d.observations.every(o=>validStatusObservation(o,original))&&
+    new Set(d.observations.map(o=>o.audit_id)).size===d.observations.length&&
+    [d.retry_authorized,d.posting_enabled,d.live_enabled].every(v=>v===false);
+}
+const statusConfirmations=[
+  {key:"confirm_test_application",label:"Bank approved the original Test application"},
+  {key:"confirm_legacy_authentication",label:"Bank approved legacy authentication for this enquiry"},
+  {key:"confirm_readonly_only",label:"Bank approved a read-only status enquiry only"}
+] as const;
+const emptyStatusConfirmations={confirm_test_application:false,confirm_legacy_authentication:false,confirm_readonly_only:false};
+const comparisonLabels={review_required:"Manual review required",consistent_reported_outcome:"Consistent reported outcome",
+  conflicting_reported_outcome:"Conflicting reported outcome",previous_outcome_uncertain:"Original outcome uncertain"};
 const debitConfirmations=[
   {key:"confirm_test_application",label:"Nedbank approved this Test application"},
   {key:"confirm_legacy_authentication",label:"Nedbank approved legacy certificate authentication"},
@@ -221,7 +258,11 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   const [debitStatus,setDebitStatus]=useState<DebitStatus|null>(null);
   const [debitExpiry,setDebitExpiry]=useState("");
   const [debitConfirmed,setDebitConfirmed]=useState(emptyDebitConfirmations);
-  function resetDebit(){setDebitStatus(null);setDebitExpiry("");setDebitConfirmed(emptyDebitConfirmations);}
+  const [certificationHistory,setCertificationHistory]=useState<CertificationHistory|null>(null);
+  const [statusConfirmed,setStatusConfirmed]=useState(emptyStatusConfirmations);
+  const [statusReloadRequired,setStatusReloadRequired]=useState(true);
+  function resetStatusHistory(){setCertificationHistory(null);setStatusConfirmed(emptyStatusConfirmations);setStatusReloadRequired(true);}
+  function resetDebit(){resetStatusHistory();setDebitStatus(null);setDebitExpiry("");setDebitConfirmed(emptyDebitConfirmations);}
   const [tokenExpiry,setTokenExpiry] = useState("");
   const [retainToken,setRetainToken] = useState(false);
   const [mandates,setMandates]=useState<SandboxMandate[]|null>(null);
@@ -328,7 +369,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
       !debitConfirmations.every(c=>debitConfirmed[c.key]===true)))return;
     if(action==="run"&&!window.confirm("Submit exactly one M1.00 Test Debit using the fixed Nedbank-approved synthetic instrument? This is a real sandbox network request. No retries, live payment or ledger posting are permitted."))return;
     const expectedVersion=summary?.version;
-    inFlight.current=true;setBusy(true);setMessage("");setDebitStatus(null);
+    inFlight.current=true;setBusy(true);setMessage("");resetStatusHistory();setDebitStatus(null);
     try{
       const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant)+
         "/applications/"+encodeURIComponent(application)+"/environment-profiles/sandbox/debit-certification-test";
@@ -348,6 +389,40 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
       }
     }catch{setMessage("Certification status or outcome unavailable. Reload attempt history before proceeding. Never replay an uncertain debit.");}
     finally{setDebitExpiry("");setDebitConfirmed(emptyDebitConfirmations);setBusy(false);inFlight.current=false;}
+  }
+  const originalDebit=debitStatus?.attempt;
+  const canObserveStatus=environment==="sandbox"&&scoped&&!!originalDebit&&
+    summary?.configuration_valid===true&&summary.state==="staged"&&summary.authentication==="legacy"&&summary.currency==="LSL"&&
+    summary.version===originalDebit.profile_version&&certificationHistory?.enabled===true&&!statusReloadRequired&&
+    certificationHistory.observations.length<3&&!certificationHistory.observations.some(o=>o.outcome==="started");
+  async function manageCertificationHistory(action:"load"|"observe"){
+    if(environment!=="sandbox"||!scoped||!originalDebit||inFlight.current)return;
+    if(action==="observe"&&(!canObserveStatus||!summary||!certificationHistory||
+      !statusConfirmations.every(c=>statusConfirmed[c.key])))return;
+    if(action==="observe"&&!window.confirm("Send one bank-approved, read-only TransactionStatus enquiry for the recorded Test Debit? No new debit, retry or financial posting will be made."))return;
+    const original=originalDebit;
+    const previous=certificationHistory;
+    inFlight.current=true;setBusy(true);setMessage("");setStatusReloadRequired(true);setCertificationHistory(null);
+    try{
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant)+
+        "/applications/"+encodeURIComponent(application)+"/environment-profiles/sandbox/debit-certification-test/status";
+      const response=await fetch(url,{method:action==="load"?"GET":"POST",credentials:"include",cache:"no-store",
+        headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},
+        body:action==="observe"?JSON.stringify({expected_version:summary?.version,debit_audit_id:original.audit_id,...statusConfirmed}):undefined});
+      if(!response.ok)throw new Error("Unavailable");
+      const d:unknown=await response.json();
+      if(action==="load"){
+        if(!validCertificationHistory(d,original))throw new Error("Invalid status history");
+        setCertificationHistory(d);setStatusReloadRequired(false);
+        setMessage("Status observation history loaded. No bank request sent.");
+      }else{
+        if(!previous||!validStatusObservation(d,original)||d.outcome==="started"||
+          previous.observations.some(o=>o.audit_id===d.audit_id))throw new Error("Invalid status observation");
+        setCertificationHistory({...previous,observations:[d,...previous.observations]});
+        setMessage("Read-only status evidence recorded. Reload history before any further enquiry. No payment verified.");
+      }
+    }catch{setMessage("Status history or observation unavailable. Reload history and review the original attempt. No debit replay is permitted.");}
+    finally{setStatusConfirmed(emptyStatusConfirmations);setBusy(false);inFlight.current=false;}
   }
   async function testTokenization(){
     if(environment!=="sandbox"||!summary?.configuration_valid||summary.state!=="staged"||
@@ -742,6 +817,36 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
         <div className="grid gap-2 sm:grid-cols-2">{debitConfirmations.map(c=><label key={c.key} className="flex items-start gap-2 text-sm"><input type="checkbox" checked={debitConfirmed[c.key]} disabled={busy||!debitReady} onChange={e=>setDebitConfirmed(previous=>({...previous,[c.key]:e.target.checked}))}/>{c.label}</label>)}</div>
       </>}
       <button type="button" className={primaryButton} disabled={busy||!debitReady||!/^(0[1-9]|1[0-2])[0-9]{2}$/.test(debitExpiry)||!debitConfirmations.every(c=>debitConfirmed[c.key])} onClick={()=>void manageDebitCertification("run")}>Run approved M1.00 Test Debit</button>
+    </section>
+    <section className="rounded-xl border border-border p-4 space-y-3" aria-label="Certification reconciliation">
+      <h3 className="font-semibold">Certification reconciliation</h3>
+      <p className="text-sm text-muted-foreground">Read-only observations of the recorded M1.00 LSL Test Debit. Compare reported outcomes without altering the original attempt. No new debit, verified payment, settlement or posting. Server enforces a 60-second cooldown, a maximum of three enquiries and blocks interrupted observations.</p>
+      {!originalDebit?<p className="text-sm text-muted-foreground">Load the original Debit certification attempt first.</p>:<>
+        <div className="rounded-lg border border-border p-3 text-sm space-y-1">
+          <p className="font-semibold">Original attempt: {originalDebit.outcome.replaceAll("_"," ")}</p>
+          <p className="text-xs break-all">Reference: {originalDebit.reference}</p>
+          <p className="text-xs break-all">Audit: {originalDebit.audit_id}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className={button} disabled={busy||!scoped} onClick={()=>void manageCertificationHistory("load")}>Load status observation history</button>
+          <span className="text-xs font-semibold">{certificationHistory===null?"History not loaded":!certificationHistory.enabled?"Read-only server gate locked":statusReloadRequired?"Reload history before further enquiry":"Read-only server opt-in enabled"}</span>
+        </div>
+        {certificationHistory&&<>
+          <p className="text-sm">Recorded observations: {certificationHistory.observations.length} / 3</p>
+          {certificationHistory.observations.length===0?<p className="text-sm text-muted-foreground">No status observations recorded.</p>:
+            <div className="space-y-2">{certificationHistory.observations.map(o=><div key={o.audit_id} className="rounded-lg border border-border p-3 text-sm space-y-1">
+              <p className="font-semibold">{o.outcome==="started"?"Interrupted status observation — manual review required":comparisonLabels[o.comparison]}</p>
+              <p>{o.outcome.replaceAll("_"," ")}{o.http_status!==null?" · HTTP "+o.http_status:""}{o.provider_code!==null?" · Provider code "+o.provider_code:""}</p>
+              <p className="text-xs break-all">Observation audit: {o.audit_id} · {o.observed_at?new Date(o.observed_at).toLocaleString():"Not yet observed"}</p>
+              <p className="text-xs text-muted-foreground">Reported test evidence only; payment verification and settlement remain unverified.</p>
+            </div>)}</div>}
+          {certificationHistory.observations.some(o=>o.outcome==="started")&&<p className="text-sm font-semibold">Further enquiries blocked: an observation is interrupted or in progress.</p>}
+          {certificationHistory.observations.length>=3&&<p className="text-sm font-semibold">Observation limit reached — manual reconciliation required.</p>}
+          {summary?.version!==originalDebit.profile_version&&<p className="text-sm font-semibold">Current profile differs from the original attempt. Historical evidence only.</p>}
+        </>}
+        <div className="grid gap-2 sm:grid-cols-2">{statusConfirmations.map(c=><label key={c.key} className="flex items-start gap-2 text-sm"><input type="checkbox" checked={statusConfirmed[c.key]} disabled={busy||!canObserveStatus} onChange={e=>setStatusConfirmed(previous=>({...previous,[c.key]:e.target.checked}))}/>{c.label}</label>)}</div>
+        <button type="button" className={primaryButton} disabled={busy||!canObserveStatus||!statusConfirmations.every(c=>statusConfirmed[c.key])} onClick={()=>void manageCertificationHistory("observe")}>Send approved certification status enquiry</button>
+      </>}
     </section>
     {environment==="sandbox"&&<section className="rounded-xl border border-border p-4 space-y-3" aria-label="Bank-approved sandbox tokenization">
       <div className="flex flex-wrap items-center justify-between gap-2">

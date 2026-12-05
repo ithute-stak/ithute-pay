@@ -314,3 +314,107 @@ test("fixed Nedbank certification controls require explicit approvals and never 
   await expect(page.getByRole("region",{name:"Nedbank Debit certification"})).toHaveCount(0);
   expect(posts).toBe(1);
 });
+
+test("certification reconciliation binds read-only status evidence to the original attempt",async({page})=>{
+  let enabled=false,malformed=false,posts=0,version=2;
+  let observations:object[]=[];
+  const flags={payment_verified:false,provider_certified:false,execution_authorized:false,retry_authorized:false,posting_enabled:false,live_enabled:false};
+  const result={schema_version:1,source:"fixed_instrument_certification_test",environment:"sandbox",
+    audit_id:"11111111-1111-4111-8111-111111111111",profile_version:2,reference:"cert-debit-"+"1".repeat(32),
+    trace:"cert-trace-"+"2".repeat(32),amount_minor:100,currency:"LSL",outcome:"reported_test_approval",
+    http_status:200,provider_code:"0",observed_at:"2026-12-05T16:00:00Z",...flags};
+  page.on("dialog",dialog=>dialog.accept());
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith("/auth/me"))return route.fulfill({json:{id:"fixture-admin",full_name:"Fixture Admin",email:"fixture@example.invalid",role:"platform_super_admin",is_active:true}});
+    if(path.endsWith("/admin/merchants"))return route.fulfill({json:[{id:"m1",name:"Test merchant",status:"active"}]});
+    if(path.endsWith("/admin/applications"))return route.fulfill({json:[
+      {id:"a1",merchant_id:"m1",name:"Test app",environment:"test",status:"active"},
+      {id:"a2",merchant_id:"m1",name:"Second test app",environment:"test",status:"active"},
+      {id:"a3",merchant_id:"m1",name:"Live app",environment:"live",status:"active"}]});
+    if(path.endsWith("/environment-profiles/sandbox"))return route.fulfill({json:{
+      assessment_schema:1,activation_decision:"no_go",authentication_verified:false,network_verified:false,
+      local_checks:Object.fromEntries(["dedicated_encryption_key","staged_profile","scope_bound_envelope","credential_format","requested_products","callback_registration","three_ds_return_registration","reporting_configuration","transaction_limit"].map(k=>[k,"pass"])),
+      external_checks:Object.fromEntries(["gateway_https_transport","provider_credential_authentication","environment_assignment","currency_and_product_permissions","callback_authentication","three_ds_policy","reporting_access","acquirer_certification","production_release_approval"].map(k=>[k,"unverified"])),
+      environment:"sandbox",provider_mode:"Test",gateway:"https://portal.nedsecure.co.za",version,state:"staged",configuration_valid:true,authentication:"legacy",currency:"LSL",products:["collections"],reporting_configured:true,callback_configured:true,three_ds_return_configured:true,limit_configured:true,provider_certified:false,dispatch_enabled:false,posting_enabled:false,live_enabled:false
+    }});
+    const observation={...result,source:"certification_status_enquiry",audit_id:"22222222-2222-4222-8222-222222222222",
+      debit_audit_id:result.audit_id,comparison:"consistent_reported_outcome"};
+    if(path.endsWith("/debit-certification-test/status")){
+      expect(path).toContain("/applications/a1/environment-profiles/sandbox/");
+      if(route.request().method()==="POST"){
+        posts++;
+        expect(route.request().postDataJSON()).toEqual({expected_version:2,debit_audit_id:result.audit_id,
+          confirm_test_application:true,confirm_legacy_authentication:true,confirm_readonly_only:true});
+        observations=[observation];
+        return route.fulfill({json:observation});
+      }
+      return route.fulfill({json:{environment:"sandbox",enabled,observations:malformed?[{...observation,trace:"cert-trace-"+"3".repeat(32)}]:observations,
+        retry_authorized:false,posting_enabled:false,live_enabled:false}});
+    }
+    if(path.endsWith("/debit-certification-test")){
+      expect(route.request().method()).toBe("GET");
+      return route.fulfill({json:{environment:"sandbox",enabled:false,attempt:result,retry_authorized:false,posting_enabled:false,live_enabled:false}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/dashboard/providers/iveri/environment-profiles");
+  const sandbox=page.getByRole("region",{name:"Sandbox configuration",exact:true});
+  await sandbox.getByLabel("Merchant",{exact:true}).selectOption("m1");
+  await sandbox.getByLabel("Internal test application").selectOption("a1");
+  await sandbox.getByRole("button",{name:"Load profile status"}).click();
+  await sandbox.getByRole("tab",{name:"Transaction tests"}).click();
+  const panel=sandbox.getByRole("region",{name:"Certification reconciliation",exact:true});
+  const load=panel.getByRole("button",{name:"Load status observation history"});
+  const send=panel.getByRole("button",{name:"Send approved certification status enquiry"});
+  const reloadDebit=sandbox.getByRole("button",{name:"Load Debit certification status"});
+  await expect(panel.getByText("Load the original Debit certification attempt first.")).toBeVisible();
+  await reloadDebit.click();
+  await expect(send).toBeDisabled();
+  await load.click();
+  await expect(panel.getByText("Read-only server gate locked",{exact:true})).toBeVisible();
+  await expect(send).toBeDisabled();
+  enabled=true;
+  await load.click();
+  await expect(panel.getByText("Read-only server opt-in enabled",{exact:true})).toBeVisible();
+  await expect(send).toBeDisabled();
+  for(const checkbox of await panel.getByRole("checkbox").all())await checkbox.check();
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect(panel.getByText("Consistent reported outcome",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Recorded observations: 1 / 3",{exact:true})).toBeVisible();
+  await expect(send).toBeDisabled();
+  malformed=true;
+  await load.click();
+  await expect(panel.getByText("History not loaded",{exact:true})).toBeVisible();
+  await expect(send).toBeDisabled();
+  malformed=false;
+  observations=[{...result,source:"certification_status_enquiry",audit_id:"33333333-3333-4333-8333-333333333333",
+    debit_audit_id:result.audit_id,outcome:"started",comparison:"review_required",observed_at:null,http_status:null,provider_code:null}];
+  await load.click();
+  await expect(panel.getByText("Interrupted status observation — manual review required",{exact:true})).toBeVisible();
+  await expect(send).toBeDisabled();
+  const base={...result,source:"certification_status_enquiry",debit_audit_id:result.audit_id};
+  observations=[
+    {...base,audit_id:"44444444-4444-4444-8444-444444444444",comparison:"conflicting_reported_outcome",outcome:"review_required",provider_code:"4"},
+    {...base,audit_id:"55555555-5555-4555-8555-555555555555",comparison:"previous_outcome_uncertain"},
+    {...base,audit_id:"66666666-6666-4666-8666-666666666666",comparison:"consistent_reported_outcome"}];
+  await load.click();
+  await expect(panel.getByText("Conflicting reported outcome",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Original outcome uncertain",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Observation limit reached — manual reconciliation required.",{exact:true})).toBeVisible();
+  await expect(send).toBeDisabled();
+  version=3;
+  await sandbox.getByRole("tab",{name:"Credentials & settings"}).click();
+  await sandbox.getByRole("button",{name:"Load profile status"}).click();
+  await sandbox.getByRole("tab",{name:"Transaction tests"}).click();
+  await reloadDebit.click();
+  await load.click();
+  await expect(panel.getByText("Current profile differs from the original attempt. Historical evidence only.",{exact:true})).toBeVisible();
+  await expect(send).toBeDisabled();
+  await sandbox.getByLabel("Internal test application").selectOption("a2");
+  await expect(panel.getByText("Load the original Debit certification attempt first.")).toBeVisible();
+  await page.getByRole("tab",{name:"Production / Live",exact:true}).click();
+  await expect(page.getByRole("region",{name:"Certification reconciliation",exact:true})).toHaveCount(0);
+  expect(posts).toBe(1);
+});
