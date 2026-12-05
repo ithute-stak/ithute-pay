@@ -511,6 +511,55 @@ def test_staged_profiles(monkeypatch):
             bad=record_statement({**statement,"loan_reference":str(uuid4()),**changes},when)
             assert client.post(stored_url,json={**permitted_request,"loan_reference":bad["loan_reference"],
                 "expected_snapshot_fingerprint":bad["fingerprint"]}).status_code==409
+        # Evidence-bound planning cannot accept an operator's partial-payment
+        # assumption. Record one explicit immutable synthetic policy.
+        authorization_url=mandates_url+"/"+mandate["id"]+"/authorization-evidence"
+        evidence_preview_url=schedule_url+"/"+item["id"]+"/evidence-bound-preview"
+        authorization_input={"expected_profile_version":2,"expected_mandate_version":0,
+            "partial_amount_allowed":True,"confirm_synthetic_only":True}
+        bound_input={k:v for k,v in stored_request.items() if k!="assume_partial_permission"}
+        bound_input["expected_terms_sha256"]="0"*64
+        assert client.get(authorization_url).status_code==404
+        assert client.post(evidence_preview_url,json=bound_input).status_code==409
+        actor.role="developer"
+        assert client.post(authorization_url,json=authorization_input).status_code==403
+        assert client.get(authorization_url).status_code==403
+        assert client.post(evidence_preview_url,json=bound_input).status_code==403
+        actor.role="platform_admin"
+        assert client.post(authorization_url.replace(test,live,1),json=authorization_input).status_code==409
+        assert client.post(authorization_url.replace(test,path(aid,"sandbox",oid),1),
+            json=authorization_input).status_code==404
+        for invalid in ({"partial_amount_allowed":"true"},{"confirm_synthetic_only":False},
+                        {"consent_verified":True}):
+            assert client.post(authorization_url,json={**authorization_input,**invalid}).status_code==422
+        assert client.post(authorization_url,json={**authorization_input,"expected_mandate_version":1}).status_code==409
+        authorization_response=client.post(authorization_url,json=authorization_input)
+        assert authorization_response.status_code==200,authorization_response.text
+        authorization=authorization_response.json()
+        assert authorization["state"]=="recorded_synthetic"
+        assert authorization["partial_amount_allowed"] is True
+        assert authorization["maximum_minor"]==5000
+        assert all(authorization[k] is False for k in ("consent_verified","provider_certified",
+            "execution_authorized","dispatch_enabled","posting_enabled"))
+        assert client.get(authorization_url).json()==authorization
+        assert client.post(authorization_url,json=authorization_input).json()==authorization
+        assert client.post(authorization_url,json={**authorization_input,"partial_amount_allowed":False}).status_code==409
+        assert client.post(evidence_preview_url,json=bound_input).status_code==409
+        bound_input["expected_terms_sha256"]=authorization["terms_sha256"]
+        assert client.post(evidence_preview_url,json={**bound_input,"assume_partial_permission":True}).status_code==422
+        assert client.post(evidence_preview_url,json={**bound_input,"expected_profile_version":1}).status_code==409
+        bound_response=client.post(evidence_preview_url,json=bound_input)
+        assert bound_response.status_code==200,bound_response.text
+        bound_result=bound_response.json()
+        assert bound_result["proposed_minor"]==3500 and bound_result["recorded_partial_permission"] is True
+        assert bound_result["authorization_terms_sha256"]==authorization["terms_sha256"]
+        assert bound_result["authorization_source"]=="recorded_synthetic_terms"
+        assert "assumed_partial_permission" not in bound_result
+        assert all(bound_result[k] is False for k in ("consent_verified","partial_permission_verified",
+            "debt_verified","execution_authorized","dispatch_enabled","posting_enabled","reservation_created"))
+        from database.models.card_consent import SandboxAuthorizationEvidence
+        with Session(engine) as db:
+            assert db.scalar(select(func.count()).select_from(SandboxAuthorizationEvidence))==1
         updated=record_statement({**statement,"version":2,"outstanding_minor":1500,"installment_remaining_minor":1500})
         assert client.post(stored_url,json=permitted_request).status_code==409
         current={**permitted_request,"expected_snapshot_version":2,"expected_snapshot_fingerprint":updated["fingerprint"]}
@@ -581,6 +630,10 @@ def test_staged_profiles(monkeypatch):
         mandate_revoked=client.post(mandate_revoke,json={"expected_version":0})
         assert mandate_revoked.status_code==200,mandate_revoked.text
         assert mandate_revoked.json()["state"]=="revoked"
+        assert client.get(authorization_url).json()["state"]=="revoked"
+        assert client.get(authorization_url).json()["terms_sha256"]==authorization["terms_sha256"]
+        assert client.post(authorization_url,json=authorization_input).status_code==409
+        assert client.post(evidence_preview_url,json=bound_input).status_code==409
         assert client.get(mandates_url).json()["mandates"]==[]
         assert client.get(schedule_url).json()["mandate_state"]=="revoked"
         assert client.get(schedule_url).json()["installments"]==[cancelled.json()]

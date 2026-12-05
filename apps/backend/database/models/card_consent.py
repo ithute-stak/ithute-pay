@@ -1,6 +1,6 @@
 """Synthetic consent records, not evidence of actual cardholder authorization."""
 from datetime import date
-from sqlalchemy import BigInteger, CheckConstraint, Date, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Date, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from database.base import Base, TimestampMixin, uuid_str
 
@@ -25,4 +25,18 @@ class CardConsent(Base, TimestampMixin):
         CheckConstraint("maximum_minor BETWEEN 1 AND 9999999999 AND currency = 'LSL'",name="ck_card_consent_amount"),
         CheckConstraint("starts_on <= ends_on AND frequency IN ('once','monthly')",name="ck_card_consent_terms"),
         CheckConstraint("state IN ('fixture','sandbox_test','revoked') AND version >= 0 AND token_version >= 0",name="ck_card_consent_state"),
+    )
+
+
+class SandboxAuthorizationEvidence(Base, TimestampMixin):
+    """Immutable synthetic terms bound to a single mandate revision, never actual consent."""
+    __tablename__="sandbox_authorization_evidence"
+    consent_id: Mapped[str]=mapped_column(ForeignKey("card_consents.id",ondelete="RESTRICT"),primary_key=True)
+    mandate_version: Mapped[int]=mapped_column(Integer,nullable=False)
+    profile_version: Mapped[int]=mapped_column(Integer,nullable=False)
+    recorded_on: Mapped[date]=mapped_column(Date,nullable=False)
+    partial_amount_allowed: Mapped[bool]=mapped_column(Boolean,nullable=False)
+    terms_sha256: Mapped[str]=mapped_column(String(64),nullable=False,unique=True)
+    __table_args__=(
+        CheckConstraint("mandate_version >= 0 AND profile_version > 0",name="ck_sandbox_authorization_versions"),
     )

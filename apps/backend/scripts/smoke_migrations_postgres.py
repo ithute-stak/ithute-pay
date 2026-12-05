@@ -37,9 +37,11 @@ with engine.connect() as db:
     assert "manual_retries" in columns, columns
     assert "attempts" in columns, columns
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0056_repayment_snapshots"], versions
+    assert versions == ["0057_sandbox_auth_evidence"], versions
     draft = inspect(db)
     assert "ck_iveri_command_claim_state" in {c["name"] for c in draft.get_check_constraints("iveri_command_claims")}
+    assert "ck_sandbox_authorization_versions" in {c["name"] for c in draft.get_check_constraints("sandbox_authorization_evidence")}
+    assert draft.get_pk_constraint("sandbox_authorization_evidence")["constrained_columns"]==["consent_id"]
     assert "uq_lender_snapshot_revision" in {c["name"] for c in draft.get_unique_constraints("lender_repayment_snapshots")}
     assert "fk_lender_snapshot_customer_scope" in {c["name"] for c in draft.get_foreign_keys("lender_repayment_snapshots")}
     assert "uq_loan_hold_event_sequence" in {c["name"] for c in draft.get_unique_constraints("loan_repayment_hold_events")}
@@ -69,7 +71,7 @@ with engine.connect() as db:
     unique=[c["column_names"] for c in inspector.get_unique_constraints("iveri_billing_previews")]
     assert ["application_id","starts_on","revision"] in unique and ["supersedes_id"] in unique
     assert ["application_id","starts_on"] not in unique
-    assert db.scalar(text("SELECT version_num FROM alembic_version"))=="0056_repayment_snapshots"
+    assert db.scalar(text("SELECT version_num FROM alembic_version"))=="0057_sandbox_auth_evidence"
     assert "ck_iveri_application_isolation" in {c["name"] for c in inspector.get_check_constraints("provider_configurations")}
     assert "ck_iveri_gateway_isolation" in {c["name"] for c in inspector.get_check_constraints("gateway_provider_configurations")}
 
