@@ -99,13 +99,14 @@ type AccountingReport={schema_version:1;source:"offline_accounting_fixture";curr
   actual_recognized_revenue_minor:0;merchant_balance_effect_minor:0;
   provider_certified:false;payment_verified:false;settlement_verified:false;
   execution_authorized:false;posting_enabled:false;live_enabled:false;evidence_sha256:string};
-function validAccountingReport(value:unknown):value is AccountingReport{
+function validAccountingReport(value:unknown,collectionCount?:number):value is AccountingReport{
   if(!value||typeof value!=="object")return false;
   const r=value as AccountingReport;
   const validMinor=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0&&v<=99999999999999;
   const validId=(v:unknown):v is string=>typeof v==="string"&&/^synthetic-[a-z0-9-]{1,48}$/.test(v);
   if(r.schema_version!==1||r.source!=="offline_accounting_fixture"||r.currency!=="LSL"||r.mode!=="provider_direct"||
-    r.event_count!==5||r.journal_count!==5||!Array.isArray(r.journals)||r.journals.length!==5||
+    r.event_count!==(collectionCount??5)||!Number.isSafeInteger(r.journal_count)||r.journal_count<0||r.journal_count>(collectionCount??5)||
+    (collectionCount===undefined&&r.journal_count!==5)||!Array.isArray(r.journals)||r.journals.length!==r.journal_count||
     !r.trial_balance||typeof r.trial_balance!=="object"||Object.keys(r.trial_balance).length!==accountingAccounts.length||
     r.actual_recognized_revenue_minor!==0||r.merchant_balance_effect_minor!==0||
     ![r.provider_certified,r.payment_verified,r.settlement_verified,r.execution_authorized,r.posting_enabled,r.live_enabled].every(x=>x===false)||
@@ -116,7 +117,7 @@ function validAccountingReport(value:unknown):value is AccountingReport{
   const events=new Set<string>();
   for(const j of r.journals){
     if(!j||!validId(j.event_id)||!validId(j.collection_id)||j.reference!=="iveri:synthetic:"+j.event_id||
-      events.has(j.event_id)||!["collection","refund","fee_receipt","void_with_fee_waiver"].includes(j.kind)||
+      events.has(j.event_id)||(collectionCount!==undefined&&j.kind!=="collection")||!["collection","refund","fee_receipt","void_with_fee_waiver"].includes(j.kind)||
       !Array.isArray(j.lines)||j.lines.length!==2)return false;
     events.add(j.event_id);
     let debits=0,credits=0;
@@ -301,7 +302,27 @@ function settlementRows(raw:string){
   });
 }
 const settlementReasons=["missing_collection_evidence","transaction_discrepancy","missing_bank_evidence","bank_net_mismatch"] as const;
-type SettlementPreview={schema_version:1;format:"internal_normalized_csv";source:"offline_fixture";currency:"LSL";
+const postingBlockers=["nedbank_certification_required","independent_transaction_evidence_required","authenticated_bank_settlement_required","approved_merchant_agreement_required","production_activation_required"] as const;
+type PostingRehearsal={schema_version:1;source:"offline_posting_rehearsal";currency:"LSL";pricing:"default_card_collection_fixture";
+  evidence_sha256:string;status:"blocked"|"preview_available";blockers:string[];accounting:AccountingReport|null;
+  posting_enabled:false;execution_authorized:false;settlement_verified:false;persisted:false};
+function validPostingRehearsal(value:unknown,matched:boolean,expected:{gross_minor:number;provider_cost_minor:number}[]):value is PostingRehearsal{
+  if(!value||typeof value!=="object")return false;
+  const p=value as PostingRehearsal;
+  if(p.schema_version!==1||p.source!=="offline_posting_rehearsal"||p.currency!=="LSL"||p.pricing!=="default_card_collection_fixture"||
+    ![p.posting_enabled,p.execution_authorized,p.settlement_verified,p.persisted].every(v=>v===false)||
+    typeof p.evidence_sha256!=="string"||!/^[0-9a-f]{64}$/.test(p.evidence_sha256)||!Array.isArray(p.blockers)||
+    !postingBlockers.every(b=>p.blockers.includes(b))||new Set(p.blockers).size!==p.blockers.length)return false;
+  if(!matched)return p.status==="blocked"&&p.accounting===null&&p.blockers.length===6&&p.blockers.includes("settlement_discrepancy");
+  const fees=expected.map(row=>Math.floor((row.gross_minor+50)/100));
+  if(expected.some((row,i)=>row.provider_cost_minor+fees[i]>row.gross_minor))return p.status==="blocked"&&p.accounting===null&&p.blockers.length===6&&p.blockers.includes("accounting_preview_unavailable");
+  if(p.status!=="preview_available"||p.blockers.length!==5||!validAccountingReport(p.accounting,expected.length))return false;
+  const a=p.accounting;
+  return a.synthetic_fee_cash_minor===0&&a.fee_receivable_minor===fees.reduce((sum,n)=>sum+n,0)&&
+    JSON.stringify(a.journals.map(j=>j.lines.reduce((sum,l)=>sum+l.debit_minor,0)).sort((a,b)=>a-b))===JSON.stringify(fees.filter(n=>n>0).sort((a,b)=>a-b));
+}
+
+type SettlementPreview={posting_rehearsal:PostingRehearsal;schema_version:1;format:"internal_normalized_csv";source:"offline_fixture";currency:"LSL";
   outcome:"matched_fixture"|"review_required";reasons:string[];transaction_discrepancies:number;deposit_count:number;
   expected_provider_net_minor:number;reported_provider_net_minor:number;bank_total_minor:number;
   bank_difference_minor:number;transaction_net_difference_minor:number;evidence_sha256:string;
@@ -537,13 +558,14 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
       if(!/^[A-Za-z0-9_.-]{1,32}$/.test(acquirer)||!/^\d{5,20}$/.test(merchant_usn)||!/^\d{5,8}$/.test(cycle)||!bank_csv||new TextEncoder().encode(bank_csv).length>256000)throw Error("Invalid scope");
       const expected=settlementRows(settlementInput.expected),reported=settlementRows(settlementInput.reported);
       const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant)+"/applications/"+encodeURIComponent(application)+"/settlement-cases/csv-preview";
-      const response=await fetch(url,{method:"POST",credentials:"include",cache:"no-store",headers:{"Content-Type":"application/json"},
+      const response=await fetch(url,{method:"POST",credentials:"include",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},
         body:JSON.stringify({acquirer,merchant_usn,cycle,bank_csv,expected,reported})});
       if(!response.ok)throw Error("Preview unavailable");
       const data:unknown=await response.json();
       if(!validSettlementPreview(data)||data.expected_provider_net_minor!==expected.reduce((n,r)=>n+r.gross_minor-r.provider_cost_minor,0)||
         data.reported_provider_net_minor!==reported.reduce((n,r)=>n+r.gross_minor-r.provider_cost_minor,0)||
-        data.reasons.includes("missing_collection_evidence")!==(!expected.length||!reported.length))throw Error("Invalid preview");
+        data.reasons.includes("missing_collection_evidence")!==(!expected.length||!reported.length)||
+        !validPostingRehearsal(data.posting_rehearsal,data.outcome==="matched_fixture",expected))throw Error("Invalid preview");
       setSettlementPreview(data);
     }catch{setMessage("Settlement preview unavailable or invalid. Check synthetic inputs and scope. No settlement evidence displayed.");}
     finally{setBusy(false);inFlight.current=false;}
@@ -1133,6 +1155,14 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
           {settlementPreview.reasons.length>0&&<ul className="list-disc pl-5 text-sm">{settlementPreview.reasons.map(reason=><li key={reason}>{reason.replaceAll("_"," ")}</li>)}</ul>}
           <p className="text-xs break-all">Fixture evidence SHA-256: {settlementPreview.evidence_sha256}</p>
           <p className="text-sm font-semibold">Bank unauthenticated · Not persisted · Posting disabled</p>
+          <div className="rounded-lg border border-border p-3 space-y-2">
+            <h4 className="font-semibold">Financial posting rehearsal</h4>
+            <p className="text-sm">Default card collection test pricing only. No approved agreement or actual transaction evidence.</p>
+            {settlementPreview.posting_rehearsal.accounting?<p className="text-sm">Hypothetical commission receivable: {accountingMoney(settlementPreview.posting_rehearsal.accounting.fee_receivable_minor)} · {settlementPreview.posting_rehearsal.accounting.journal_count} balanced synthetic journals</p>:<p className="text-sm">No journal preview available.</p>}
+            <p className="text-sm font-semibold">Actual posting blocked</p>
+            <ul className="list-disc pl-5 text-sm">{settlementPreview.posting_rehearsal.blockers.map(b=><li key={b}>{b.replaceAll("_"," ")}</li>)}</ul>
+            <p className="text-xs break-all">Scoped rehearsal SHA-256: {settlementPreview.posting_rehearsal.evidence_sha256}</p>
+          </div>
         </div>}
       </section>
     </div>}
