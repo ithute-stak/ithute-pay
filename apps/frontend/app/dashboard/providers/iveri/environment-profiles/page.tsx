@@ -283,7 +283,48 @@ function validSuite(report:SuiteReport){
     report.results.every((r,i)=>!!r&&r.scenario===suiteScenarios[i]&&typeof r.expected==="string"&&typeof r.observed==="string"&&
       typeof r.passed==="boolean"&&r.passed===(r.expected===r.observed))&&report.results.filter(r=>r.passed).length===report.passed;
 }
-type SectionTab="credentials"|"diagnostics"|"tests"|"readiness";
+type SettlementInput={acquirer:string;merchant_usn:string;cycle:string;expected:string;reported:string;bank_csv:string};
+const emptySettlement: SettlementInput={acquirer:"",merchant_usn:"",cycle:"",expected:"",reported:"",bank_csv:""};
+const sampleSettlement: SettlementInput={acquirer:"Nedbank-fixture",merchant_usn:"000001",cycle:"00001",
+  expected:"00000001,200000,3000",reported:"00000001,200000,3000",
+  bank_csv:"acquirer,merchant_usn,cycle,deposit_reference,amount_minor,currency\nNedbank-fixture,000001,00001,fixture-1,197000,LSL\n"};
+function settlementRows(raw:string){
+  if(raw.length>100000)throw Error("Fixture too large");
+  const lines=raw.trim()?raw.trim().split(/\r?\n/):[];
+  if(lines.length>1000)throw Error("Too many rows");
+  const seen=new Set<string>();
+  return lines.map(line=>{
+    const [ref,gross,cost,...extra]=line.split(",");
+    if(extra.length||!/^\d{8}$/.test(ref)||seen.has(ref)||!(/^[1-9]\d{0,9}$/.test(gross))||!(/^(0|[1-9]\d{0,9})$/.test(cost))||Number(cost)>Number(gross))throw Error("Invalid fixture row");
+    seen.add(ref);
+    return {recon_reference:ref,gross_minor:Number(gross),provider_cost_minor:Number(cost)};
+  });
+}
+const settlementReasons=["missing_collection_evidence","transaction_discrepancy","missing_bank_evidence","bank_net_mismatch"] as const;
+type SettlementPreview={schema_version:1;format:"internal_normalized_csv";source:"offline_fixture";currency:"LSL";
+  outcome:"matched_fixture"|"review_required";reasons:string[];transaction_discrepancies:number;deposit_count:number;
+  expected_provider_net_minor:number;reported_provider_net_minor:number;bank_total_minor:number;
+  bank_difference_minor:number;transaction_net_difference_minor:number;evidence_sha256:string;
+  commission_billed_separately:true;bank_authenticated:false;persisted:false;settlement_verified:false;posting_enabled:false;execution_authorized:false};
+function validSettlementPreview(value:unknown):value is SettlementPreview{
+  if(!value||typeof value!=="object")return false;
+  const r=value as SettlementPreview;
+  const nonnegative=(n:unknown,max=9999999999000)=>typeof n==="number"&&Number.isSafeInteger(n)&&n>=0&&n<=max;
+  return r.schema_version===1&&r.format==="internal_normalized_csv"&&r.source==="offline_fixture"&&r.currency==="LSL"&&
+    r.commission_billed_separately===true&&[r.bank_authenticated,r.persisted,r.settlement_verified,r.posting_enabled,r.execution_authorized].every(v=>v===false)&&
+    typeof r.evidence_sha256==="string"&&/^[0-9a-f]{64}$/.test(r.evidence_sha256)&&
+    nonnegative(r.deposit_count,1000)&&nonnegative(r.transaction_discrepancies,2000)&&
+    [r.expected_provider_net_minor,r.reported_provider_net_minor,r.bank_total_minor].every(n=>nonnegative(n))&&
+    Number.isSafeInteger(r.bank_difference_minor)&&r.bank_difference_minor===r.bank_total_minor-r.reported_provider_net_minor&&
+    Number.isSafeInteger(r.transaction_net_difference_minor)&&r.transaction_net_difference_minor===r.reported_provider_net_minor-r.expected_provider_net_minor&&
+    Array.isArray(r.reasons)&&new Set(r.reasons).size===r.reasons.length&&r.reasons.every(v=>settlementReasons.some(reason=>reason===v))&&
+    r.reasons.includes("missing_bank_evidence")===(r.deposit_count===0)&&
+    r.reasons.includes("transaction_discrepancy")===(r.transaction_discrepancies>0)&&
+    r.reasons.includes("bank_net_mismatch")===(r.bank_difference_minor!==0)&&
+    r.outcome===(r.reasons.length?"review_required":"matched_fixture");
+}
+
+type SectionTab="credentials"|"diagnostics"|"tests"|"settlement"|"readiness";
 function Tabs<T extends string>({id,label,items,value,onChange,disabled=false}:{id:string;label:string;items:readonly {id:T;label:string}[];value:T;onChange:(value:T)=>void;disabled?:boolean}){
   return <div role="tablist" aria-label={label} className="flex flex-wrap gap-1 rounded-xl border border-border bg-muted/40 p-1.5">
     {items.map((item,index)=><button key={item.id} type="button" role="tab" id={id+"-tab-"+item.id}
@@ -301,11 +342,11 @@ function Tabs<T extends string>({id,label,items,value,onChange,disabled=false}:{
 }
 const sectionTabs:readonly {id:SectionTab;label:string}[]=[
   {id:"credentials",label:"Credentials & settings"},{id:"diagnostics",label:"Gateway diagnostics"},
-  {id:"tests",label:"Transaction tests"},{id:"readiness",label:"Readiness & validation"}
+  {id:"tests",label:"Transaction tests"},{id:"settlement",label:"Settlement reconciliation"},{id:"readiness",label:"Readiness & validation"}
 ];
 function EnvironmentPanel({ environment,onBusyChange }: { environment: Environment;onBusyChange:(value:boolean)=>void }) {
   const [section,setSection]=useState<SectionTab>("credentials");
-  const tabs=environment==="sandbox"?sectionTabs:sectionTabs.filter(t=>t.id!=="tests");
+  const tabs=environment==="sandbox"?sectionTabs:sectionTabs.filter(t=>t.id!=="tests"&&t.id!=="settlement");
   const tabId="iveri-"+environment;
   const [merchant,setMerchant] = useState("");
   const [application,setApplication] = useState("");
@@ -315,6 +356,10 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   const [gatewayReference,setGatewayReference] = useState("");
   const [gatewayEvidence,setGatewayEvidence] = useState<{outcome:string;http_status:number|null;audit_id:string}|null>(null);
   const [accountingReport,setAccountingReport]=useState<AccountingReport|null>(null);
+  const [settlementInput,setSettlementInput]=useState<SettlementInput>(emptySettlement);
+  const [settlementPreview,setSettlementPreview]=useState<SettlementPreview|null>(null);
+  function resetSettlement(){setSettlementInput(emptySettlement);setSettlementPreview(null);}
+  function editSettlement(key:keyof SettlementInput,value:string){setSettlementInput(old=>({...old,[key]:value}));setSettlementPreview(null);setMessage("");}
   const [debitStatus,setDebitStatus]=useState<DebitStatus|null>(null);
   const [debitExpiry,setDebitExpiry]=useState("");
   const [debitConfirmed,setDebitConfirmed]=useState(emptyDebitConfirmations);
@@ -371,11 +416,11 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     setReporting(false);
   }
   function clearScope() {
-    setAccountingReport(null); resetDebit(); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null); setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
+    resetSettlement(); setAccountingReport(null); resetDebit(); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null); setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
   }
   async function run(action: "load" | "save" | "revoke", values?: FormData) {
     if (!scoped || inFlight.current || (action !== "load" && !summary)) return;
-    inFlight.current=true; setBusy(true); setAccountingReport(null); resetDebit(); setMessage(""); setRehearsal(null); setGatewayReference(""); setGatewayEvidence(null); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null);
+    inFlight.current=true; setBusy(true); resetSettlement(); setAccountingReport(null); resetDebit(); setMessage(""); setRehearsal(null); setGatewayReference(""); setGatewayEvidence(null); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null);
     const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
       "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/"+environment;
     try {
@@ -483,6 +528,25 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
       }
     }catch{setMessage("Status history or observation unavailable. Reload history and review the original attempt. No debit replay is permitted.");}
     finally{setStatusConfirmed(emptyStatusConfirmations);setBusy(false);inFlight.current=false;}
+  }
+  async function previewSettlement(){
+    if(environment!=="sandbox"||!scoped||inFlight.current)return;
+    inFlight.current=true;setBusy(true);setSettlementPreview(null);setMessage("");
+    try{
+      const {acquirer,merchant_usn,cycle,bank_csv}=settlementInput;
+      if(!/^[A-Za-z0-9_.-]{1,32}$/.test(acquirer)||!/^\d{5,20}$/.test(merchant_usn)||!/^\d{5,8}$/.test(cycle)||!bank_csv||new TextEncoder().encode(bank_csv).length>256000)throw Error("Invalid scope");
+      const expected=settlementRows(settlementInput.expected),reported=settlementRows(settlementInput.reported);
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant)+"/applications/"+encodeURIComponent(application)+"/settlement-cases/csv-preview";
+      const response=await fetch(url,{method:"POST",credentials:"include",cache:"no-store",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({acquirer,merchant_usn,cycle,bank_csv,expected,reported})});
+      if(!response.ok)throw Error("Preview unavailable");
+      const data:unknown=await response.json();
+      if(!validSettlementPreview(data)||data.expected_provider_net_minor!==expected.reduce((n,r)=>n+r.gross_minor-r.provider_cost_minor,0)||
+        data.reported_provider_net_minor!==reported.reduce((n,r)=>n+r.gross_minor-r.provider_cost_minor,0)||
+        data.reasons.includes("missing_collection_evidence")!==(!expected.length||!reported.length))throw Error("Invalid preview");
+      setSettlementPreview(data);
+    }catch{setMessage("Settlement preview unavailable or invalid. Check synthetic inputs and scope. No settlement evidence displayed.");}
+    finally{setBusy(false);inFlight.current=false;}
   }
   async function loadAccountingRehearsal(){
     if(environment!=="sandbox"||!scoped||inFlight.current)return;
@@ -1048,6 +1112,30 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
       </div>
     </div>
     </>}
+    {environment==="sandbox"&&<div role="tabpanel" id={tabId+"-panel-settlement"} aria-labelledby={tabId+"-tab-settlement"} hidden={section!=="settlement"}>
+      <section className="rounded-xl border border-border p-4 space-y-4" aria-label="Synthetic bank settlement preview">
+        <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Bank settlement reconciliation</h3><span className="rounded-lg border border-border px-2 py-1 text-xs font-semibold">Offline fixture — non-posting</span></div>
+        <p className="text-sm text-muted-foreground">Compare synthetic expected collections, reported collections and normalized bank deposits. Internal test format only; not an authenticated Nedbank statement. Do not enter actual customer, account or card data. IthutePay commission is billed separately from provider settlement.</p>
+        <div className="flex flex-wrap gap-2"><button type="button" className={button} disabled={busy||!scoped} onClick={()=>{setSettlementInput(sampleSettlement);setSettlementPreview(null);setMessage("");}}>Load synthetic settlement example</button><button type="button" className={button} disabled={busy} onClick={resetSettlement}>Clear fixture</button></div>
+        <div className="grid gap-3 md:grid-cols-3">
+          {([["acquirer","Fixture acquirer",32],["merchant_usn","Fixture merchant USN",20],["cycle","Fixture cycle",8]] as const).map(([key,label,max])=><label key={key} className="text-sm font-medium">{label}<input className={field} value={settlementInput[key]} maxLength={max} disabled={busy||!scoped} onChange={e=>editSettlement(key,e.target.value)} autoComplete="off"/></label>)}
+        </div>
+        <p className="text-xs text-muted-foreground">Collection rows: reconciliation reference, gross minor units, provider cost minor units (no header; one row per line). 100 minor units = M1.00.</p>
+        <div className="grid gap-3 lg:grid-cols-2">
+          {([["expected","Expected collection rows"],["reported","Reported collection rows"]] as const).map(([key,label])=><label key={key} className="text-sm font-medium">{label}<textarea className="mt-1 min-h-28 w-full rounded-xl border border-border bg-background p-3 font-mono text-xs" value={settlementInput[key]} maxLength={100000} disabled={busy||!scoped} onChange={e=>editSettlement(key,e.target.value)}/></label>)}
+        </div>
+        <label className="block text-sm font-medium">Normalized bank CSV<textarea className="mt-1 min-h-32 w-full rounded-xl border border-border bg-background p-3 font-mono text-xs" value={settlementInput.bank_csv} maxLength={256000} disabled={busy||!scoped} onChange={e=>editSettlement("bank_csv",e.target.value)} spellCheck={false}/></label>
+        <button type="button" className={primaryButton} disabled={busy||!scoped||!settlementInput.bank_csv} onClick={()=>void previewSettlement()}>Preview synthetic settlement</button>
+        {settlementPreview&&<div className="space-y-3" role="status">
+          <p className="font-semibold">{settlementPreview.outcome==="matched_fixture"?"Synthetic settlement matched":"Settlement fixture requires review"}</p>
+          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">{([["Expected provider net",settlementPreview.expected_provider_net_minor],["Reported provider net",settlementPreview.reported_provider_net_minor],["Bank deposits",settlementPreview.bank_total_minor],["Bank difference",settlementPreview.bank_difference_minor],["Transaction net difference",settlementPreview.transaction_net_difference_minor]] as const).map(([label,n])=><div key={label} className="rounded-lg border border-border p-3"><p className="text-xs text-muted-foreground">{label}</p><p className="font-semibold tabular-nums">{accountingMoney(n)}</p></div>)}</div>
+          <p className="text-sm">Deposits: {settlementPreview.deposit_count} · Transaction discrepancies: {settlementPreview.transaction_discrepancies}</p>
+          {settlementPreview.reasons.length>0&&<ul className="list-disc pl-5 text-sm">{settlementPreview.reasons.map(reason=><li key={reason}>{reason.replaceAll("_"," ")}</li>)}</ul>}
+          <p className="text-xs break-all">Fixture evidence SHA-256: {settlementPreview.evidence_sha256}</p>
+          <p className="text-sm font-semibold">Bank unauthenticated · Not persisted · Posting disabled</p>
+        </div>}
+      </section>
+    </div>}
     <div role="tabpanel" id={tabId+"-panel-readiness"} aria-labelledby={tabId+"-tab-readiness"} hidden={section!=="readiness"}>
       <div className="space-y-4">
       {(!summary||!scoped)&&<p className="rounded-xl border border-dashed border-border p-5 text-sm text-muted-foreground">Select an active merchant and application, then load profile status to view or configure credentials.</p>}
