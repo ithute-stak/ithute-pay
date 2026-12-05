@@ -102,6 +102,8 @@ test("configuration tabs keep credentials, diagnostics, tests and readiness sepa
   await sandbox.getByRole("tab",{name:"Transaction tests"}).click();
   await expect(sandbox.getByRole("button",{name:"Run synthetic suite"})).toBeVisible();
   await expect(sandbox.getByRole("button",{name:"Run approved PANToken test"})).toBeDisabled();
+  await expect(sandbox.getByRole("checkbox",{name:"Retain successful test token in encrypted storage"})).toBeDisabled();
+  await expect(sandbox.getByRole("button",{name:"Load retained tokens"})).toBeVisible();
   await expect(sandbox.getByText("Server gate locked",{exact:true})).toBeVisible();
   await expect(sandbox.getByRole("button",{name:"Save encrypted sandbox profile"})).toHaveCount(0);
   await sandbox.getByRole("tab",{name:"Gateway diagnostics"}).click();
