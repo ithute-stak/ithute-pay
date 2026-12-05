@@ -1263,7 +1263,7 @@ def read_sandbox_debit_certification(merchant_id: str,application_id: str,enviro
 class SandboxCertificationStatusRequest(BaseModel):
     model_config=ConfigDict(extra="forbid",strict=True)
     expected_version: int=Field(gt=0,le=2147483647)
-    debit_audit_id: UUID
+    debit_audit_id: str=Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
     confirm_test_application: Literal[True]
     confirm_legacy_authentication: Literal[True]
     confirm_readonly_only: Literal[True]
