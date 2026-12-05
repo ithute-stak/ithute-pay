@@ -1405,3 +1405,20 @@ def sandbox_accounting_rehearsal(merchant_id: str,application_id: str,environmen
     report=fixed_lifecycle()
     db.rollback()
     return report
+
+
+@router.get(PROFILE_PATH+"/certification-readiness")
+def certification_readiness_inventory(merchant_id: str,application_id: str,environment: profiles.Environment,
+                                      db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    """Read-only current-profile inventory. Never turns reported evidence into certification."""
+    from providers.iveri.certification_readiness import inventory
+    if environment!="sandbox":
+        raise HTTPException(409,"Certification evidence inventory is sandbox only")
+    try:
+        return inventory(db,merchant_id=merchant_id,application_id=application_id)
+    except LookupError:
+        raise HTTPException(404,"Application unavailable") from None
+    except ValueError:
+        raise HTTPException(409,"Certification inventory unavailable") from None
+    finally:
+        db.rollback()
