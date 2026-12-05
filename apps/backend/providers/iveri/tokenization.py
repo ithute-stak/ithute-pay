@@ -94,7 +94,7 @@ def _exchange(client, config, *, expiry, today):
         token = CardToken(_guid(enquiry["TransactionIndex"]), _TEST_MASK, expiry)
         request_id = _guid(enquiry["RequestID"])
         return TokenizationEvidence("reported_test_token", status, code, token, request_id)
-    except httpx.HTTPError:
+    except (httpx.HTTPError, httpx.StreamError):
         return TokenizationEvidence("transport_unavailable", status)
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
         return TokenizationEvidence("response_review_required", status)
