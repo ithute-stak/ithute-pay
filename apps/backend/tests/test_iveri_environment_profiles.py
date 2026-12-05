@@ -439,6 +439,107 @@ def test_staged_profiles(monkeypatch):
         assert full["proposed_minor"]==5000 and full["hypothetical_remaining_minor"]==2000
         assert client.post(preview_url,json={**preview,"outstanding_minor":0}).json()["outcome"]=="nothing_due"
         assert client.get(schedule_url).json()["installments"]==[item]
+        # A stored assertion must identify the same customer and actual local
+        # installment, current business day, latest revision and exact fingerprint.
+        from uuid import uuid4
+        from datetime import date,timedelta
+        from database.models import ApiKey,CollectionDraft
+        from database.models.collection import LenderRepaymentSnapshot,LoanRepaymentHold
+        from database.schemas.collections import LenderSnapshotInput
+        from services.lender_repayment_snapshots import submit_snapshot
+        from services.security_service import sha256_text
+        from services.payment_customers import register_customer
+        stored_url=schedule_url+"/"+item["id"]+"/stored-repayment-preview"
+        loan=str(uuid4())
+        business_day=date.fromisoformat(day)
+        scope=dict(merchant_id=mid,application_id=aid)
+        with Session(engine) as db:
+            secret="ipb_test_"+"q"*40
+            key=ApiKey(application_id=aid,prefix=secret[:16],secret_hash=sha256_text(secret),
+                last4=secret[-4:],scopes=["payments:collections:test"])
+            db.add(key);db.flush()
+            key_id=key.id
+            customer_id=db.get(PaymentToken,stored_id).customer_id
+            other_customer=register_customer(db,**scope,key="stored-preview-other",external_reference="stored-preview-other")
+            other_customer_id=other_customer.id
+            db.commit()
+        statement=dict(customer_id=customer_id,loan_reference=loan,installment_reference=item["id"],
+            version=1,as_of=day,due_on=day,outstanding_minor=7000,
+            installment_remaining_minor=3500,currency="LSL",confirm_synthetic_only=True)
+        def record_statement(data,when=business_day):
+            with Session(engine) as db:
+                result=submit_snapshot(db,**scope,key_id=key_id,data=LenderSnapshotInput(**data),today=when)
+                db.commit()
+                return result
+        evidence=record_statement(statement)
+        request={k:v for k,v in preview.items() if k!="outstanding_minor"}
+        request.update(loan_reference=loan,expected_snapshot_version=1,
+            expected_snapshot_fingerprint=evidence["fingerprint"])
+        actor.role="developer"
+        assert client.post(stored_url,json=request).status_code==403
+        actor.role="platform_admin"
+        assert client.post(stored_url.replace(test,live,1),json=request).status_code==409
+        assert client.post(stored_url.replace(test,path(aid,"sandbox",oid),1),json=request).status_code==404
+        for changes in ({"expected_snapshot_fingerprint":"0"*64},{"expected_snapshot_version":2},
+                {"expected_version":1},{"expected_profile_version":1},{"loan_reference":str(uuid4())}):
+            assert client.post(stored_url,json={**request,**changes}).status_code==409
+        for changes in ({"outstanding_minor":99999},{"expected_snapshot_version":True},
+                {"expected_snapshot_fingerprint":"invalid"},{"assume_partial_permission":"true"},
+                {"confirm_synthetic_only":False}):
+            assert client.post(stored_url,json={**request,**changes}).status_code==422
+        response=client.post(stored_url,json=request)
+        assert response.status_code==200,response.text
+        assert response.json()["outcome"]=="amount_change_requires_permission"
+        assert response.json()["proposed_minor"]==0
+        permitted_request={**request,"assume_partial_permission":True}
+        response=client.post(stored_url,json=permitted_request)
+        assert response.status_code==200,response.text
+        result=response.json()
+        assert result["source"]=="authenticated_test_application_assertion"
+        assert result["snapshot_id"]==evidence["id"] and result["snapshot_fingerprint"]==evidence["fingerprint"]
+        assert result["snapshot_version"]==1 and result["outstanding_minor"]==7000
+        assert result["installment_remaining_minor"]==3500 and result["proposed_minor"]==3500
+        assert result["hypothetical_remaining_minor"]==3500
+        assert all(result[k] is False for k in ("debt_verified","partial_permission_verified",
+            "reservation_created","consent_verified","balance_verified","execution_authorized",
+            "dispatch_enabled","posting_enabled","retry_authorized"))
+        assert response.headers["cache-control"]=="no-store"
+        for changes,when in (({"customer_id":other_customer_id},business_day),
+                ({"installment_reference":str(uuid4())},business_day),
+                ({"due_on":"2000-01-01"},business_day),
+                ({"as_of":(business_day-timedelta(days=1)).isoformat()},business_day-timedelta(days=1))):
+            bad=record_statement({**statement,"loan_reference":str(uuid4()),**changes},when)
+            assert client.post(stored_url,json={**permitted_request,"loan_reference":bad["loan_reference"],
+                "expected_snapshot_fingerprint":bad["fingerprint"]}).status_code==409
+        updated=record_statement({**statement,"version":2,"outstanding_minor":1500,"installment_remaining_minor":1500})
+        assert client.post(stored_url,json=permitted_request).status_code==409
+        current={**permitted_request,"expected_snapshot_version":2,"expected_snapshot_fingerprint":updated["fingerprint"]}
+        assert client.post(stored_url,json=current).json()["proposed_minor"]==1500
+        # Existing unresolved hold is a conservative exclusion, regardless of
+        # its snapshot revision. Construct an isolated legacy fixture hold.
+        with Session(engine) as db:
+            draft=CollectionDraft(application_id=aid,idempotency_key="stored-preview-hold",
+                reference="stored-preview-hold",fingerprint="1"*64,provider="iveri",payment_method="card",
+                amount_minor=1500,currency="LSL")
+            db.add(draft);db.flush()
+            legacy=LoanRepaymentHold(application_id=aid,installment_id=item["id"],draft_id=draft.id,
+                loan_reference=loan,installment_reference=item["id"],snapshot_version=2,
+                snapshot_fingerprint=updated["fingerprint"],amount_minor=1500)
+            db.add(legacy);db.commit()
+            hold_id,draft_id=legacy.id,draft.id
+        assert client.post(stored_url,json=current).status_code==409
+        with Session(engine) as db:
+            db.delete(db.get(LoanRepaymentHold,hold_id));db.flush()
+            db.delete(db.get(CollectionDraft,draft_id));db.commit()
+        settled=record_statement({**statement,"version":3,"outstanding_minor":0,"installment_remaining_minor":0})
+        final_request={**current,"expected_snapshot_version":3,"expected_snapshot_fingerprint":settled["fingerprint"]}
+        final_preview=client.post(stored_url,json=final_request)
+        assert final_preview.status_code==200,final_preview.text
+        assert final_preview.json()["outcome"]=="nothing_due" and final_preview.json()["proposed_minor"]==0
+        assert client.get(schedule_url).json()["installments"]==[item]
+        with Session(engine) as db:
+            assert db.scalar(select(func.count()).select_from(CollectionDraft))==0
+            assert db.scalar(select(func.count()).select_from(LenderRepaymentSnapshot))==7
         held=client.post(hold_url,json=hold)
         assert held.status_code==200,held.text
         assert held.json()["state"]=="sandbox_held" and held.json()["version"]==1
