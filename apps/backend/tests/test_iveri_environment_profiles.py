@@ -414,7 +414,7 @@ def test_staged_profiles(monkeypatch):
         assert client.post(preview_url,json=preview).status_code==403
         actor.role="platform_admin"
         assert client.post(preview_url.replace(test,live,1),json=preview).status_code==409
-        assert client.post(preview_url.replace(test,path(aid,"sandbox",oid),1),json=preview).status_code==409
+        assert client.post(preview_url.replace(test,path(aid,"sandbox",oid),1),json=preview).status_code==404
         for change in ({"expected_profile_version":1},{"expected_mandate_version":1},{"expected_version":1}):
             assert client.post(preview_url,json={**preview,**change}).status_code==409
         for change in ({"requested_minor":0},{"outstanding_minor":-1},{"outstanding_minor":True},
