@@ -19,7 +19,7 @@ class CardInstallment(Base, TimestampMixin):
     __table_args__ = (
         UniqueConstraint("consent_id","period",name="uq_card_installment_period"),
         CheckConstraint("amount_minor BETWEEN 1 AND 9999999999 AND version >= 0 AND consent_version >= 0",name="ck_card_installment_terms"),
-        CheckConstraint("(state = 'planned' AND draft_id IS NULL) OR (state = 'reserved' AND draft_id IS NOT NULL) OR state = 'cancelled'",name="ck_card_installment_state"),
+        CheckConstraint("(state = 'planned' AND draft_id IS NULL) OR (state = 'reserved' AND draft_id IS NOT NULL) OR state = 'cancelled' OR (state IN ('sandbox_planned','sandbox_held','sandbox_cancel') AND draft_id IS NULL)",name="ck_card_installment_state"),
     )
 
 
