@@ -19,6 +19,7 @@ type Profile = Metadata & {
   application_id:string; master_application_id:string; master_profile_version:number;
   state:"pending"|"reviewed"|"suspended"; settlement_reference:string; funding_reference:string;
   settlement_model:"provider_direct"; source:"sandbox_rehearsal";
+  provider_mode?:string; merchant_fields?:Record<string,string>;
   bank_accounts_verified:false; provider_certified:false; dispatch_enabled:false;
   posting_enabled:false; execution_authorized:false; live_enabled:false;
 };
