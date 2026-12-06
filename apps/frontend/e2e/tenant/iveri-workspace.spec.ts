@@ -622,3 +622,49 @@ test("sandbox certification inventory is read only and does not promote reported
   await expect(page.getByRole("region",{name:"Certification readiness inventory"})).toHaveCount(0);
   expect(gets).toBe(3);
 });
+
+
+test("native report archive rehearsal stays offline and rejects unsafe responses",async({page})=>{
+  let unsafe=false,gets=0;
+  const report={schema_version:1,environment:"sandbox",source:"fixed_archive_fixtures",
+    checks:{empty_envelope:"unverified_only",unknown_rows:"unverified_only",count_conflict:"rejected",wrong_filename:"rejected",path_traversal:"rejected",extra_member:"rejected",xml_declaration:"rejected",wrong_direction:"rejected"},
+    blockers:["nedbank_report_schema","authenticated_redacted_sample","bank_approved_settlement_mapping"],
+    native_schema_verified:false,bank_authenticated:false,rows_extracted:false,settlement_verified:false,persisted:false,network_requested:false,posting_enabled:false,live_enabled:false};
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith("/auth/me"))return route.fulfill({json:{id:"fixture-admin",full_name:"Fixture Admin",email:"fixture@example.invalid",role:"platform_super_admin",is_active:true}});
+    if(path.endsWith("/admin/merchants"))return route.fulfill({json:[{id:"m1",name:"Test merchant",status:"active"}]});
+    if(path.endsWith("/admin/applications"))return route.fulfill({json:[
+      {id:"a1",merchant_id:"m1",name:"Test app",environment:"test",status:"active"},
+      {id:"a2",merchant_id:"m1",name:"Second test app",environment:"test",status:"active"},
+      {id:"a3",merchant_id:"m1",name:"Live app",environment:"live",status:"active"}]});
+    if(path.endsWith("/report-rehearsal")){
+      expect(route.request().method()).toBe("GET");
+      expect(path).toContain("/merchants/m1/applications/a1/environment-profiles/sandbox/");
+      gets++;return route.fulfill({json:{...report,bank_authenticated:unsafe}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/dashboard/providers/iveri/environment-profiles");
+  const sandbox=page.getByRole("region",{name:"Sandbox configuration",exact:true});
+  await sandbox.getByRole("tab",{name:"Settlement reconciliation",exact:true}).click();
+  const panel=sandbox.getByRole("region",{name:"Native report archive rehearsal"});
+  const run=panel.getByRole("button",{name:"Run offline archive checks"});
+  await expect(run).toBeDisabled();
+  await sandbox.getByLabel("Merchant",{exact:true}).selectOption("m1");
+  await sandbox.getByLabel("Internal test application").selectOption("a1");
+  await run.click();
+  await expect(panel.getByText("Unverified envelope only",{exact:true})).toHaveCount(2);
+  await expect(panel.getByText("Rejected as expected",{exact:true})).toHaveCount(6);
+  await expect(panel.getByText("Bank unauthenticated · Rows not extracted · Posting disabled",{exact:true})).toBeVisible();
+  unsafe=true;await run.click();
+  await expect(sandbox.getByText("Archive rehearsal unavailable or inconsistent. No report evidence displayed.",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Unverified envelope only",{exact:true})).toHaveCount(0);
+  unsafe=false;await run.click();
+  await expect(panel.getByText("Unverified envelope only",{exact:true})).toHaveCount(2);
+  await sandbox.getByLabel("Internal test application").selectOption("a2");
+  await expect(panel.getByText("Unverified envelope only",{exact:true})).toHaveCount(0);
+  await page.getByRole("tab",{name:"Production / Live",exact:true}).click();
+  await expect(page.getByRole("region",{name:"Native report archive rehearsal"})).toHaveCount(0);
+  expect(gets).toBe(3);
+});
