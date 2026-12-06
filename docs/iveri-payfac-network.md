@@ -129,3 +129,33 @@ retry or provider network command is created. These are *local fixture*
 reservations only; a tenant's existing encrypted token does not become a
 master-bound token. Actual PayFac token enrollment and verified consent under
 the master roles still require bank-supported capability and separate tests.
+
+
+## Authenticated loan references and reconciliation (Phase 3E)
+
+Use the existing dedicated test collection API key and lender-snapshot API.
+The snapshot identifies the opaque loan UUID and the exact local installment
+UUID. For a current due, unheld installment with a matching local card
+collection draft, submit POST /api/v1/payments/collections/payfac-loan-holds
+with loan_reference, draft_id, expected_snapshot_version,
+expected_snapshot_fingerprint, expected_installment_version, and
+confirm_synthetic_only=true. No company, token, routing credential, or amount
+override is accepted. The authenticated application determines the company.
+The stored customer, installment, draft and consent must agree. This endpoint
+requires the exact asserted installment amount; it does not infer permission
+to reduce it. Existing partial repayment rehearsals are unchanged.
+
+Migration 0062 records one immutable binding from the existing loan hold to
+the exact lender assertion and Phase 3D route snapshot. The whole reservation
+and binding are atomic. Exact repeats return the existing historical record;
+conflicting revisions cannot create a second hold. Existing generic loan holds
+are not retroactively promoted to authenticated PayFac evidence.
+
+GET /api/v1/payments/collections/payfac-loan-holds/{loan_reference} returns the
+company's own historical route, loan/instalment references, original snapshot,
+and existing loan lifecycle. Later lender revisions are signalled without
+changing the original hold. Existing administrator review/cancellation remains
+available; a cancelled or unknown outcome cannot trigger a retry, release the
+loan exclusion or mark a payment or settlement as verified. Suspended company
+routes remain readable as history while new reservations are blocked.
+No bank report, money movement, settlement proof or accounting entry exists.

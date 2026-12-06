@@ -222,8 +222,111 @@ def test_collection_api_real_authentication(monkeypatch):
         assert client.post(path+"/cancel",json={"version":0},headers=headers[0]).json()["state"]=="cancelled"
         assert client.post(path+"/cancel",json={"version":0},headers=headers[0]).status_code==409
         assert client.post(url,json=data,headers=headers[0]).json()["state"]=="cancelled"
+        # PayFac loan hold binds the latest authenticated lender revision to an
+        # existing due installment and card draft; never creates a payment.
+        from datetime import date
+        from services.card_consents import register_consent_fixture
+        from services.card_installments import plan_installment
+        from services.loan_repayment_holds import transition_loan_fixture
+        from database.models import CardInstallment
+        from database.models.collection import LoanRepaymentHold
+        from database.models.iveri_payfac import IVeriPayfacLoanBinding, IVeriPayfacInstallmentRoute
+        import httpx
+
+        def no_network(*args, **kwargs):
+            raise AssertionError("Offline loan reconciliation cannot access a provider")
+        monkeypatch.setattr(httpx.HTTPTransport,"handle_request",no_network)
+        today=date.fromisoformat(snapshot["due_on"])
         with Session(engine) as db:
-            assert db.scalar(select(func.count()).select_from(CollectionDraft))==1
+            consent=register_consent_fixture(db,**scope,customer_id=customer_id,
+                public_token=public_token,reference="payfac-loan-fixture",evidence_sha256="a"*64,
+                maximum_minor=50000,starts_on=today,ends_on=today,frequency="once")
+            item=plan_installment(db,**scope,customer_id=customer_id,consent_id=consent.id,
+                due_on=today,amount_minor=25000)
+            item_id=item.id
+            db.commit()
+        loan_ref=str(uuid4())
+        claim={**statement,"loan_reference":loan_ref,"installment_reference":item_id,
+            "outstanding_minor":30000,"installment_remaining_minor":25000}
+        claim_response=client.post(snapshots,json=claim,headers=headers[0])
+        assert claim_response.status_code==200,claim_response.text
+        claim_result=claim_response.json()
+        draft=client.post(url,json={**data,"amount":"250","reference":"payfac-loan-draft"},
+            headers={**headers[0],"Idempotency-Key":"payfac-loan-draft"})
+        assert draft.status_code==200,draft.text
+        draft_id=draft.json()["id"]
+        holds_url=url+"/payfac-loan-holds"
+        held_url=holds_url+"/"+loan_ref
+        hold_request={"loan_reference":loan_ref,"draft_id":draft_id,"expected_snapshot_version":1,
+            "expected_snapshot_fingerprint":claim_result["fingerprint"],"expected_installment_version":0,
+            "confirm_synthetic_only":True}
+        assert client.get(held_url,headers=headers[0]).status_code==404
+        assert client.post(holds_url,json=hold_request).status_code==401
+        assert client.post(holds_url,json=hold_request,headers=headers[2]).status_code==403
+        assert client.post(holds_url,json=hold_request,headers=headers[1]).status_code==409
+        for invalid in ({"loan_reference":str(uuid4())},{"draft_id":str(uuid4())},
+                        {"expected_snapshot_version":2},{"expected_snapshot_fingerprint":"0"*64},
+                        {"expected_installment_version":1}):
+            assert client.post(holds_url,json={**hold_request,**invalid},headers=headers[0]).status_code==409
+        for invalid in ({"merchant_id":scope["merchant_id"]},{"amount_minor":1},{"execution_authorized":True}):
+            assert client.post(holds_url,json={**hold_request,**invalid},headers=headers[0]).status_code==422
+        # A newer lender assertion supersedes the original before reservation.
+        mismatched=client.post(snapshots,json={**claim,"version":2,"installment_remaining_minor":20000},
+            headers=headers[0]).json()
+        assert client.post(holds_url,json=hold_request,headers=headers[0]).status_code==409
+        assert client.post(holds_url,json={**hold_request,"expected_snapshot_version":2,
+            "expected_snapshot_fingerprint":mismatched["fingerprint"]},headers=headers[0]).status_code==409
+        updated=client.post(snapshots,json={**claim,"version":3},headers=headers[0]).json()
+        hold_request.update(expected_snapshot_version=3,expected_snapshot_fingerprint=updated["fingerprint"])
+        with Session(engine) as db:
+            assert db.get(CardInstallment,item_id).state=="planned"
+            assert db.scalar(select(func.count()).select_from(LoanRepaymentHold))==0
+            assert db.get(IVeriPayfacInstallmentRoute,item_id) is None
+        held=client.post(holds_url,json=hold_request,headers=headers[0])
+        assert held.status_code==200,held.text
+        record=held.json()
+        assert record["loan_reference"]==loan_ref and record["installment_reference"]==item_id
+        assert record["amount_minor"]==25000 and record["snapshot_version"]==3
+        assert record["snapshot_fingerprint"]==updated["fingerprint"]
+        assert record["reconciliation_status"]=="awaiting_provider_evidence" and record["snapshot_is_latest"]
+        assert record["payfac_route"]["merchant_sub_id"]=="TEST-TENANT"
+        assert all(record[k] is False for k in ("payment_verified","settlement_verified","debt_verified",
+            "mandate_verified","execution_authorized","dispatch_enabled","posting_enabled","retry_authorized","live_enabled"))
+        assert public_token not in held.text and "CertificateID" not in held.text
+        assert held.headers["cache-control"]=="no-store"
+        assert client.post(holds_url,json=hold_request,headers=headers[0]).json()==record
+        assert client.get(held_url,headers=headers[0]).json()==record
+        assert client.get(held_url,headers=headers[1]).status_code==404
+        assert client.post(url+"/"+draft_id+"/cancel",json={"version":0},headers=headers[0]).status_code==409
+        # Current lender assertions can change; the frozen route and hold remain
+        # tied to the original snapshot and never authorize another debit.
+        newer=client.post(snapshots,json={**claim,"version":4,"outstanding_minor":0,
+            "installment_remaining_minor":0},headers=headers[0])
+        assert newer.status_code==200,newer.text
+        assert client.get(held_url,headers=headers[0]).json()["snapshot_is_latest"] is False
+        assert client.post(holds_url,json={**hold_request,"expected_snapshot_version":4,
+            "expected_snapshot_fingerprint":newer.json()["fingerprint"]},headers=headers[0]).status_code==409
+        with Session(engine) as db:
+            assert db.scalar(select(func.count()).select_from(IVeriPayfacLoanBinding))==1
+            db.get(IVeriPayfacProfile,aid).state="suspended"
+            db.flush()
+            transition_loan_fixture(db,**scope,hold_id=record["id"],expected_version=0,
+                event="review_required",reason="unknown_outcome")
+            db.commit()
+        review=client.get(held_url,headers=headers[0]).json()
+        assert review["reconciliation_status"]=="review_required" and review["retry_authorized"] is False
+        assert review["payfac_route"]==record["payfac_route"]
+        with Session(engine) as db:
+            transition_loan_fixture(db,**scope,hold_id=record["id"],expected_version=1,
+                event="cancelled_offline",reason="operator_cancelled")
+            db.commit()
+        cancelled=client.get(held_url,headers=headers[0]).json()
+        assert cancelled["reconciliation_status"]=="cancelled_offline"
+        assert cancelled["loan_hold_released"] is False and cancelled["payment_verified"] is False
+        assert client.post(holds_url,json=hold_request,headers=headers[0]).json()==cancelled
+        assert client.get(held_url,headers=headers[1]).status_code==404
+        with Session(engine) as db:
+            assert db.scalar(select(func.count()).select_from(CollectionDraft))==2
             assert db.scalar(select(func.count()).select_from(PaymentIntent))==0
             assert db.scalar(select(func.count()).select_from(JournalEntry))==0
             db.get(TenantMerchantContract,cid).expires_at=datetime.now(timezone.utc)-timedelta(days=1)

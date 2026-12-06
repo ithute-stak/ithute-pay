@@ -1,5 +1,6 @@
 """Unified test collection lifecycle; never dispatches or posts a payment."""
 from uuid import UUID
+from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -132,6 +133,44 @@ def read_lender_snapshot(loan_reference: UUID,db: Session=Depends(get_db),
         loan_reference=str(loan_reference),today=_business_date())
     if result is None:
         raise HTTPException(404,"Lender snapshot unavailable")
+    return result
+
+
+class PayfacLoanHoldRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    loan_reference: UUID
+    draft_id: UUID
+    expected_snapshot_version: int=Field(gt=0,le=2147483647,strict=True)
+    expected_snapshot_fingerprint: str=Field(pattern=r"^[0-9a-f]{64}$")
+    expected_installment_version: int=Field(ge=0,le=2147483646,strict=True)
+    confirm_synthetic_only: Literal[True]
+
+
+@router.post("/payfac-loan-holds")
+def reserve_payfac_loan(data: PayfacLoanHoldRequest,db: Session=Depends(get_db),
+                        ctx: MerchantContext=Depends(collection_context)):
+    from services.payfac_loan_reconciliation import reserve_bound_loan
+    try:
+        result=reserve_bound_loan(db,merchant_id=ctx.merchant.id,application_id=ctx.application.id,
+            today=_business_date(),**data.model_dump(mode="json"))
+        db.commit()
+        return result
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409,"PayFac loan reservation unavailable or conflicting") from None
+
+
+@router.get("/payfac-loan-holds/{loan_reference}")
+def payfac_loan_reconciliation(loan_reference: UUID,db: Session=Depends(get_db),
+                                ctx: MerchantContext=Depends(collection_context)):
+    from services.payfac_loan_reconciliation import read_bound_loan
+    try:
+        result=read_bound_loan(db,merchant_id=ctx.merchant.id,application_id=ctx.application.id,
+            loan_reference=str(loan_reference))
+    except ValueError:
+        raise HTTPException(409,"PayFac loan evidence requires review") from None
+    if result is None:
+        raise HTTPException(404,"PayFac loan hold unavailable")
     return result
 
 
