@@ -818,3 +818,111 @@ test("PayFac company administration keeps synthetic profiles scoped and payments
   await expect(page.getByRole("heading",{name:"Propose synthetic company profile"})).toBeVisible();
   expect(actions).toHaveLength(6);
 });
+
+
+test("PayFac settlement tab uses scoped synthetic commission and report APIs", async ({page})=>{
+  const master="10000000-0000-4000-8000-000000000001",alpha="10000000-0000-4000-8000-000000000002",beta="10000000-0000-4000-8000-000000000003";
+  const ma="20000000-0000-4000-8000-000000000001",aa="20000000-0000-4000-8000-000000000002",ba="20000000-0000-4000-8000-000000000003";
+  const companyRef="30000000-0000-4000-8000-000000000001",funding="30000000-0000-4000-8000-000000000002",item="40000000-0000-4000-8000-000000000001",draft="40000000-0000-4000-8000-000000000002",reportId="50000000-0000-4000-8000-000000000001";
+  const flags={source:"sandbox_rehearsal",bank_accounts_verified:false,provider_certified:false,split_approved:false,dispatch_enabled:false,posting_enabled:false,execution_authorized:false,live_enabled:false};
+  const profile={...flags,application_id:aa,master_application_id:ma,master_profile_version:1,sub_id:"TEST-ALPHA",name:"Synthetic Alpha",city:"Maseru",region:"Maseru",postal_code:"100",address:"Synthetic Street",category_code:"5311",state:"reviewed",settlement_reference:companyRef,funding_reference:funding,settlement_model:"provider_direct"};
+  let destinationState="",commissionRef="",unsafe=false,matched=false,suspendedCompany=false,previews=0,matches=0;
+  const defaultAllocation={company_bank_minor:970,provider_cost_minor:30,platform_bank_minor:0,illustrative_separate_commission_minor:10,company_net_after_commission_minor:960};
+  const splitAllocation={company_bank_minor:960,provider_cost_minor:30,platform_bank_minor:10,illustrative_separate_commission_minor:0,company_net_after_commission_minor:960};
+  const masterPath="/admin/iveri/payfac/merchants/"+master+"/applications/"+ma;
+  const companyPath="/admin/iveri/payfac/merchants/"+alpha+"/applications/"+aa;
+  await page.route("**/api/v1/**",async route=>{
+    const pathname=new URL(route.request().url()).pathname,method=route.request().method();
+    if(pathname.endsWith("/auth/me"))return route.fulfill({json:{id:"admin",role:"platform_super_admin",full_name:"Administrator",email:"admin@example.invalid"}});
+    if(pathname.endsWith("/admin/merchant-network/master"))return route.fulfill({json:{merchant_id:master,active:true}});
+    if(pathname.endsWith("/admin/merchants"))return route.fulfill({json:[{id:master,name:"Master",status:"active"},{id:alpha,name:"Alpha",status:"active"},{id:beta,name:"Beta",status:"active"}]});
+    if(pathname.endsWith("/admin/applications"))return route.fulfill({json:[{id:ma,merchant_id:master,name:"Master Test",environment:"test",status:"active"},{id:aa,merchant_id:alpha,name:"Alpha Test",environment:"test",status:"active"},{id:ba,merchant_id:beta,name:"Beta Test",environment:"test",status:"active"}]});
+    if(pathname.includes("/commission-destination")){
+      expect(pathname).toContain(masterPath);
+      if(method==="GET"&&!destinationState)return route.fulfill({status:404,json:{}});
+      if(pathname.endsWith("/review"))destinationState="reviewed";
+      else if(pathname.endsWith("/suspend"))destinationState="suspended";
+      else if(method==="POST"){
+        const body=route.request().postDataJSON();
+        expect(body).toEqual({account_reference:expect.stringMatching(/^[0-9a-f-]{36}$/i),confirm_synthetic_only:true});
+        commissionRef=body.account_reference;destinationState="pending";
+      }
+      return route.fulfill({json:{...flags,master_application_id:ma,master_profile_version:1,account_reference:commissionRef,state:destinationState}});
+    }
+    if(pathname.endsWith(companyPath))return route.fulfill({json:{...profile,state:suspendedCompany?"suspended":"reviewed"}});
+    if(pathname.endsWith("/settlement-preview")){
+      expect(pathname).toContain(companyPath+"/installments/"+item);
+      expect(method).toBe("POST");
+      expect(route.request().postDataJSON()).toEqual({provider_cost_minor:30,confirm_synthetic_only:true});
+      previews++;
+      return route.fulfill({json:{...flags,execution_authorized:unsafe,invoice_authorized:false,alternatives_mutually_exclusive:true,
+        settlement_model:"provider_direct",currency:"LSL",merchant_id:alpha,application_id:aa,installment_id:item,draft_id:draft,
+        merchant_sub_id:"TEST-ALPHA",company_settlement_reference:companyRef,commission_destination_role:"platform_master",
+        commission_account_reference:destinationState==="reviewed"?commissionRef:null,operation:"recurring",gross_minor:1000,provider_cost_minor:30,commission_minor:10,
+        default_separate_invoice:defaultAllocation,candidate_direct_split:splitAllocation}});
+    }
+    if(pathname.endsWith("/split-reconciliation")){
+      expect(pathname).toContain(companyPath+"/installments/"+item);
+      if(method==="POST"){
+        expect(route.request().postDataJSON()).toEqual({report_reference:reportId,company_reference:companyRef,commission_reference:commissionRef,merchant_sub_id:"TEST-ALPHA",
+          gross_minor:1000,provider_cost_minor:30,company_bank_minor:960,platform_bank_minor:10,confirm_synthetic_only:true});
+        matched=true;matches++;
+      }
+      if(!matched)return route.fulfill({status:404,json:{}});
+      return route.fulfill({json:{...flags,invoice_authorized:false,settlement_verified:false,candidate_direct_split_only:true,separate_commission_minor:0,state:"synthetic_match",currency:"LSL",settlement_model:"provider_direct",
+        application_id:aa,installment_id:item,draft_id:draft,merchant_sub_id:"TEST-ALPHA",report_reference:reportId,company_reference:companyRef,
+        commission_reference:commissionRef,gross_minor:1000,provider_cost_minor:30,company_bank_minor:960,platform_bank_minor:10}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/dashboard/providers/iveri/payfac");
+  await page.getByRole("tab",{name:"Settlement and commission"}).click();
+  const destination=page.getByRole("region",{name:"Master commission destination"});
+  await destination.getByLabel("Master collection application").selectOption(ma);
+  await destination.getByRole("button",{name:"Load commission destination"}).click();
+  await expect(destination.getByRole("button",{name:"Propose commission destination"})).toBeDisabled();
+  await destination.getByLabel("Confirm synthetic commission reference only").check();
+  await destination.getByRole("button",{name:"Propose commission destination"}).click();
+  await expect(destination.getByRole("heading",{name:"Commission destination · pending"})).toBeVisible();
+  page.once("dialog",d=>d.accept());
+  await destination.getByRole("button",{name:"Review commission destination"}).click();
+  await expect(destination.getByRole("heading",{name:"Commission destination · reviewed"})).toBeVisible();
+  await page.getByLabel("Lending company",{exact:true}).selectOption(alpha);
+  await page.getByLabel("Company test application").selectOption(aa);
+  await page.getByRole("button",{name:"Load company profile"}).click();
+  const panel=page.getByRole("region",{name:"Company settlement rehearsal"});
+  await panel.getByLabel("Test installment UUID").fill(item);
+  await panel.getByLabel("Synthetic provider cost (minor units)").fill("30");
+  const preview=panel.getByRole("button",{name:"Preview settlement allocation"});
+  await expect(preview).toBeDisabled();
+  await panel.getByLabel("Confirm synthetic fee preview only").check();
+  unsafe=true;await preview.click();
+  await expect(panel.getByText("Settlement request unavailable, mismatched or unsafe.",{exact:false})).toBeVisible();
+  await expect(panel.getByRole("heading",{name:"Settlement allocation comparison"})).toHaveCount(0);
+  unsafe=false;await panel.getByLabel("Confirm synthetic fee preview only").check();await preview.click();
+  await expect(panel.getByRole("heading",{name:"Settlement allocation comparison"})).toBeVisible();
+  await expect(panel.getByText("Model A · separate commission (default)")).toBeVisible();
+  await expect(panel.getByText("Candidate direct split · not approved")).toBeVisible();
+  for(const [label,value] of [["Synthetic report reference",reportId],["Reported company reference",companyRef],["Reported commission reference",commissionRef],
+      ["Reported gross (minor units)","1000"],["Reported provider cost (minor units)","30"],["Reported company credit (minor units)","960"],["Reported IthutePay credit (minor units)","10"]]){
+    await panel.getByLabel(label,{exact:true}).fill(value);
+  }
+  const match=panel.getByRole("button",{name:"Match synthetic split report"});
+  await expect(match).toBeDisabled();
+  await panel.getByLabel("Confirm synthetic test report only").check();
+  await match.click();
+  await expect(panel.getByRole("heading",{name:"Historical synthetic split match"})).toBeVisible();
+  await expect(panel.getByText("Bank settlement unverified · invoice and posting disabled")).toBeVisible();
+  page.once("dialog",d=>d.accept());await destination.getByRole("button",{name:"Suspend commission destination"}).click();
+  await expect(destination.getByRole("heading",{name:"Commission destination · suspended"})).toBeVisible();
+  await expect(panel.getByRole("heading",{name:"Settlement allocation comparison"})).toHaveCount(0);
+  suspendedCompany=true;await page.getByRole("button",{name:"Load company profile"}).click();
+  await panel.getByLabel("Test installment UUID").fill(item);
+  await expect(preview).toBeDisabled();
+  await panel.getByRole("button",{name:"Load historical split evidence"}).click();
+  await expect(panel.getByRole("heading",{name:"Historical synthetic split match"})).toBeVisible();
+  await page.getByLabel("Lending company",{exact:true}).selectOption(beta);
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByText(reportId,{exact:false})).toHaveCount(0);
+  expect(previews).toBe(2);expect(matches).toBe(1);
+});

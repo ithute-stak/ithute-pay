@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { CommissionDestinationPanel, CompanySettlementPanel } from "./settlement-panels";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { useMeQuery, useAdminMerchantsQuery, useAdminApplicationsQuery } from "@/store/gateway-api";
 
@@ -46,7 +47,9 @@ export default function PayFacCompaniesPage() {
   const allowed=user?.role==="platform_admin"||user?.role==="platform_super_admin";
   const {data:merchants=[],isError:merchantError}=useAdminMerchantsQuery(undefined,{skip:!allowed});
   const {data:applications=[],isError:appError}=useAdminApplicationsQuery(undefined,{skip:!allowed});
+  const [view,setView]=useState<"companies"|"settlement">("companies");
   const [master,setMaster]=useState("");
+  const [revision,setRevision]=useState(0);
   const [masterError,setMasterError]=useState("");
   const [merchant,setMerchant]=useState("");
   const [application,setApplication]=useState("");
@@ -80,7 +83,7 @@ export default function PayFacCompaniesPage() {
   function reset() {setProfile(null);setMissing(false);setPreview(null);setMessage("");setForm(empty);setConfirmed(false);}
   async function request(action:Action) {
     if(!scoped||busy)return;
-    setBusy(true);setMessage("");setPreview(null);setConfirmed(false);
+    setBusy(true);setMessage("");setPreview(null);setConfirmed(false);setRevision(r=>r+1);
     const path=API+"/admin/iveri/payfac/merchants/"+encodeURIComponent(merchant)+"/applications/"+encodeURIComponent(application);
     try {
       const method=action==="load"||action==="preview"?"GET":"POST";
@@ -123,6 +126,10 @@ export default function PayFacCompaniesPage() {
       <p className="text-sm">Master: {activeMerchants.find(m=>m.id===master)?.name??(masterError||"Loading registered master…")}</p>
       {(merchantError||appError)&&<p role="alert">Company or application list unavailable.</p>}
     </div>
+    <div role="tablist" aria-label="PayFac management" className="flex flex-wrap gap-2 border-b border-border pb-2">
+      <button type="button" role="tab" id="payfac-companies-tab" aria-controls="payfac-companies-panel" aria-selected={view==="companies"} className={button+(view==="companies"?" bg-muted":"")} onClick={()=>setView("companies")}>Company onboarding</button>
+      <button type="button" role="tab" id="payfac-settlement-tab" aria-controls="payfac-settlement-panel" aria-selected={view==="settlement"} className={button+(view==="settlement"?" bg-muted":"")} onClick={()=>setView("settlement")}>Settlement and commission</button>
+    </div>
     <section aria-label="Company scope" className="rounded-2xl border border-border bg-card p-5 space-y-4">
       <h2 className="font-bold">Select a lending company</h2>
       <div className="grid gap-4 md:grid-cols-2">
@@ -136,6 +143,7 @@ export default function PayFacCompaniesPage() {
       <button className={button} disabled={!scoped||busy} onClick={()=>void request("load")}>Load company profile</button>
       {message&&<p role="status" className="text-sm">{message}</p>}
     </section>
+    {view==="companies"&&<div role="tabpanel" id="payfac-companies-panel" aria-labelledby="payfac-companies-tab" className="space-y-5">
     {missing&&<form onSubmit={propose} autoComplete="off" className="rounded-2xl border border-border bg-card p-5 space-y-4">
       <h2 className="font-bold">Propose synthetic company profile</h2>
       <label className="text-sm font-semibold">Master test application<select aria-label="Master test application" required className={field} value={masterApp} disabled={busy} onChange={e=>setMasterApp(e.target.value)}>
@@ -164,5 +172,14 @@ export default function PayFacCompaniesPage() {
       {profile.state==="pending"&&<p className="text-sm text-muted-foreground">A different platform administrator must review this profile.</p>}
       {preview&&<div className="rounded-xl border border-border p-4"><h3 className="font-bold">Test routing descriptors</h3><dl className="space-y-1 text-sm">{Object.entries(preview).map(([k,v])=><div key={k}><dt className="text-muted-foreground">{k}</dt><dd className="break-all">{v}</dd></div>)}</dl></div>}
     </section>}
+    </div>}
+    {view==="settlement"&&<div role="tabpanel" id="payfac-settlement-panel" aria-labelledby="payfac-settlement-tab" className="space-y-5">
+      <CommissionDestinationPanel key={master} master={master} applications={masterApps} disabled={busy} onRefresh={()=>setRevision(r=>r+1)}/>
+      {profile&&scoped?<CompanySettlementPanel key={merchant+":"+application+":"+profile.state+":"+revision}
+        merchant={merchant} profile={profile} disabled={busy}/>:<section className="rounded-2xl border border-border bg-card p-5">
+        <h2 className="font-bold">Company settlement rehearsal</h2>
+        <p className="text-sm text-muted-foreground">Select and load a company profile above before previewing or inspecting its settlement records.</p>
+      </section>}
+    </div>}
   </div>;
 }
