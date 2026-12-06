@@ -1,0 +1,25 @@
+name: IthutePay encrypted backup rehearsal
+on:
+  pull_request:
+    paths:
+      - 'deploy/vps/offsite-backup/**'
+      - '.github/workflows/ithutepay-offsite-backup.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'deploy/vps/offsite-backup/**'
+      - '.github/workflows/ithutepay-offsite-backup.yml'
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y age
+      - run: |
+          bash -n deploy/vps/offsite-backup/backup-offsite
+          bash -n deploy/vps/offsite-backup/verify-restore
+          bash -n deploy/vps/offsite-backup/test-backup.sh
+          bash deploy/vps/offsite-backup/test-backup.sh
