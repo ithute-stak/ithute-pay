@@ -94,3 +94,42 @@ def test_competing_allocations(tmp_path):
         assert db.get(Invoice, iid).paid_minor == 6000
         assert db.scalar(select(func.count()).select_from(Payment)) == 1
     engine.dispose()
+
+
+def test_invoice_api_scope_and_role_guards():
+    from types import SimpleNamespace
+    from uuid import UUID
+    from fastapi import HTTPException
+    from routers.merchant_network_admin import _network_admin
+    from routers.iveri_invoice_rehearsal import list_invoices, prepare, payment, Amount
+    from pydantic import ValidationError
+    for role in ("merchant_admin", "finance", "support", "developer"):
+        with pytest.raises(HTTPException) as error:
+            _network_admin(SimpleNamespace(role=role))
+        assert error.value.status_code == 403
+    admin = SimpleNamespace(role="platform_admin", id=ref())
+    assert _network_admin(admin) is admin
+    for value in (0, -1, True, "100", 1000000000000):
+        with pytest.raises(ValidationError):
+            Amount(reference=ref(), amount_minor=value)
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        m = Merchant(name="API fixture", slug="api-invoice-fixture")
+        n = Merchant(name="Other API fixture", slug="api-invoice-other")
+        db.add_all([m,n]); db.flush()
+        a = Application(merchant_id=m.id, name="Test", environment="test")
+        db.add(a); db.flush()
+        mid, nid, aid = UUID(m.id), UUID(n.id), UUID(a.id)
+        data = Amount(reference=ref(), amount_minor=10000)
+        for operation in (
+            lambda: list_invoices(nid, aid, db, admin),
+            lambda: prepare(nid, aid, data, db, admin),
+            lambda: payment(nid, aid, uuid4(), data, db, admin),
+        ):
+            with pytest.raises(HTTPException) as error:
+                operation()
+            assert error.value.status_code == 404
+        assert db.scalar(select(func.count()).select_from(Invoice)) == 0
+        assert db.scalar(select(func.count()).select_from(Payment)) == 0
+    engine.dispose()
