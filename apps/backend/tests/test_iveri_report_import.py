@@ -57,3 +57,28 @@ def test_history_envelope_only():
                                  name="TransactionHistory.xml"), kind="history")
     assert result.declared_count is None
     assert not result.posting_enabled
+
+
+def test_fixed_report_rehearsal_never_promotes_archive_to_evidence():
+    from providers.iveri.report_import import fixed_report_rehearsal
+    r = fixed_report_rehearsal()
+    assert r["checks"] == {
+        "empty_envelope": "unverified_only", "unknown_rows": "unverified_only",
+        "count_conflict": "rejected", "wrong_filename": "rejected",
+        "path_traversal": "rejected", "extra_member": "rejected",
+        "xml_declaration": "rejected", "wrong_direction": "rejected",
+    }
+    assert r["source"] == "fixed_archive_fixtures"
+    for key in ("native_schema_verified", "bank_authenticated", "rows_extracted",
+                "settlement_verified", "persisted", "network_requested", "posting_enabled", "live_enabled"):
+        assert r[key] is False
+    assert r["blockers"] == ["nedbank_report_schema", "authenticated_redacted_sample",
+                             "bank_approved_settlement_mapping"]
+
+
+def test_fixed_report_rehearsal_fails_closed_if_inspector_regresses(monkeypatch):
+    from providers.iveri import report_import
+    monkeypatch.setattr(report_import, "inspect_report", lambda *a, **kw:
+        report_import.ReportInspection("recon", "unused", 0, posting_enabled=True))
+    with pytest.raises(ValueError, match="invariant"):
+        report_import.fixed_report_rehearsal()
