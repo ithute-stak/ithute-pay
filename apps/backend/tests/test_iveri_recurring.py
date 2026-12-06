@@ -165,3 +165,29 @@ def test_shared_bounded_collection_amount_strict_inputs(change):
         mandate_remaining_minor=6000,transaction_limit_minor=6000,partial_amount_allowed=False)
     with pytest.raises(ValueError):
         bounded_collection_amount(**{**terms,**change})
+
+
+def test_payfac_collection_composition():
+    from providers.iveri.payfac import SubmerchantFixture
+    from providers.iveri.payfac_collection import plan_payfac_repayment
+    profile = SubmerchantFixture("merchant", APP, "TEST-COMPANY", "Company",
+        "Maseru", "Maseru", "100", "Main Road", "6012", rehearsal_enabled=True)
+    config = IVeriTestConfig(CERT, APP)
+    terms = dict(today=DAY, expected_mandate_version=0,
+                 reference="repayment-1", trace="attempt-1")
+    decision = plan_payfac_repayment(config, profile, mandate(),
+        repayment_fixture(partial_amount_allowed=True, outstanding_minor=25000), **terms)
+    assert decision.planned_minor == 25000
+    assert decision.request["Transaction"]["MerchantSubID"] == "TEST-COMPANY"
+    assert decision.request["Transaction"]["Amount"] == "25000"
+    assert not any((decision.execution_authorized, decision.dispatch_enabled,
+                    decision.posting_enabled, decision.retry_authorized))
+    blocked = plan_payfac_repayment(config, profile, mandate(),
+        repayment_fixture(prior_attempt="unknown"), **terms)
+    assert blocked.request is None and blocked.outcome == "reconcile_original"
+    for invalid in (replace(profile, merchant_id="other"),
+                    replace(profile, suspended=True),
+                    replace(profile, rehearsal_enabled=False),
+                    replace(profile, application_id=INITIAL)):
+        with pytest.raises(ValueError):
+            plan_payfac_repayment(config, invalid, mandate(), repayment_fixture(), **terms)
