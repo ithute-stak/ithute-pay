@@ -94,8 +94,48 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
         assert client.post(alpha+"/review").status_code == 409
         assert client.post(beta,json={**b,"sub_id":a["sub_id"]}).status_code == 409
         assert client.post(beta,json={**b,"funding_reference":a["settlement_reference"]}).status_code == 409
+        destination = path(mids[0],aids[0])+"/commission-destination"
+        ref = str(uuid4())
+        data = dict(account_reference=ref,confirm_synthetic_only=True)
+        assert client.post(alpha+"/commission-destination",json=data).status_code == 409
+        assert client.post(destination,json={**data,"account_reference":a["funding_reference"]}).status_code == 409
+        assert client.post(destination,json={**data,"confirm_synthetic_only":False}).status_code == 422
+        assert client.post(destination,json={**data,"bank_account":"not-accepted"}).status_code == 422
+        actor.role = "merchant_admin"
+        assert client.post(destination,json=data).status_code == 403
+        actor.role = "platform_admin"
+        response = client.post(destination,json=data)
+        assert response.status_code == 201,response.text
+        assert response.json()["state"] == "pending"
+        assert client.post(destination,json=data).status_code == 409
+        assert client.post(destination+"/review").status_code == 409
+        assert client.post(beta,json={**b,"settlement_reference":ref}).status_code == 409
+        assert client.post(beta,json={**b,"funding_reference":ref}).status_code == 409
         assert client.post(beta,json=b).status_code == 201
         actor.id = str(uuid4())
+        reviewed = client.post(destination+"/review")
+        assert reviewed.status_code == 200,reviewed.text
+        assert reviewed.json()["state"] == "reviewed"
+        assert reviewed.json()["bank_accounts_verified"] is False
+        assert client.get(destination).json() == reviewed.json()
+        assert client.get(alpha+"/commission-destination").status_code == 404
+        assert client.get(destination).headers["cache-control"] == "no-store"
+        assert client.post(destination+"/suspend").status_code == 200
+        assert client.get(destination).json()["state"] == "suspended"
+        assert client.post(destination+"/review").status_code == 409
+        assert client.post(destination,json=data).status_code == 409
+        split_url = alpha+"/installments/"+str(uuid4())+"/split-reconciliation"
+        report = dict(confirm_synthetic_only=True,report_reference=str(uuid4()),company_reference=a["settlement_reference"],
+            commission_reference=ref,merchant_sub_id="TEST-ALPHA",gross_minor=1000,provider_cost_minor=30,
+            company_bank_minor=960,platform_bank_minor=10)
+        assert client.post(split_url,json=report).status_code == 409
+        assert client.get(split_url).status_code == 404
+        assert client.post(split_url,json={**report,"confirm_synthetic_only":False}).status_code == 422
+        assert client.post(split_url,json={**report,"gross_minor":True}).status_code == 422
+        actor.role = "merchant_admin"
+        assert client.post(split_url,json=report).status_code == 403
+        assert client.get(split_url).status_code == 403
+        actor.role = "platform_admin"
         for url, sub_id in ((alpha,"TEST-ALPHA"),(beta,"TEST-BETA")):
             assert client.post(url+"/review").status_code == 200
             response = client.get(url+"/route-preview")
