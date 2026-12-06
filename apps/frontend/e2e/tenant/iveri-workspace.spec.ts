@@ -495,7 +495,7 @@ test("synthetic accounting panel reconciles journals and rejects unsafe or incon
 
 
 test("settlement tab previews synthetic CSV and rejects unsafe evidence",async({page})=>{
-  let mode="matched",posts=0;
+  let mode="matched",posts=0,custodyPosts=0;
   const blockers=["nedbank_certification_required","independent_transaction_evidence_required","authenticated_bank_settlement_required","approved_merchant_agreement_required","production_activation_required"];
   const accounting={schema_version:1,source:"offline_accounting_fixture",currency:"LSL",mode:"provider_direct",
     event_count:1,journal_count:1,journals:[{reference:"iveri:synthetic:synthetic-event-1",event_id:"synthetic-event-1",collection_id:"synthetic-1",kind:"collection",lines:[
@@ -511,6 +511,13 @@ test("settlement tab previews synthetic CSV and rejects unsafe evidence",async({
     expected_provider_net_minor:197000,reported_provider_net_minor:197000,bank_total_minor:197000,
     bank_difference_minor:0,transaction_net_difference_minor:0,evidence_sha256:"b".repeat(64),
     commission_billed_separately:true,bank_authenticated:false,persisted:false,settlement_verified:false,posting_enabled:false,execution_authorized:false};
+  const line=(account:string,debit_minor:number,credit_minor:number)=>({account,debit_minor,credit_minor});
+  const custodyAccounting={gross_minor:200000,provider_cost_minor:3000,hypothetical_commission_minor:2000,merchant_payable_minor:195000,synthetic_payout_minor:100000,outstanding_merchant_payable_minor:95000,synthetic_custody_cash_minor:97000,hypothetical_retained_commission_minor:2000,actual_recognized_revenue_minor:0,merchant_balance_effect_minor:0,actual_payout_minor:0,journal_count:3,total_debit_minor:494000,total_credit_minor:494000,
+    journals:[{reference:"iveri:custody:"+"a".repeat(40),kind:"collection",lines:[line("provider_clearing",197000,0),line("merchant_payable",0,195000),line("gateway_fee_revenue",0,2000)]},
+      {reference:"iveri:custody:"+"b".repeat(40),kind:"bank_receipt",lines:[line("synthetic_custody_cash",197000,0),line("provider_clearing",0,197000)]},
+      {reference:"iveri:custody:"+"c".repeat(40),kind:"merchant_payout",lines:[line("merchant_payable",100000,0),line("synthetic_custody_cash",0,100000)]}],
+    trial_balance:{provider_clearing:{debit_minor:197000,credit_minor:197000},merchant_payable:{debit_minor:100000,credit_minor:195000},gateway_fee_revenue:{debit_minor:0,credit_minor:2000},synthetic_custody_cash:{debit_minor:197000,credit_minor:100000}}};
+  const custody={schema_version:1,source:"offline_custody_fixture",mode:"payfac_custody",currency:"LSL",pricing:"default_card_collection_fixture",outcome:"matched_fixture",status:"preview_available",reasons:[],blockers:[...blockers,"approved_payfac_custody_required"],evidence_sha256:"e".repeat(64),provider_net_minor:197000,bank_total_minor:197000,bank_difference_minor:0,bank_authenticated:false,settlement_verified:false,posting_enabled:false,execution_authorized:false,payout_authorized:false,persisted:false,live_enabled:false,accounting:custodyAccounting};
   await page.route("**/api/v1/**",async route=>{
     const path=new URL(route.request().url()).pathname;
     if(path.endsWith("/auth/me"))return route.fulfill({json:{id:"fixture-admin",full_name:"Fixture Admin",email:"fixture@example.invalid",role:"platform_super_admin",is_active:true}});
@@ -519,6 +526,16 @@ test("settlement tab previews synthetic CSV and rejects unsafe evidence",async({
       {id:"a1",merchant_id:"m1",name:"Test app",environment:"test",status:"active"},
       {id:"a2",merchant_id:"m1",name:"Second test app",environment:"test",status:"active"},
       {id:"a3",merchant_id:"m1",name:"Live app",environment:"live",status:"active"}]});
+    if(path.endsWith("/settlement-cases/custody-preview")){
+      expect(path).toContain("/merchants/m1/applications/a1/");
+      expect(route.request().method()).toBe("POST");
+      expect(route.request().postDataJSON().settlement_model).toBe("payfac_custody");
+      expect(route.request().postDataJSON().payouts).toEqual([{reference:"fixture-payout",amount_minor:100000}]);
+      custodyPosts++;
+      if(mode==="unsafe-custody")return route.fulfill({json:{...custody,payout_authorized:true}});
+      if(mode==="wrong-custody")return route.fulfill({json:{...custody,accounting:{...custodyAccounting,synthetic_custody_cash_minor:97001}}});
+      return route.fulfill({json:custody});
+    }
     if(path.endsWith("/settlement-cases/csv-preview")){
       expect(path).toContain("/merchants/m1/applications/a1/");
       expect(route.request().method()).toBe("POST");
@@ -545,6 +562,7 @@ test("settlement tab previews synthetic CSV and rejects unsafe evidence",async({
   await expect(sample).toBeDisabled();
   await sandbox.getByLabel("Merchant",{exact:true}).selectOption("m1");
   await sandbox.getByLabel("Internal test application").selectOption("a1");
+  await expect(panel.getByLabel("Settlement model")).toHaveValue("provider_direct");
   await sample.click();
   await preview.click();
   await expect(panel.getByText("Synthetic settlement matched",{exact:true})).toBeVisible();
@@ -567,8 +585,21 @@ test("settlement tab previews synthetic CSV and rejects unsafe evidence",async({
   await preview.click();
   await expect(sandbox.getByText("Settlement preview unavailable or invalid. Check synthetic inputs and scope. No settlement evidence displayed.",{exact:true})).toBeVisible();
   expect(posts).toBe(7);
+  await panel.getByLabel("Settlement model").selectOption("payfac_custody");
+  await sample.click();
+  await preview.click();
+  await expect(panel.getByText("Synthetic custody settlement matched",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Actual posting and payouts blocked · No funds moved",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Synthetic custody trial balance",{exact:true})).toBeVisible();
+  for(const bad of ["unsafe-custody","wrong-custody"]){
+    mode=bad;await preview.click();
+    await expect(sandbox.getByText("Settlement preview unavailable or invalid. Check synthetic inputs and scope. No settlement evidence displayed.",{exact:true})).toBeVisible();
+    await expect(panel.getByText("Synthetic custody settlement matched",{exact:true})).toHaveCount(0);
+  }
+  expect(custodyPosts).toBe(3);
   await sandbox.getByLabel("Internal test application").selectOption("a2");
   await expect(panel.getByLabel("Normalized bank CSV")).toHaveValue("");
+  await expect(panel.getByLabel("Settlement model")).toHaveValue("provider_direct");
   await expect(preview).toBeDisabled();
   await page.getByRole("tab",{name:"Production / Live",exact:true}).click();
   await expect(page.getByRole("tab",{name:"Settlement reconciliation",exact:true})).toHaveCount(0);

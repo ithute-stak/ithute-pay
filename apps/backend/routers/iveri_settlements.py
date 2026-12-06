@@ -1,6 +1,7 @@
 """Offline settlement case API; no live evidence, settlement or ledger writes."""
 from decimal import Decimal
 from uuid import UUID
+from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -16,6 +17,7 @@ from providers.iveri.reconciliation import CollectionRow
 from providers.iveri.settlement_reconciliation import (BankSettlementFixture, assess_direct_settlement,
     parse_bank_settlement_csv, MAX_BANK_CSV_BYTES)
 from providers.iveri.posting_rehearsal import prepare_fixture
+from providers.iveri.custody_settlement import PayoutFixture, prepare_custody
 from providers.iveri.settlement_cases import record_case, review_case, list_cases, case_payload
 
 router=APIRouter(route_class=CollectionRoute,tags=["iVeri settlement rehearsals"])
@@ -72,6 +74,17 @@ class CaseCSVPreview(CaseScope):
     bank_csv: str=Field(min_length=1,max_length=MAX_BANK_CSV_BYTES,repr=False)
 
 
+class SyntheticPayout(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    reference: str=Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")
+    amount_minor: int=Field(strict=True,ge=1,le=9999999999)
+
+
+class CaseCustodyPreview(CaseCSVPreview):
+    settlement_model: Literal["payfac_custody"]
+    payouts: list[SyntheticPayout]=Field(max_length=1000)
+
+
 class CaseReview(BaseModel):
     model_config=ConfigDict(extra="forbid")
     version: int=Field(strict=True,ge=0)
@@ -118,6 +131,27 @@ def csv_preview(merchant_id: UUID,application_id: UUID,data: CaseCSVPreview,
             "bank_authenticated":False,"persisted":False,"posting_rehearsal":rehearsal}
     except ValueError:
         raise HTTPException(409,"Invalid or conflicting settlement CSV fixture") from None
+
+
+@router.post(ADMIN+"/custody-preview")
+def custody_preview(merchant_id: UUID,application_id: UUID,data: CaseCustodyPreview,
+                    db: Session=Depends(get_db),user: User=Depends(_network_admin)):
+    """Explicit Model B rehearsal; no actual custody or payout authorization."""
+    mid,aid=str(merchant_id),str(application_id)
+    ensure_scope(db,mid,aid)
+    terms=dict(merchant_id=mid,acquirer=data.acquirer,merchant_usn=data.merchant_usn,cycle=data.cycle)
+    def rows(values):
+        return tuple(CollectionRow(**terms,recon_reference=x.recon_reference,
+            gross=Decimal(x.gross_minor)/100,provider_cost=Decimal(x.provider_cost_minor)/100) for x in values)
+    try:
+        deposits,_=parse_bank_settlement_csv(data.bank_csv,**terms)
+        return prepare_custody(**terms,application_id=aid,expected=rows(data.expected),
+            reported=rows(data.reported),deposits=deposits,
+            payouts=tuple(PayoutFixture(x.reference,x.amount_minor) for x in data.payouts))
+    except ValueError:
+        raise HTTPException(409,"Invalid or conflicting custody settlement fixture") from None
+    finally:
+        db.rollback()
 
 
 @router.post(ADMIN)
