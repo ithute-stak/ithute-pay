@@ -106,3 +106,26 @@ existing amount, customer, consent-fixture, date and prior-attempt checks remain
 in force. The service accepts synthetic fixtures only; no production token
 registry or schedule worker is connected yet. No data migration is required,
 and the pre-existing collection endpoints are unchanged.
+
+
+## Offline installment scheduler binding (Phase 3D)
+
+Existing fixture installment reservations (single, due worker, batch, and
+loan hold) use the same local reservation service. When a company application
+has a PayFac profile, that service resolves its current reviewed recurring
+route and records an immutable local routing snapshot in the same transaction
+as the installment reservation. A pending, suspended, missing recurring
+mapping or stale master role blocks the reservation; the worker rolls back
+the candidate draft. Applications without PayFac registration retain their
+existing behavior. Historic reservations are not backfilled or rerouted.
+
+Migration 0061 adds one routing snapshot per installment and draft, including
+the company's synthetic submerchant ID, internal initial/recurring application
+IDs, approved profile versions, and Model A (provider_direct). The due worker
+returns a minimal non-executable summary for newly reserved PayFac items.
+Batch records retain their existing format; the snapshot is persisted alongside
+the corresponding installment. No payment, ledger entry, token re-binding,
+retry or provider network command is created. These are *local fixture*
+reservations only; a tenant's existing encrypted token does not become a
+master-bound token. Actual PayFac token enrollment and verified consent under
+the master roles still require bank-supported capability and separate tests.
