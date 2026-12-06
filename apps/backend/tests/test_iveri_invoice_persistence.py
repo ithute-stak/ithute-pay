@@ -53,3 +53,44 @@ def test_persistent_invoice_lifecycle(tmp_path):
         assert db.scalar(select(func.count()).select_from(JournalEntry)) == 0
         assert db.scalar(select(func.count()).select_from(PaymentIntent)) == 0
     engine.dispose()
+
+
+def test_competing_allocations(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    engine = create_engine("sqlite:///" + str(tmp_path / "race.db"), connect_args={"timeout": 15})
+    @event.listens_for(engine, "connect")
+    def configure(connection, _):
+        connection.execute("PRAGMA foreign_keys=ON")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        merchant = Merchant(name="Race", slug="invoice-race")
+        db.add(merchant)
+        db.flush()
+        app = Application(merchant_id=merchant.id, name="Test", environment="test")
+        db.add(app)
+        db.flush()
+        aid = app.id
+        iid = create_invoice(db, aid, ref(), 10000).id
+        db.commit()
+    barrier = Barrier(2, timeout=10)
+    def worker():
+        with Session(engine) as db:
+            # SQLite has no row-level FOR UPDATE. Acquire its write lock
+            # before reading to exercise the serialized transaction path.
+            barrier.wait()
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            try:
+                allocate_payment(db, aid, iid, ref(), 6000)
+                db.commit()
+                return "accepted"
+            except ValueError:
+                db.rollback()
+                return "rejected"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: worker(), range(2)))
+    assert sorted(results) == ["accepted", "rejected"]
+    with Session(engine) as db:
+        assert db.get(Invoice, iid).paid_minor == 6000
+        assert db.scalar(select(func.count()).select_from(Payment)) == 1
+    engine.dispose()
