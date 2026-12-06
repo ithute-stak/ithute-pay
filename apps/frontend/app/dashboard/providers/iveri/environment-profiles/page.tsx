@@ -363,6 +363,18 @@ function validReadinessInventory(value:unknown):value is ReadinessInventory{
     Array.isArray(r.external_blockers)&&r.external_blockers.length===certificationBlockers.length&&certificationBlockers.every(k=>r.external_blockers.includes(k))&&
     [r.provider_certified,r.payment_verified,r.settlement_verified,r.retry_authorized,r.execution_authorized,r.dispatch_enabled,r.posting_enabled,r.live_enabled].every(v=>v===false);
 }
+const reportChecks={empty_envelope:"unverified_only",unknown_rows:"unverified_only",count_conflict:"rejected",wrong_filename:"rejected",path_traversal:"rejected",extra_member:"rejected",xml_declaration:"rejected",wrong_direction:"rejected"} as const;
+const reportBlockers=["nedbank_report_schema","authenticated_redacted_sample","bank_approved_settlement_mapping"] as const;
+type ReportRehearsal={schema_version:1;environment:"sandbox";source:"fixed_archive_fixtures";checks:typeof reportChecks;blockers:string[];
+  native_schema_verified:false;bank_authenticated:false;rows_extracted:false;settlement_verified:false;persisted:false;network_requested:false;posting_enabled:false;live_enabled:false};
+function validReportRehearsal(value:unknown):value is ReportRehearsal{
+  if(!value||typeof value!=="object")return false;
+  const r=value as ReportRehearsal;
+  return r.schema_version===1&&r.environment==="sandbox"&&r.source==="fixed_archive_fixtures"&&
+    !!r.checks&&Object.keys(r.checks).length===Object.keys(reportChecks).length&&Object.entries(reportChecks).every(([k,v])=>r.checks[k as keyof typeof reportChecks]===v)&&
+    Array.isArray(r.blockers)&&r.blockers.length===reportBlockers.length&&reportBlockers.every(k=>r.blockers.includes(k))&&
+    [r.native_schema_verified,r.bank_authenticated,r.rows_extracted,r.settlement_verified,r.persisted,r.network_requested,r.posting_enabled,r.live_enabled].every(v=>v===false);
+}
 type SectionTab="credentials"|"diagnostics"|"tests"|"settlement"|"readiness";
 function Tabs<T extends string>({id,label,items,value,onChange,disabled=false}:{id:string;label:string;items:readonly {id:T;label:string}[];value:T;onChange:(value:T)=>void;disabled?:boolean}){
   return <div role="tablist" aria-label={label} className="flex flex-wrap gap-1 rounded-xl border border-border bg-muted/40 p-1.5">
@@ -398,6 +410,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   const [accountingReport,setAccountingReport]=useState<AccountingReport|null>(null);
   const [settlementInput,setSettlementInput]=useState<SettlementInput>(emptySettlement);
   const [settlementPreview,setSettlementPreview]=useState<SettlementPreview|null>(null);
+  const [reportRehearsal,setReportRehearsal]=useState<ReportRehearsal|null>(null);
   function resetSettlement(){setSettlementInput(emptySettlement);setSettlementPreview(null);}
   function editSettlement(key:keyof SettlementInput,value:string){setSettlementInput(old=>({...old,[key]:value}));setSettlementPreview(null);setMessage("");}
   const [debitStatus,setDebitStatus]=useState<DebitStatus|null>(null);
@@ -429,7 +442,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   const [suite,setSuite] = useState<SuiteReport|null>(null);
   const [history,setHistory] = useState<SuiteHistoryRow[]|null>(null);
   const [busy,setLocalBusy] = useState(false);
-  function setBusy(value:boolean){if(value)setReadinessInventory(null);setLocalBusy(value);onBusyChange(value);}
+  function setBusy(value:boolean){if(value){setReadinessInventory(null);setReportRehearsal(null);}setLocalBusy(value);onBusyChange(value);}
   const [message,setMessage] = useState("");
   const [authentication,setAuthentication] = useState<"legacy"|"digest">("digest");
   const [reporting,setReporting] = useState(false);
@@ -456,7 +469,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     setReporting(false);
   }
   function clearScope() {
-    setReadinessInventory(null); resetSettlement(); setAccountingReport(null); resetDebit(); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null); setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
+    setReadinessInventory(null); setReportRehearsal(null); resetSettlement(); setAccountingReport(null); resetDebit(); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null); setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
   }
   async function run(action: "load" | "save" | "revoke", values?: FormData) {
     if (!scoped || inFlight.current || (action !== "load" && !summary)) return;
@@ -587,6 +600,19 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
         !validPostingRehearsal(data.posting_rehearsal,data.outcome==="matched_fixture",expected))throw Error("Invalid preview");
       setSettlementPreview(data);
     }catch{setMessage("Settlement preview unavailable or invalid. Check synthetic inputs and scope. No settlement evidence displayed.");}
+    finally{setBusy(false);inFlight.current=false;}
+  }
+  async function runReportRehearsal(){
+    if(environment!=="sandbox"||!scoped||inFlight.current)return;
+    inFlight.current=true;setBusy(true);setMessage("");
+    try{
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant)+"/applications/"+encodeURIComponent(application)+"/environment-profiles/sandbox/report-rehearsal";
+      const response=await fetch(url,{method:"GET",credentials:"include",cache:"no-store"});
+      if(!response.ok)throw Error("Unavailable");
+      const data:unknown=await response.json();
+      if(!validReportRehearsal(data))throw Error("Invalid rehearsal");
+      setReportRehearsal(data);
+    }catch{setMessage("Archive rehearsal unavailable or inconsistent. No report evidence displayed.");}
     finally{setBusy(false);inFlight.current=false;}
   }
   async function loadCertificationInventory(){
@@ -1167,6 +1193,16 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     </div>
     </>}
     {environment==="sandbox"&&<div role="tabpanel" id={tabId+"-panel-settlement"} aria-labelledby={tabId+"-tab-settlement"} hidden={section!=="settlement"}>
+      <section className="rounded-xl border border-border p-4 space-y-3 mb-4" aria-label="Native report archive rehearsal">
+        <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Native report archive rehearsal</h3><span className="rounded-lg border border-border px-2 py-1 text-xs font-semibold">Native schema not verified</span></div>
+        <p className="text-sm text-muted-foreground">Run fixed synthetic SOAP and ZIP archive checks. No file upload, bank request, transaction extraction or settlement confirmation. Nedbank must supply the actual report specification and authenticated redacted sample.</p>
+        <button type="button" className={button} disabled={busy||!scoped} onClick={()=>void runReportRehearsal()}>Run offline archive checks</button>
+        {reportRehearsal&&<div role="status" className="space-y-2">
+          <dl className="divide-y divide-border">{Object.keys(reportChecks).map(k=><div key={k} className="flex justify-between gap-3 py-2 text-sm"><dt className="capitalize">{k.replaceAll("_"," ")}</dt><dd className="font-medium">{reportRehearsal.checks[k as keyof typeof reportChecks]==="rejected"?"Rejected as expected":"Unverified envelope only"}</dd></div>)}</dl>
+          <p className="text-sm font-semibold">Bank unauthenticated · Rows not extracted · Posting disabled</p>
+          <ul className="list-disc pl-5 text-sm">{reportRehearsal.blockers.map(k=><li key={k}>{k.replaceAll("_"," ")}</li>)}</ul>
+        </div>}
+      </section>
       <section className="rounded-xl border border-border p-4 space-y-4" aria-label="Synthetic bank settlement preview">
         <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Bank settlement reconciliation</h3><span className="rounded-lg border border-border px-2 py-1 text-xs font-semibold">Offline fixture — non-posting</span></div>
         <p className="text-sm text-muted-foreground">Compare synthetic expected collections, reported collections and normalized bank deposits. Internal test format only; not an authenticated Nedbank statement. Do not enter actual customer, account or card data. IthutePay commission is billed separately from provider settlement.</p>
