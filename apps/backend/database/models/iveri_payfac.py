@@ -147,3 +147,42 @@ class IVeriPayfacSplitEvidence(Base, TimestampMixin):
                         "gross_minor = provider_cost_minor + company_bank_minor + platform_bank_minor",
                         name="ck_payfac_split_amounts"),
     )
+
+
+class IVeriPayfacDisbursement(Base, TimestampMixin):
+    """Immutable synthetic loan instruction; never an executable payout."""
+    __tablename__ = "iveri_payfac_disbursements"
+    merchant_id: Mapped[str] = mapped_column(String(36),
+        ForeignKey("merchants.id", ondelete="RESTRICT"), primary_key=True)
+    loan_reference: Mapped[str] = mapped_column(String(36), primary_key=True)
+    application_id: Mapped[str] = mapped_column(String(36),
+        ForeignKey("iveri_payfac_profiles.application_id", ondelete="RESTRICT"), nullable=False)
+    master_application_id: Mapped[str] = mapped_column(String(36),
+        ForeignKey("applications.id", ondelete="RESTRICT"), nullable=False)
+    master_profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    sub_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    funding_reference: Mapped[str] = mapped_column(String(36), nullable=False)
+    borrower_reference: Mapped[str] = mapped_column(String(36), nullable=False)
+    principal_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    commission_bps: Mapped[int] = mapped_column(Integer, nullable=False)
+    commission_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    provider_cost_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    lender_debit_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    proposed_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    reviewed_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    __table_args__ = (
+        CheckConstraint("application_id <> master_application_id AND master_profile_version > 0 "
+                        "AND sub_id LIKE 'TEST-%' AND funding_reference <> borrower_reference",
+                        name="ck_payfac_disbursement_route"),
+        CheckConstraint("principal_minor BETWEEN 1 AND 9999999999 "
+                        "AND commission_bps BETWEEN 0 AND 10000 "
+                        "AND commission_minor BETWEEN 0 AND principal_minor "
+                        "AND commission_minor = (principal_minor * commission_bps + 5000) / 10000 "
+                        "AND provider_cost_minor BETWEEN 0 AND 9999999999 "
+                        "AND lender_debit_minor = principal_minor + commission_minor + provider_cost_minor",
+                        name="ck_payfac_disbursement_amounts"),
+        CheckConstraint("(state = 'pending' AND reviewed_by IS NULL) OR "
+                        "(state = 'reviewed' AND reviewed_by IS NOT NULL AND proposed_by <> reviewed_by)",
+                        name="ck_payfac_disbursement_review"),
+    )

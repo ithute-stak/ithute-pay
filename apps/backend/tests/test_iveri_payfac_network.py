@@ -91,6 +91,9 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
         assert response.status_code == 201,response.text
         assert response.json()["state"] == "pending"
         assert client.get(alpha+"/route-preview").status_code == 409
+        assert client.post(alpha+"/disbursements/"+str(uuid4()),json=dict(
+            confirm_synthetic_only=True,borrower_reference=str(uuid4()),principal_minor=1,
+            commission_bps=0,provider_cost_minor=0)).status_code == 409
         assert client.post(alpha+"/review").status_code == 409
         assert client.post(beta,json={**b,"sub_id":a["sub_id"]}).status_code == 409
         assert client.post(beta,json={**b,"funding_reference":a["settlement_reference"]}).status_code == 409
@@ -150,6 +153,53 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
             assert response.headers["cache-control"] == "no-store"
             assert "CertificateID" not in response.text and "synthetic-private-secret" not in response.text
         assert client.get(path(mids[2],aids[1])+"/route-preview").status_code == 404
+        # A disbursement is independent of recurring collection credentials.
+        loan = str(uuid4())
+        ad, bd = alpha+"/disbursements/"+loan, beta+"/disbursements/"+loan
+        instruction = dict(confirm_synthetic_only=True, borrower_reference=str(uuid4()),
+                           principal_minor=100025, commission_bps=200, provider_cost_minor=35)
+        actor.role = "merchant_admin"
+        assert client.post(ad,json=instruction).status_code == 403
+        assert client.get(ad).status_code == 403
+        assert client.post(ad+"/review").status_code == 403
+        actor.role = "platform_admin"
+        for changes in ({"confirm_synthetic_only":False}, {"principal_minor":True},
+                        {"commission_bps":10001}, {"funding_reference":a["funding_reference"]},
+                        {"bank_account":"not-accepted"}, {"live_enabled":True}):
+            assert client.post(ad,json={**instruction,**changes}).status_code == 422
+        for invalid_ref in (a["funding_reference"], b["settlement_reference"], ref):
+            assert client.post(ad,json={**instruction,"borrower_reference":invalid_ref}).status_code == 409
+        assert client.post(path(mids[1],live_id)+"/disbursements/"+loan,json=instruction).status_code == 404
+        response = client.post(ad,json=instruction)
+        assert response.status_code == 201,response.text
+        frozen=response.json()
+        assert frozen["state"] == "pending"
+        assert frozen["funding_reference"] == a["funding_reference"]
+        assert frozen["borrower_credit_minor"] == 100025
+        assert frozen["commission_minor"] == 2001
+        assert frozen["lender_debit_minor"] == 102061
+        assert all(frozen[flag] is False for flag in (
+            "execution_authorized","posting_enabled","dispatch_enabled","live_enabled",
+            "bank_disbursement_approved","bank_accounts_verified","funds_verified","provider_certified"))
+        assert response.headers["cache-control"] == "no-store"
+        assert "CertificateID" not in response.text and "synthetic-private-secret" not in response.text
+        assert client.get(bd).status_code == 404
+        assert client.post(bd+"/review").status_code == 404
+        assert client.get(path(mids[2],aids[1])+"/disbursements/"+loan).status_code == 404
+        repeated=client.post(ad,json=instruction)
+        assert repeated.status_code == 200 and repeated.json() == frozen
+        assert client.post(ad,json={**instruction,"principal_minor":1}).status_code == 409
+        assert client.post(ad+"/review").status_code == 409
+        assert client.post(bd,json=instruction).status_code == 201
+        assert client.get(bd).json()["funding_reference"] == b["funding_reference"]
+        actor.id=str(uuid4())
+        response=client.post(ad+"/review")
+        assert response.status_code == 200,response.text
+        assert response.json() == {**frozen,"state":"reviewed"}
+        assert client.post(ad+"/review").status_code == 409
+        pending=alpha+"/disbursements/"+str(uuid4())
+        assert client.post(pending,json=instruction).status_code == 201
+        actor.id=str(uuid4())
         # Legacy company profiles are unaffected until a recurring mapping is proposed.
         am, bm = alpha+"/recurring-mapping", beta+"/recurring-mapping"
         payload = dict(recurring_application_id=recurring_id, expected_recurring_profile_version=1)
@@ -223,6 +273,9 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
             with pytest.raises(PayfacRouteError):
                 resolve_recurring_route(db, merchant_id=mids[1], application_id=live_id)
         assert client.post(alpha+"/suspend").status_code == 200
+        assert client.get(ad).json()["state"] == "reviewed"
+        assert client.post(pending+"/review").status_code == 409
+        assert client.post(ad,json=instruction).status_code == 409
         assert client.get(am+"/route-preview").status_code == 409
         with Session(engine) as db, pytest.raises(PayfacRouteError):
             resolve_recurring_route(db, merchant_id=mids[1], application_id=aids[1])
@@ -240,7 +293,11 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
                            environment="sandbox", expected_version=1)
             db.commit()
         assert client.get(beta+"/route-preview").status_code == 409
+        assert client.post(bd+"/review").status_code == 409
+        assert client.get(bd).json()["state"] == "pending"
     with Session(engine) as db:
+        from database.models.iveri_payfac import IVeriPayfacDisbursement
+        assert db.scalar(select(func.count()).select_from(IVeriPayfacDisbursement)) == 3
         assert db.scalar(select(func.count()).select_from(IVeriPayfacProfile)) == 2
         assert db.scalar(select(func.count()).select_from(IVeriPayfacRecurringMapping)) == 2
         assert db.scalar(select(func.count()).select_from(JournalEntry)) == 0
@@ -264,3 +321,4 @@ def test_payfac_settlement_rejects_invalid_allocation(values):
     from services.payfac_settlement import settlement_alternatives
     with pytest.raises(ValueError):
         settlement_alternatives(*values)
+
