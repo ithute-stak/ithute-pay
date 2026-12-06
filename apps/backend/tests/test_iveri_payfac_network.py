@@ -1,4 +1,12 @@
 from types import SimpleNamespace
+from dataclasses import replace
+from datetime import date
+from decimal import Decimal
+import pytest
+from services.payfac_routing import resolve_recurring_route, plan_scoped_payfac_repayment, PayfacRouteError
+from providers.iveri.cards import CardToken
+from providers.iveri.recurring import MandateFixture
+from providers.iveri.collection_planner import RepaymentFixture
 from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -113,6 +121,8 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
         assert response.json()["mapping_state"] == "pending"
         assert client.post(am,json=payload).status_code == 409
         assert client.get(am+"/route-preview").status_code == 409
+        with Session(engine) as db, pytest.raises(PayfacRouteError):
+            resolve_recurring_route(db, merchant_id=mids[1], application_id=aids[1])
         assert client.post(am+"/review").status_code == 409
         assert client.post(bm,json={**payload,"recurring_application_id":other_id}).status_code == 409
         assert client.post(bm,json=payload).status_code == 201
@@ -130,13 +140,52 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
                 "execution_authorized","posting_enabled","provider_certified"))
             assert "CertificateID" not in response.text
         assert client.get(path(mids[2],aids[1])+"/recurring-mapping/route-preview").status_code == 404
+        # Same recurring master, different tenant identities. The planner never
+        # consumes caller-supplied routing metadata or mutates financial records.
+        day = date(2027, 1, 31)
+        terms = dict(today=day, expected_mandate_version=0, reference="loan-fixture", trace="attempt-fixture")
+        with Session(engine) as db:
+            for i, sub_id in ((1, "TEST-ALPHA"), (2, "TEST-BETA")):
+                scope = dict(merchant_id=mids[i], application_id=aids[i])
+                route = resolve_recurring_route(db, **scope)
+                assert route.merchant_fields()["MerchantSubID"] == sub_id
+                mandate = MandateFixture(mids[i], "customer-fixture", "consent-fixture",
+                    route.initial_config.test_application_id, route.recurring_config.test_application_id,
+                    CardToken(str(uuid4()), "4242........4242", "1229"), "LSL",
+                    Decimal("1000"), day, day, (day,))
+                repayment = RepaymentFixture(mids[i], "customer-fixture", "LSL", day,
+                    25000, 50000, 0, 100000, 50000, partial_amount_allowed=True)
+                decision = plan_scoped_payfac_repayment(db, **scope, mandate=mandate, repayment=repayment, **terms)
+                assert decision.planned_minor == 25000
+                assert decision.request["Transaction"]["MerchantSubID"] == sub_id
+                assert decision.request["Transaction"]["Mode"] == "Test"
+                assert not any((decision.dispatch_enabled, decision.execution_authorized,
+                                decision.posting_enabled, decision.retry_authorized))
+                assert plan_scoped_payfac_repayment(db, **scope, mandate=mandate,
+                    repayment=replace(repayment, prior_attempt="unknown"), **terms).request is None
+                for wrong in (replace(mandate, merchant_id=mids[3-i]),
+                              replace(mandate, initial_application_id=str(uuid4())),
+                              replace(mandate, recurring_application_id=str(uuid4()))):
+                    with pytest.raises(ValueError):
+                        plan_scoped_payfac_repayment(db, **scope, mandate=wrong, repayment=repayment, **terms)
+                with pytest.raises(ValueError):
+                    plan_scoped_payfac_repayment(db, **scope, mandate=mandate,
+                        repayment=replace(repayment, customer_id="other"), **terms)
+                with pytest.raises(PayfacRouteError):
+                    resolve_recurring_route(db, merchant_id=mids[3-i], application_id=aids[i])
+            with pytest.raises(PayfacRouteError):
+                resolve_recurring_route(db, merchant_id=mids[1], application_id=live_id)
         assert client.post(alpha+"/suspend").status_code == 200
         assert client.get(am+"/route-preview").status_code == 409
+        with Session(engine) as db, pytest.raises(PayfacRouteError):
+            resolve_recurring_route(db, merchant_id=mids[1], application_id=aids[1])
         with Session(engine) as db:
             revoke_profile(db, merchant_id=mids[0], application_id=recurring_id,
                            environment="sandbox", expected_version=1)
             db.commit()
         assert client.get(bm+"/route-preview").status_code == 409
+        with Session(engine) as db, pytest.raises(PayfacRouteError):
+            resolve_recurring_route(db, merchant_id=mids[2], application_id=aids[2])
         assert client.get(alpha+"/route-preview").status_code == 409
         assert client.get(beta+"/route-preview").status_code == 200
         with Session(engine) as db:

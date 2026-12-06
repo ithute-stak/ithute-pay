@@ -137,6 +137,7 @@ async def get_merchant_context(
     collection_route = (
         route in {('GET', '/api/v1/payments/collections'), ('POST', '/api/v1/payments/collections'),
                   ('POST', '/api/v1/payments/collections/loan-repayment-preview'),
+                  ('GET', '/api/v1/payments/collections/payfac-recurring-route-preview'),
                   ('POST', '/api/v1/payments/collections/lender-snapshots')}
         or (route[0] == 'GET' and re.fullmatch(r'/api/v1/payments/collections/lender-snapshots/[0-9a-f-]{36}', route[1]) is not None)
         or (route[0] == 'GET' and re.fullmatch(r'/api/v1/payments/collections/[0-9a-f-]{36}', route[1]) is not None)

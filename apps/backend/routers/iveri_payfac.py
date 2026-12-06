@@ -1,20 +1,19 @@
 """Admin-only sandbox PayFac profile staging; no bank, payment or payout execution."""
 from typing import Annotated
 from uuid import UUID
+from functools import wraps
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from database.models import Application, Merchant, PlatformMerchantSettings, User
-from database.models.iveri import IVeriEnvironmentProfile
+from database.models import User
 from database.models.iveri_payfac import IVeriPayfacProfile, IVeriPayfacRecurringMapping
 from database.session import get_db
-from providers.iveri.config import IVeriTestConfig
 from providers.iveri.contracts import test_envelope
-from providers.iveri.environment_profiles import _decode
-from providers.iveri.payfac import SubmerchantFixture, attach_submerchant, FIELDS
+from providers.iveri.payfac import attach_submerchant, FIELDS
+from services import payfac_routing as routing
 from routers.collections import CollectionRoute
 from routers.merchant_network_admin import _network_admin
 from services.audit import write_audit
@@ -38,48 +37,23 @@ class ProfileInput(BaseModel):
     funding_reference: UUID
 
 
-def _application(db, merchant_id, application_id):
-    result = db.scalar(select(Application).join(Merchant, Application.merchant_id == Merchant.id)
-        .where(Application.id == application_id, Application.merchant_id == merchant_id,
-               Application.environment == "test", Application.status == "active",
-               Merchant.status == "active"))
-    if result is None:
-        raise HTTPException(404, "Active test company application unavailable")
-    return result
+def _http_route(fn):
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except routing.PayfacRouteError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from None
+    return wrapped
 
 
-def _master(db, master_application_id, tenant_application, *, product="collections"):
-    # A single registered platform master; serialize all PayFac registrations.
-    master = db.scalar(select(PlatformMerchantSettings)
-        .where(PlatformMerchantSettings.active.is_(True)).with_for_update())
-    if master is None or master.merchant_id == tenant_application.merchant_id:
-        raise HTTPException(409, "Distinct registered platform master required")
-    app = _application(db, master.merchant_id, master_application_id)
-    row = db.get(IVeriEnvironmentProfile, app.id, with_for_update=True, populate_existing=True)
-    if row is None or row.environment != "sandbox" or row.state != "staged":
-        raise HTTPException(409, "Staged master sandbox credentials required")
-    try:
-        profile = _decode(row, master.merchant_id)
-        if profile.currency != "LSL" or product not in profile.products:
-            raise ValueError("Master collection configuration required")
-        config = IVeriTestConfig(str(profile.certificate_id), str(profile.provider_application_id))
-    except ValueError:
-        raise HTTPException(409, "Master sandbox profile unavailable") from None
-    return row, config
-
-
-def _fixture(row, merchant_id, config):
-    return SubmerchantFixture(merchant_id, config.test_application_id, row.sub_id, row.name,
-        row.city, row.region, row.postal_code, row.address, row.category_code,
-        rehearsal_enabled=row.state == "reviewed", suspended=row.state == "suspended")
-
-
-def _owned(db, merchant_id, application_id):
-    app = _application(db, merchant_id, application_id)
-    row = db.get(IVeriPayfacProfile, app.id, with_for_update=True, populate_existing=True)
-    if row is None:
-        raise HTTPException(404, "PayFac profile unavailable")
-    return app, row
+_application = _http_route(routing._application)
+_master = _http_route(routing._master)
+_fixture = routing._fixture
+_owned = _http_route(routing._owned)
+_validate_mapping = _http_route(routing._validate_mapping)
+_owned_mapping = _http_route(routing._owned_mapping)
+_resolve_recurring_route = _http_route(routing.resolve_recurring_route)
 
 
 def _summary(row):
@@ -208,30 +182,6 @@ def _mapping_summary(profile, mapping):
             "mapping_state": "reviewed" if mapping.reviewed_by else "pending"}
 
 
-def _validate_mapping(db, app, profile, recurring_id, recurring_version):
-    # The existing master application is the initial role. Both roles must
-    # belong to the current registered master and have current staged credentials.
-    initial, initial_config = _master(db, profile.master_application_id, app)
-    if profile.state != "reviewed" or initial.version != profile.master_profile_version:
-        raise HTTPException(409, "Current reviewed company profile required")
-    if recurring_id == profile.master_application_id or recurring_id == profile.application_id:
-        raise HTTPException(409, "Separate recurring master application required")
-    recurring, config = _master(db, recurring_id, app, product="recurring")
-    if (recurring.version != recurring_version or
-            UUID(config.test_application_id) == UUID(initial_config.test_application_id)):
-        raise HTTPException(409, "Distinct current recurring credentials required")
-    return config
-
-
-def _owned_mapping(db, merchant_id, application_id):
-    app, profile = _owned(db, merchant_id, application_id)
-    mapping = db.get(IVeriPayfacRecurringMapping, profile.application_id,
-                     with_for_update=True, populate_existing=True)
-    if mapping is None:
-        raise HTTPException(404, "Recurring mapping unavailable")
-    return app, profile, mapping
-
-
 @router.post(PATH + "/recurring-mapping", status_code=201)
 def propose_recurring_mapping(merchant_id: UUID, application_id: UUID, data: RecurringMappingInput,
                               db: Session = Depends(get_db), user: User = Depends(_network_admin)):
@@ -285,15 +235,6 @@ def review_recurring_mapping(merchant_id: UUID, application_id: UUID, db: Sessio
 def recurring_route_preview(merchant_id: UUID, application_id: UUID, db: Session = Depends(get_db),
                             user: User = Depends(_network_admin)):
     mid, aid = str(merchant_id), str(application_id)
-    app, profile, mapping = _owned_mapping(db, mid, aid)
-    if not mapping.reviewed_by or mapping.reviewed_by == mapping.proposed_by:
-        raise HTTPException(409, "Reviewed recurring mapping required")
-    config = _validate_mapping(db, app, profile, mapping.recurring_application_id,
-                               mapping.recurring_profile_version)
-    try:
-        envelope = test_envelope(config.certificate_id, config.test_application_id, "Debit", {})
-        request = attach_submerchant(config, _fixture(profile, mid, config), merchant_id=mid, request=envelope)
-    except ValueError:
-        raise HTTPException(409, "Recurring PayFac route unavailable") from None
-    return _response({**_mapping_summary(profile, mapping), "provider_mode": "Test",
-                      "merchant_fields": {key: request["Transaction"][key] for key in FIELDS}})
+    route = _resolve_recurring_route(db, merchant_id=mid, application_id=aid)
+    return _response({**_mapping_summary(route.profile, route.mapping), "provider_mode": "Test",
+                      "merchant_fields": route.merchant_fields()})

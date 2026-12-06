@@ -66,6 +66,46 @@ def test_collection_api_real_authentication(monkeypatch):
     data={"amount":"2000.00","reference":"repayment-001",
           "instrument":{"type":"card","customer_id":customer_id,"payment_token":public_token}}
     with TestClient(api) as client:
+        route_url=url+"/payfac-recurring-route-preview"
+        assert client.get(route_url).status_code==401
+        assert client.get(route_url,headers=headers[2]).status_code==403
+        assert client.get(route_url,headers=headers[0]).status_code==409
+        # Stage synthetic reviewed routes; actual review lifecycle is covered by
+        # test_iveri_payfac_network. No master identity is supplied by the caller.
+        from uuid import uuid4
+        from database.models import PlatformMerchantSettings
+        from database.models.iveri_payfac import IVeriPayfacProfile, IVeriPayfacRecurringMapping
+        from providers.iveri.environment_profiles import ProfileInput, save_profile
+        with Session(engine) as db:
+            master_id=db.get(TenantMerchantContract,cid).master_merchant_id
+            db.add(PlatformMerchantSettings(merchant_id=master_id,active=True))
+            initial=Application(merchant_id=master_id,name="Initial",environment="test")
+            recurring=Application(merchant_id=master_id,name="Recurring",environment="test")
+            db.add_all([initial,recurring]); db.flush()
+            for app,product in ((initial,"collections"),(recurring,"recurring")):
+                save_profile(db,merchant_id=master_id,application_id=app.id,environment="sandbox",
+                    data=ProfileInput(expected_version=0,certificate_id=uuid4(),
+                        provider_application_id=uuid4(),authentication="legacy",products=[product]))
+            proposer, reviewer=str(uuid4()),str(uuid4())
+            db.add(IVeriPayfacProfile(application_id=aid,master_application_id=initial.id,
+                master_profile_version=1,sub_id="TEST-TENANT",name="Synthetic tenant",
+                city="Maseru",region="Maseru",postal_code="100",address="Synthetic",
+                category_code="5311",settlement_reference=str(uuid4()),funding_reference=str(uuid4()),
+                state="reviewed",proposed_by=proposer,reviewed_by=reviewer))
+            db.flush()
+            db.add(IVeriPayfacRecurringMapping(application_id=aid,recurring_application_id=recurring.id,
+                recurring_profile_version=1,proposed_by=proposer,reviewed_by=reviewer))
+            db.commit()
+        route=client.get(route_url,headers=headers[0])
+        assert route.status_code==200,route.text
+        assert route.json()["merchant_sub_id"]=="TEST-TENANT"
+        assert route.json()["application_id"]==aid
+        assert route.json()["settlement_model"]=="provider_direct"
+        assert route.headers["cache-control"]=="no-store"
+        assert all(route.json()[flag] is False for flag in ("provider_certified","bank_accounts_verified",
+            "mandate_verified","execution_authorized","dispatch_enabled","posting_enabled","live_enabled"))
+        assert "CertificateID" not in route.text and "recurring_application_id" not in route.text
+        assert client.get(route_url,headers=headers[1]).status_code==409
         preview_url=url+"/loan-repayment-preview"
         from zoneinfo import ZoneInfo
         snapshot={"loan_reference":"fixture-loan","installment_reference":"fixture-installment",
