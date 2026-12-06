@@ -37,7 +37,7 @@ with engine.connect() as db:
     assert "manual_retries" in columns, columns
     assert "attempts" in columns, columns
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0057_sandbox_auth_evidence"], versions
+    assert versions == ["0058_synthetic_invoices"], versions
     draft = inspect(db)
     assert "ck_iveri_command_claim_state" in {c["name"] for c in draft.get_check_constraints("iveri_command_claims")}
     assert "ck_sandbox_authorization_versions" in {c["name"] for c in draft.get_check_constraints("sandbox_authorization_evidence")}
