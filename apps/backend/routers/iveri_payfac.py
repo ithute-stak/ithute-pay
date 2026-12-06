@@ -370,3 +370,67 @@ def retrieve_installment_split(merchant_id: UUID, application_id: UUID, installm
             application_id=str(application_id), installment_id=str(installment_id)))
     except ValueError:
         raise HTTPException(404, "Scoped split evidence unavailable") from None
+
+
+
+class DisbursementInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm_synthetic_only: bool = Field(strict=True)
+    borrower_reference: UUID
+    principal_minor: Annotated[int, Field(ge=1, le=9999999999, strict=True)]
+    commission_bps: Annotated[int, Field(ge=0, le=10000, strict=True)]
+    provider_cost_minor: MinorAmount
+
+
+DISBURSEMENT_PATH = PATH + "/disbursements/{loan_reference}"
+
+
+def _disbursement_action(db, user, merchant_id, application_id, loan_reference, *, data=None):
+    from services import payfac_disbursement as disbursement
+    scope = dict(merchant_id=merchant_id, application_id=application_id, loan_reference=loan_reference)
+    try:
+        if data is not None:
+            row, changed = disbursement.propose(db, **scope, actor_id=str(user.id),
+                **data.model_dump(mode="json", exclude={"confirm_synthetic_only"}))
+        else:
+            row = disbursement.review(db, **scope, actor_id=str(user.id))
+            changed = True
+        if changed:
+            write_audit(db, actor_type="user", actor_id=str(user.id), merchant_id=merchant_id,
+                action="iveri.payfac.disbursement_" + ("proposed" if data is not None else "reviewed"),
+                resource_type="iveri_payfac_disbursement", resource_id=loan_reference,
+                metadata={"application_id":application_id,"state":row.state,"execution_authorized":False})
+        result = disbursement.payload(row)
+        db.commit()
+        return _response(result, 201 if data is not None and changed else 200)
+    except routing.PayfacRouteError as exc:
+        db.rollback()
+        raise HTTPException(exc.status_code, str(exc)) from None
+    except (ValueError, IntegrityError):
+        db.rollback()
+        raise HTTPException(409, "Scoped synthetic disbursement unavailable or conflicting") from None
+
+
+@router.post(DISBURSEMENT_PATH, status_code=201)
+def propose_disbursement(merchant_id: UUID, application_id: UUID, loan_reference: UUID,
+        data: DisbursementInput, db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    if not data.confirm_synthetic_only or not loan_reference.int or not data.borrower_reference.int:
+        raise HTTPException(422, "Explicit nonzero synthetic loan and borrower references required")
+    return _disbursement_action(db, user, str(merchant_id), str(application_id), str(loan_reference), data=data)
+
+
+@router.get(DISBURSEMENT_PATH)
+def retrieve_disbursement(merchant_id: UUID, application_id: UUID, loan_reference: UUID,
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    from services import payfac_disbursement as disbursement
+    try:
+        return _response(disbursement.payload(disbursement.retrieve(db, merchant_id=str(merchant_id),
+            application_id=str(application_id), loan_reference=str(loan_reference))))
+    except (ValueError, IntegrityError):
+        raise HTTPException(404, "Scoped synthetic loan instruction unavailable") from None
+
+
+@router.post(DISBURSEMENT_PATH + "/review")
+def review_disbursement(merchant_id: UUID, application_id: UUID, loan_reference: UUID,
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    return _disbursement_action(db, user, str(merchant_id), str(application_id), str(loan_reference))

@@ -238,3 +238,38 @@ Changing scope, destination or installment clears the prior allocation view.
 The dashboard rejects mismatched or unsafe responses and never presents a
 synthetic match as actual bank verification. No production data or financial
 execution is enabled.
+
+
+## Direct loan disbursement rehearsal foundation (Phase 5A)
+
+Migration 0064 adds a separate synthetic loan instruction, unique by merchant
+and loan UUID even if the merchant has multiple applications. It does not
+reuse the incoming collection or M-PESA payout engine. No outbound bank
+capability or command is assumed. The company must have an active reviewed
+test profile and current registered master sandbox profile. The company
+funding reference is derived server-side, never supplied by the caller.
+
+Platform admins use the existing scoped PayFac path plus
+/disbursements/{loan_reference} (POST, GET) and
+/disbursements/{loan_reference}/review (POST). A proposal requires a nonzero
+synthetic borrower UUID, confirm_synthetic_only=true, principal_minor,
+commission_bps and provider_cost_minor. These are explicit rehearsal terms,
+NOT bank-approved fees or a commercial agreement. The borrower receives the
+full principal; the commission (rounded half up) and estimated provider cost
+are additional lender charges. For example, 100000 minor units principal,
+200 basis points and 35 minor units cost produce a 102035 minor-unit lender
+total. No ledger posting or invoice is created. Model A stays unchanged.
+
+The proposal freezes the loan, borrower, funding route, master version and
+terms. Exact repeats on the current route return that record; conflicts
+and duplicate loans in another application are rejected. Independent review
+requires the same current route and terms. Company suspension or master
+revocation blocks review and new proposals; historical GET retains the
+record within the exact active test application. The synthetic borrower
+reference must not equal any registered company or commission account.
+
+No actual borrower identity, bank account or balance is verified, and there
+is no transfer, executable authorization, settlement or payout scheduler.
+A later stage must provide independently verified beneficiary and funding
+account bindings, agreed fees, bank approval and a certified outbound
+interface before contemplating live operation. LoanHub is unchanged.
