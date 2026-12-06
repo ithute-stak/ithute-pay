@@ -39,9 +39,21 @@ direct settlement model remains the default; its current commission accounting
 is a separate invoice rehearsal, not automatic bank splitting. All authorization,
 certification, posting and dispatch flags remain false.
 
+## Administrator console
+
+Open the iVeri workspace and select **PayFac companies**. Register the master in
+Merchant network first. The page loads that existing master and filters company
+and master application options to active internal test applications. Select a
+company application, load its profile, and if absent propose a synthetic profile.
+The browser generates separate UUID references; do not enter real bank details.
+A different platform administrator reviews the displayed descriptors. Only a
+reviewed current profile can produce a local routing preview. Suspension blocks
+further previews. Changing company or application clears the previous scope.
+The UI rejects unexpected execution flags or mismatched application responses.
+
 ## Next integrations
 
-- Admin dashboard and reviewed profile revision/renewal workflow.
+- Reviewed profile revision/renewal workflow.
 - Bank-approved submerchant onboarding and account ownership verification,
   separately scoped to sandbox and production.
 - Bind the verified identity to the existing authorized recurring collection
