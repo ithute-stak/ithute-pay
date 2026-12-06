@@ -126,10 +126,10 @@ export default function PayFacCompaniesPage() {
     <section aria-label="Company scope" className="rounded-2xl border border-border bg-card p-5 space-y-4">
       <h2 className="font-bold">Select a lending company</h2>
       <div className="grid gap-4 md:grid-cols-2">
-        <label className="text-sm font-semibold">Lending company<select className={field} disabled={!master||busy} value={merchant} onChange={e=>{setMerchant(e.target.value);setApplication("");setMasterApp("");reset();}}>
+        <label className="text-sm font-semibold">Lending company<select aria-label="Lending company" className={field} disabled={!master||busy} value={merchant} onChange={e=>{setMerchant(e.target.value);setApplication("");setMasterApp("");reset();}}>
           <option value="">Choose company</option>{activeMerchants.filter(m=>m.id!==master).map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
         </select></label>
-        <label className="text-sm font-semibold">Company test application<select className={field} disabled={!merchant||busy} value={application} onChange={e=>{setApplication(e.target.value);setMasterApp("");reset();}}>
+        <label className="text-sm font-semibold">Company test application<select aria-label="Company test application" className={field} disabled={!merchant||busy} value={application} onChange={e=>{setApplication(e.target.value);setMasterApp("");reset();}}>
           <option value="">Choose test application</option>{lenderApps.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
         </select></label>
       </div>
@@ -138,7 +138,7 @@ export default function PayFacCompaniesPage() {
     </section>
     {missing&&<form onSubmit={propose} autoComplete="off" className="rounded-2xl border border-border bg-card p-5 space-y-4">
       <h2 className="font-bold">Propose synthetic company profile</h2>
-      <label className="text-sm font-semibold">Master test application<select required className={field} value={masterApp} disabled={busy} onChange={e=>setMasterApp(e.target.value)}>
+      <label className="text-sm font-semibold">Master test application<select aria-label="Master test application" required className={field} value={masterApp} disabled={busy} onChange={e=>setMasterApp(e.target.value)}>
         <option value="">Choose master test application</option>{masterApps.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
       </select></label>
       <div className="grid gap-4 md:grid-cols-2">{metadata.map(([key,label])=><label key={key} className="text-sm font-semibold">{label}<input required className={field} disabled={busy} value={form[key]} maxLength={key==="category_code"?4:64}
