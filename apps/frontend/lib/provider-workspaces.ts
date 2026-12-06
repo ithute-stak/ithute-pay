@@ -81,6 +81,7 @@ export const PROVIDER_WORKSPACES: ProviderWorkspace[] = [
     services: [
       { href: "/dashboard/provider", label: "Provider overview", description: "Open the independent iVeri workspace.", icon: LayoutDashboard },
       { href: "/dashboard/providers/iveri/environment-profiles", label: "Environment profiles", description: "Stage sandbox and production configuration and run diagnostics.", icon: Settings },
+      { href: "/dashboard/providers/iveri/payfac", label: "PayFac companies", description: "Stage synthetic lender profiles and review company-specific routing.", icon: Building2 },
       { href: "/dashboard/providers/iveri/operations", label: "Operations monitoring", description: "Review local readiness, synthetic tests and evidence.", icon: Activity },
       { href: "/dashboard/providers/iveri/collections", label: "Collection management", description: "Review offline repayment holds and collection lifecycle.", icon: WalletCards },
       { href: "/dashboard/providers/iveri/settlements", label: "Settlement cases", description: "Review unverified reconciliation cases.", icon: ArrowLeftRight },
