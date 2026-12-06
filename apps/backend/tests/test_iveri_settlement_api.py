@@ -58,6 +58,9 @@ def test_settlement_api(monkeypatch):
         csv_data={k:v for k,v in data.items() if k!="deposits"}
         csv_data["bank_csv"]=header+"Nedbank-fixture,000001,00001,fixture,197000,LSL\n"
         assert client.post(preview_url,json=csv_data).status_code==403
+        custody_url=admin+"/custody-preview"
+        custody_data={**csv_data,"settlement_model":"payfac_custody","payouts":[{"reference":"fixture-payout","amount_minor":100000}]}
+        assert client.post(custody_url,json=custody_data).status_code==403
         actor.role="platform_admin"
         preview=client.post(preview_url,json=csv_data)
         assert preview.status_code==200,preview.text
@@ -78,6 +81,34 @@ def test_settlement_api(monkeypatch):
         assert client.post(preview_url,json={**csv_data,"bank_authenticated":True}).status_code==422
         for flag in ("bank_authenticated","persisted","settlement_verified","posting_enabled","execution_authorized"):
             assert result[flag] is False
+        assert client.get(admin).json()==[]
+        assert client.post(custody_url,json=csv_data).status_code==422
+        assert client.post(custody_url,json={**custody_data,"settlement_model":"provider_direct"}).status_code==422
+        response=client.post(custody_url,json=custody_data)
+        assert response.status_code==200,response.text
+        custody=response.json()
+        assert custody["mode"]=="payfac_custody" and custody["status"]=="preview_available"
+        assert "approved_payfac_custody_required" in custody["blockers"]
+        assert all(custody[k] is False for k in ("bank_authenticated","settlement_verified","posting_enabled","execution_authorized","payout_authorized","persisted","live_enabled"))
+        a=custody["accounting"]
+        assert a["hypothetical_retained_commission_minor"]==2000
+        assert a["merchant_payable_minor"]==195000
+        assert a["synthetic_payout_minor"]==100000
+        assert a["outstanding_merchant_payable_minor"]==95000
+        assert a["synthetic_custody_cash_minor"]==97000
+        assert a["total_debit_minor"]==a["total_credit_minor"]==494000
+        assert a["journal_count"]==3
+        assert all(a[k]==0 for k in ("actual_recognized_revenue_minor","merchant_balance_effect_minor","actual_payout_minor"))
+        assert client.post(custody_url,json=custody_data).json()==custody
+        full=client.post(custody_url,json={**custody_data,"payouts":[{"reference":"full","amount_minor":195000}]}).json()
+        assert full["accounting"]["outstanding_merchant_payable_minor"]==0
+        assert full["accounting"]["synthetic_custody_cash_minor"]==2000
+        assert full["evidence_sha256"]!=custody["evidence_sha256"]
+        for payouts in ([{"reference":"over","amount_minor":195001}],custody_data["payouts"]*2):
+            assert client.post(custody_url,json={**custody_data,"payouts":payouts}).status_code==409
+        assert client.post(custody_url,json={**custody_data,"posting_enabled":True}).status_code==422
+        mismatch_custody=client.post(custody_url,json={**custody_data,"bank_csv":header}).json()
+        assert mismatch_custody["status"]=="blocked" and mismatch_custody["accounting"] is None
         assert client.get(admin).json()==[]
         for invalid in (
             header+"Nedbank-fixture,000001,00001,fixture,1970.00,LSL\n",
@@ -158,3 +189,33 @@ def test_posting_rehearsal_is_scoped_deterministic_and_fail_closed():
     expensive=prepare(expected=(low,row2),reported=(low,row2),deposits=(replace(dep,amount=Decimal("99")),))
     assert expensive["status"]=="blocked" and expensive["accounting"] is None
     assert "accounting_preview_unavailable" in expensive["blockers"]
+
+
+def test_custody_preview_is_scoped_deterministic_and_fail_closed():
+    from decimal import Decimal
+    from dataclasses import replace
+    import pytest
+    from providers.iveri.reconciliation import CollectionRow
+    from providers.iveri.settlement_reconciliation import BankSettlementFixture
+    from providers.iveri.custody_settlement import PayoutFixture, prepare_custody
+
+    scope=dict(merchant_id="merchant",acquirer="bank-fixture",merchant_usn="000001",cycle="00001")
+    row=CollectionRow(**scope,recon_reference="00000001",gross=Decimal("100"),provider_cost=Decimal("1"))
+    row2=replace(row,recon_reference="00000002",gross=Decimal("0.50"),provider_cost=Decimal("0"))
+    dep=BankSettlementFixture(**scope,deposit_reference="deposit",amount=Decimal("99.50"))
+    payout=PayoutFixture("payout",100)
+    def prepare(expected=(row,row2),reported=(row,row2),deposits=(dep,),payouts=(payout,),app="a"):
+        return prepare_custody(**scope,application_id=app,expected=expected,reported=reported,deposits=deposits,payouts=payouts)
+    result=prepare()
+    assert result==prepare(expected=(row2,row),reported=(row2,row))
+    assert result["accounting"]["hypothetical_retained_commission_minor"]==101
+    assert result["accounting"]["outstanding_merchant_payable_minor"]==9749
+    assert prepare(app="b")["evidence_sha256"]!=result["evidence_sha256"]
+    assert prepare(deposits=())["accounting"] is None
+    assert prepare(reported=(row,))["accounting"] is None
+    for kw in ({"expected":(row,row)},{"deposits":(replace(dep,merchant_id="other"),)},{"payouts":(payout,payout)},{"payouts":(PayoutFixture("over",9850),)}):
+        with pytest.raises(ValueError):
+            prepare(**kw)
+    low=replace(row,gross=Decimal("1"),provider_cost=Decimal("1"))
+    expensive=prepare(expected=(low,row2),reported=(low,row2),deposits=(replace(dep,amount=Decimal("0.50")),),payouts=())
+    assert expensive["accounting"] is None and "accounting_preview_unavailable" in expensive["blockers"]
