@@ -1,0 +1,101 @@
+from types import SimpleNamespace
+from uuid import uuid4
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select, func
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+from database.base import Base
+from database.config.config import settings
+from database.models import Application, Merchant, PlatformMerchantSettings, JournalEntry, PaymentIntent
+from database.models.iveri_payfac import IVeriPayfacProfile
+from database.session import get_db
+from core.access_control import get_current_active_user
+from providers.iveri.environment_profiles import ProfileInput, save_profile, revoke_profile
+from routers.iveri_payfac import router
+
+
+def test_payfac_network_isolated_reviewed_routes(monkeypatch):
+    monkeypatch.setattr(settings, "DATA_ENCRYPTION_KEY", "synthetic-test-encryption-key-only-12345")
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread":False})
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        merchants = [Merchant(name=n, slug=n.lower()) for n in ("Master", "Alpha", "Beta")]
+        db.add_all(merchants); db.flush()
+        apps = [Application(merchant_id=m.id, name="Test", environment="test") for m in merchants]
+        live = Application(merchant_id=merchants[1].id, name="Live", environment="live")
+        db.add_all([*apps, live]); db.flush()
+        mids = [m.id for m in merchants]
+        aids = [a.id for a in apps]
+        live_id = live.id
+        db.add(PlatformMerchantSettings(merchant_id=mids[0], active=True))
+        save_profile(db, merchant_id=mids[0], application_id=aids[0], environment="sandbox",
+                     data=ProfileInput(expected_version=0, certificate_id=uuid4(),
+                         provider_application_id=uuid4(), authentication="digest",
+                         digest_secret="synthetic-private-secret", products=["collections","recurring"]))
+        db.commit()
+    api = FastAPI()
+    api.include_router(router)
+    def session():
+        with Session(engine) as db:
+            yield db
+    actor = SimpleNamespace(id=str(uuid4()), role="platform_admin")
+    api.dependency_overrides[get_db] = session
+    api.dependency_overrides[get_current_active_user] = lambda: actor
+    def path(mid, aid):
+        return f"/admin/iveri/payfac/merchants/{mid}/applications/{aid}"
+    alpha, beta = path(mids[1],aids[1]), path(mids[2],aids[2])
+    def terms(sub_id):
+        return dict(master_application_id=aids[0], sub_id=sub_id, name="Synthetic lender",
+                    city="Maseru", region="Maseru", postal_code="100", address="Synthetic Street",
+                    category_code="5311", settlement_reference=str(uuid4()), funding_reference=str(uuid4()))
+    a, b = terms("TEST-ALPHA"), terms("TEST-BETA")
+    import httpx
+    def no_network(*args, **kwargs):
+        raise AssertionError("PayFac rehearsal must not access the network")
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", no_network)
+    with TestClient(api) as client:
+        actor.role = "merchant_admin"
+        assert client.post(alpha,json=a).status_code == 403
+        actor.role = "platform_admin"
+        assert client.post(path(mids[1],live_id),json=a).status_code == 404
+        assert client.post(path(mids[2],aids[1]),json=a).status_code == 404
+        assert client.post(path(mids[0],aids[0]),json=a).status_code == 409
+        assert client.post(alpha,json={**a,"live_enabled":True}).status_code == 422
+        assert client.post(alpha,json={**a,"sub_id":"REAL-ALPHA"}).status_code == 422
+        response = client.post(alpha,json=a)
+        assert response.status_code == 201,response.text
+        assert response.json()["state"] == "pending"
+        assert client.get(alpha+"/route-preview").status_code == 409
+        assert client.post(alpha+"/review").status_code == 409
+        assert client.post(beta,json={**b,"sub_id":a["sub_id"]}).status_code == 409
+        assert client.post(beta,json={**b,"funding_reference":a["settlement_reference"]}).status_code == 409
+        assert client.post(beta,json=b).status_code == 201
+        actor.id = str(uuid4())
+        for url, sub_id in ((alpha,"TEST-ALPHA"),(beta,"TEST-BETA")):
+            assert client.post(url+"/review").status_code == 200
+            response = client.get(url+"/route-preview")
+            assert response.status_code == 200,response.text
+            result = response.json()
+            assert result["merchant_fields"]["MerchantSubID"] == sub_id
+            assert result["settlement_model"] == "provider_direct"
+            assert result["provider_mode"] == "Test"
+            for flag in ("bank_accounts_verified","provider_certified","dispatch_enabled",
+                         "posting_enabled","execution_authorized","live_enabled"):
+                assert result[flag] is False
+            assert response.headers["cache-control"] == "no-store"
+            assert "CertificateID" not in response.text and "synthetic-private-secret" not in response.text
+        assert client.get(path(mids[2],aids[1])+"/route-preview").status_code == 404
+        assert client.post(alpha+"/suspend").status_code == 200
+        assert client.get(alpha+"/route-preview").status_code == 409
+        assert client.get(beta+"/route-preview").status_code == 200
+        with Session(engine) as db:
+            revoke_profile(db, merchant_id=mids[0], application_id=aids[0],
+                           environment="sandbox", expected_version=1)
+            db.commit()
+        assert client.get(beta+"/route-preview").status_code == 409
+    with Session(engine) as db:
+        assert db.scalar(select(func.count()).select_from(IVeriPayfacProfile)) == 2
+        assert db.scalar(select(func.count()).select_from(JournalEntry)) == 0
+        assert db.scalar(select(func.count()).select_from(PaymentIntent)) == 0
+    engine.dispose()

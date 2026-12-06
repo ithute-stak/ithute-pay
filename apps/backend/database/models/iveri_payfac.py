@@ -1,0 +1,37 @@
+"""Isolated, non-executable PayFac onboarding rehearsal records."""
+from sqlalchemy import CheckConstraint, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column
+from database.base import Base, TimestampMixin
+
+
+class IVeriPayfacProfile(Base, TimestampMixin):
+    __tablename__ = "iveri_payfac_profiles"
+    application_id: Mapped[str] = mapped_column(
+        ForeignKey("applications.id", ondelete="RESTRICT"), primary_key=True)
+    master_application_id: Mapped[str] = mapped_column(
+        ForeignKey("applications.id", ondelete="RESTRICT"), nullable=False)
+    master_profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    sub_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    city: Mapped[str] = mapped_column(String(64), nullable=False)
+    region: Mapped[str] = mapped_column(String(64), nullable=False)
+    postal_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    address: Mapped[str] = mapped_column(String(64), nullable=False)
+    category_code: Mapped[str] = mapped_column(String(4), nullable=False)
+    settlement_reference: Mapped[str] = mapped_column(String(36), nullable=False)
+    funding_reference: Mapped[str] = mapped_column(String(36), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    proposed_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    reviewed_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    __table_args__ = (
+        UniqueConstraint("sub_id", name="uq_iveri_payfac_sub_id"),
+        UniqueConstraint("settlement_reference", name="uq_iveri_payfac_settlement_ref"),
+        UniqueConstraint("funding_reference", name="uq_iveri_payfac_funding_ref"),
+        CheckConstraint("application_id <> master_application_id", name="ck_iveri_payfac_distinct_app"),
+        CheckConstraint("master_profile_version > 0", name="ck_iveri_payfac_master_version"),
+        CheckConstraint("settlement_reference <> funding_reference", name="ck_iveri_payfac_distinct_refs"),
+        CheckConstraint("state IN ('pending','reviewed','suspended')", name="ck_iveri_payfac_state"),
+        CheckConstraint("(state = 'pending' AND reviewed_by IS NULL) OR "
+                        "(state IN ('reviewed','suspended') AND reviewed_by IS NOT NULL "
+                        "AND proposed_by <> reviewed_by)", name="ck_iveri_payfac_review"),
+    )

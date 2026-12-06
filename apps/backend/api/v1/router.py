@@ -93,3 +93,6 @@ from routers.iveri_billing import router as iveri_billing_router
 from routers.iveri_invoice_rehearsal import router as iveri_invoice_rehearsal_router
 api_router.include_router(iveri_billing_router)
 api_router.include_router(iveri_invoice_rehearsal_router)
+
+from routers.iveri_payfac import router as iveri_payfac_router
+api_router.include_router(iveri_payfac_router)

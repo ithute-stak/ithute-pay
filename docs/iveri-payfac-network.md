@@ -1,0 +1,66 @@
+# iVeri PayFac network — first sandbox foundation
+
+This is an additive, administrator-only rehearsal. The existing merchant registry,
+iVeri credential vault, PayFac wire-field builder and existing collection APIs are
+unchanged. No provider dispatch, actual bank account verification, custody,
+financial posting, commission split or disbursement is enabled.
+
+## Setup
+
+1. Use the existing IthutePay platform master merchant and a test application.
+2. Stage its sandbox iVeri environment profile with LSL and collections.
+3. Register each lending company and its own active test application normally.
+4. As platform administrator, POST the profile below. Each company has a unique
+   TEST-prefixed submerchant identifier and two distinct synthetic UUID references
+   for settlement and funding. These references are not account numbers, bank
+   aliases, verified accounts or payment instructions.
+5. A different platform administrator reviews the profile.
+6. Preview the locally resolved MerchantSubID and documented merchant fields.
+   A suspended profile or changed/revoked master credential revision cannot route.
+
+All paths below are under /api/v1/admin/iveri/payfac/merchants/{merchant_id}/applications/{application_id}.
+
+| Method | Suffix | Purpose |
+|---|---|---|
+| POST | (none) | Create immutable pending sandbox profile |
+| GET | (none) | Retrieve profile status |
+| POST | /review | Independent local review |
+| POST | /suspend | Suspend reviewed profile |
+| GET | /route-preview | Read locally constructed merchant descriptors |
+
+POST fields: master_application_id (UUID), sub_id (TEST- plus uppercase letters,
+digits, underscore or hyphen), name, city, region, postal_code, address,
+category_code (four digits, not 0000), settlement_reference and funding_reference
+(distinct nonzero synthetic UUIDs). Use only synthetic descriptors and references.
+No credentials, PAN, actual bank details or arbitrary routing overrides are accepted.
+
+The preview is deliberately not an executable payment request. The existing
+direct settlement model remains the default; its current commission accounting
+is a separate invoice rehearsal, not automatic bank splitting. All authorization,
+certification, posting and dispatch flags remain false.
+
+## Administrator console
+
+Open the iVeri workspace and select **PayFac companies**. Register the master in
+Merchant network first. The page loads that existing master and filters company
+and master application options to active internal test applications. Select a
+company application, load its profile, and if absent propose a synthetic profile.
+The browser generates separate UUID references; do not enter real bank details.
+A different platform administrator reviews the displayed descriptors. Only a
+reviewed current profile can produce a local routing preview. Suspension blocks
+further previews. Changing company or application clears the previous scope.
+The UI rejects unexpected execution flags or mismatched application responses.
+
+## Next integrations
+
+- Reviewed profile revision/renewal workflow.
+- Bank-approved submerchant onboarding and account ownership verification,
+  separately scoped to sandbox and production.
+- Bind the verified identity to the existing authorized recurring collection
+  contract, including token/mandate ownership and idempotency checks.
+- Bank-supported direct split settlement, commission evidence and reconciliation.
+- Separate approved disbursement rail with beneficiary verification and exact
+  recipient amount; never implement a payout via a refund.
+- Tenant-scoped developer APIs, certification and release gates.
+
+No change to LoanHub or to any other payment provider is required for this slice.
