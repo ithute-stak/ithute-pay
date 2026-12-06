@@ -8,7 +8,7 @@ from sqlalchemy.pool import StaticPool
 from database.base import Base
 from database.config.config import settings
 from database.models import Application, Merchant, PlatformMerchantSettings, JournalEntry, PaymentIntent
-from database.models.iveri_payfac import IVeriPayfacProfile
+from database.models.iveri_payfac import IVeriPayfacProfile, IVeriPayfacRecurringMapping
 from database.session import get_db
 from core.access_control import get_current_active_user
 from providers.iveri.environment_profiles import ProfileInput, save_profile, revoke_profile
@@ -24,7 +24,11 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
         db.add_all(merchants); db.flush()
         apps = [Application(merchant_id=m.id, name="Test", environment="test") for m in merchants]
         live = Application(merchant_id=merchants[1].id, name="Live", environment="live")
-        db.add_all([*apps, live]); db.flush()
+        recurring = Application(merchant_id=merchants[0].id, name="Recurring", environment="test")
+        other_recurring = Application(merchant_id=merchants[0].id, name="Other recurring", environment="test")
+        initial_only = Application(merchant_id=merchants[0].id, name="Initial only", environment="test")
+        db.add_all([*apps, live, recurring, other_recurring, initial_only]); db.flush()
+        recurring_id, other_id, initial_only_id = recurring.id, other_recurring.id, initial_only.id
         mids = [m.id for m in merchants]
         aids = [a.id for a in apps]
         live_id = live.id
@@ -33,6 +37,11 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
                      data=ProfileInput(expected_version=0, certificate_id=uuid4(),
                          provider_application_id=uuid4(), authentication="digest",
                          digest_secret="synthetic-private-secret", products=["collections","recurring"]))
+        for aid, products in ((recurring_id, ["recurring"]), (other_id, ["recurring"]),
+                              (initial_only_id, ["collections"])):
+            save_profile(db, merchant_id=mids[0], application_id=aid, environment="sandbox",
+                         data=ProfileInput(expected_version=0, certificate_id=uuid4(),
+                            provider_application_id=uuid4(), authentication="legacy", products=products))
         db.commit()
     api = FastAPI()
     api.include_router(router)
@@ -86,7 +95,48 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
             assert response.headers["cache-control"] == "no-store"
             assert "CertificateID" not in response.text and "synthetic-private-secret" not in response.text
         assert client.get(path(mids[2],aids[1])+"/route-preview").status_code == 404
+        # Legacy company profiles are unaffected until a recurring mapping is proposed.
+        am, bm = alpha+"/recurring-mapping", beta+"/recurring-mapping"
+        payload = dict(recurring_application_id=recurring_id, expected_recurring_profile_version=1)
+        assert client.get(am).status_code == 404
+        assert client.get(alpha+"/route-preview").status_code == 200
+        actor.role = "merchant_admin"
+        assert client.post(am,json=payload).status_code == 403
+        actor.role = "platform_admin"
+        assert client.post(am,json={**payload,"recurring_application_id":aids[0]}).status_code == 409
+        assert client.post(am,json={**payload,"recurring_application_id":aids[2]}).status_code == 404
+        assert client.post(am,json={**payload,"recurring_application_id":initial_only_id}).status_code == 409
+        assert client.post(am,json={**payload,"expected_recurring_profile_version":2}).status_code == 409
+        assert client.post(am,json={**payload,"live_enabled":True}).status_code == 422
+        response = client.post(am,json=payload)
+        assert response.status_code == 201,response.text
+        assert response.json()["mapping_state"] == "pending"
+        assert client.post(am,json=payload).status_code == 409
+        assert client.get(am+"/route-preview").status_code == 409
+        assert client.post(am+"/review").status_code == 409
+        assert client.post(bm,json={**payload,"recurring_application_id":other_id}).status_code == 409
+        assert client.post(bm,json=payload).status_code == 201
+        actor.id = str(uuid4())
+        for url, sub_id in ((am,"TEST-ALPHA"),(bm,"TEST-BETA")):
+            assert client.post(url+"/review").status_code == 200
+            response = client.get(url+"/route-preview")
+            assert response.status_code == 200,response.text
+            result = response.json()
+            assert result["initial_application_id"] == aids[0]
+            assert result["recurring_application_id"] == recurring_id
+            assert result["mapping_state"] == "reviewed"
+            assert result["merchant_fields"]["MerchantSubID"] == sub_id
+            assert all(result[flag] is False for flag in ("live_enabled","dispatch_enabled",
+                "execution_authorized","posting_enabled","provider_certified"))
+            assert "CertificateID" not in response.text
+        assert client.get(path(mids[2],aids[1])+"/recurring-mapping/route-preview").status_code == 404
         assert client.post(alpha+"/suspend").status_code == 200
+        assert client.get(am+"/route-preview").status_code == 409
+        with Session(engine) as db:
+            revoke_profile(db, merchant_id=mids[0], application_id=recurring_id,
+                           environment="sandbox", expected_version=1)
+            db.commit()
+        assert client.get(bm+"/route-preview").status_code == 409
         assert client.get(alpha+"/route-preview").status_code == 409
         assert client.get(beta+"/route-preview").status_code == 200
         with Session(engine) as db:
@@ -96,6 +146,7 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
         assert client.get(beta+"/route-preview").status_code == 409
     with Session(engine) as db:
         assert db.scalar(select(func.count()).select_from(IVeriPayfacProfile)) == 2
+        assert db.scalar(select(func.count()).select_from(IVeriPayfacRecurringMapping)) == 2
         assert db.scalar(select(func.count()).select_from(JournalEntry)) == 0
         assert db.scalar(select(func.count()).select_from(PaymentIntent)) == 0
     engine.dispose()

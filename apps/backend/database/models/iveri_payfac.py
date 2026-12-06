@@ -35,3 +35,21 @@ class IVeriPayfacProfile(Base, TimestampMixin):
                         "(state IN ('reviewed','suspended') AND reviewed_by IS NOT NULL "
                         "AND proposed_by <> reviewed_by)", name="ck_iveri_payfac_review"),
     )
+
+
+class IVeriPayfacRecurringMapping(Base, TimestampMixin):
+    """Optional reviewed recurring role alongside the existing initial role."""
+    __tablename__ = "iveri_payfac_recurring_mappings"
+    application_id: Mapped[str] = mapped_column(
+        ForeignKey("iveri_payfac_profiles.application_id", ondelete="RESTRICT"), primary_key=True)
+    recurring_application_id: Mapped[str] = mapped_column(
+        ForeignKey("applications.id", ondelete="RESTRICT"), nullable=False)
+    recurring_profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    proposed_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    reviewed_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    __table_args__ = (
+        CheckConstraint("application_id <> recurring_application_id", name="ck_payfac_recurring_distinct"),
+        CheckConstraint("recurring_profile_version > 0", name="ck_payfac_recurring_version"),
+        CheckConstraint("reviewed_by IS NULL OR proposed_by <> reviewed_by",
+                        name="ck_payfac_recurring_review"),
+    )

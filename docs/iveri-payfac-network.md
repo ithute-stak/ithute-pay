@@ -64,3 +64,26 @@ The UI rejects unexpected execution flags or mismatched application responses.
 - Tenant-scoped developer APIs, certification and release gates.
 
 No change to LoanHub or to any other payment provider is required for this slice.
+
+
+## Separate recurring application (Phase 3B)
+
+The existing master application is retained as the initial authorization role.
+Stage a second active **test** application belonging to the same platform master
+with the recurring product and a different provider application ID. No new
+credential store is used. Under the existing company path:
+
+- POST /recurring-mapping with recurring_application_id (internal UUID) and
+  expected_recurring_profile_version (positive integer).
+- GET /recurring-mapping retrieves stored metadata and review state.
+- POST /recurring-mapping/review requires a different platform administrator.
+- GET /recurring-mapping/route-preview verifies both current credential versions,
+  company review status, ownership and distinct roles before returning only
+  synthetic company descriptors.
+
+One shared recurring master application is supported; each company needs a
+separately reviewed mapping. Existing company rows and initial previews remain
+unchanged. A suspended company or a revoked/changed credential blocks recurring
+previews. Mappings are immutable in this slice; renewal and scheduler integration
+remain separate follow-up work. No network calls, real token processing, or
+financial execution are enabled.
