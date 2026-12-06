@@ -1,7 +1,11 @@
 # Copy to /etc/ithutepay-backup.conf, root:root 0600. No private identity.
+BACKUP_MODE=local
 BACKUP_RECIPIENT=REPLACE_WITH_AGE_PUBLIC_KEY
-BACKUP_BUCKET=REPLACE_WITH_APPROVED_BUCKET
-BACKUP_BUCKET_OWNER=REPLACE_WITH_12_DIGIT_AWS_ACCOUNT_ID
-AWS_REGION=REPLACE_WITH_REGION
-# AWS credentials: dedicated write-only profile, provisioned separately, root-only.
-AWS_PROFILE=ithutepay-backup
+BACKUP_LOCAL_DIR=/var/backups/ithutepay/encrypted
+BACKUP_MAX_MIB=1024
+BACKUP_MIN_FREE_MIB=2048
+# Later, only after destination approval, use BACKUP_MODE=s3 and configure:
+# BACKUP_BUCKET=REPLACE_WITH_APPROVED_BUCKET
+# BACKUP_BUCKET_OWNER=REPLACE_WITH_12_DIGIT_AWS_ACCOUNT_ID
+# AWS_REGION=REPLACE_WITH_REGION
+# AWS_PROFILE=ithutepay-backup
