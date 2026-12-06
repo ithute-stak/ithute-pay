@@ -6,6 +6,8 @@ from database.models import Application, CardInstallment, CardConsent, PaymentTo
 from database.schemas.collections import CollectionRequest
 from .collection_drafts import _scope, create_collection_draft
 from .card_installments import reserve_installment
+from database.models.iveri_payfac import IVeriPayfacInstallmentRoute
+from .payfac_installment_routes import route_payload
 
 
 def discover_due(db, *, merchant_id, application_id, today, limit=100):
@@ -53,6 +55,9 @@ def prepare_due(db, *, merchant_id, application_id, today, limit=100):
                 row=reserve_installment(db,**scope,installment_id=iid,draft_id=draft.id,
                     today=today,expected_version=version)
                 result={"installment_id":iid,"draft_id":row.draft_id,"amount_minor":minor,"state":"reserved"}
+                evidence=db.get(IVeriPayfacInstallmentRoute,iid)
+                if evidence is not None:
+                    result["payfac_route"]=route_payload(evidence)
             results.append(result)
         except ValueError:
             results.append({"installment_id":iid,"amount_minor":minor,"state":"blocked"})

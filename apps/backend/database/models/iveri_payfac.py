@@ -53,3 +53,31 @@ class IVeriPayfacRecurringMapping(Base, TimestampMixin):
         CheckConstraint("reviewed_by IS NULL OR proposed_by <> reviewed_by",
                         name="ck_payfac_recurring_review"),
     )
+
+
+class IVeriPayfacInstallmentRoute(Base, TimestampMixin):
+    """Immutable local routing evidence, never a provider token binding or payment."""
+    __tablename__ = "iveri_payfac_installment_routes"
+    installment_id: Mapped[str] = mapped_column(
+        ForeignKey("card_installments.id", ondelete="RESTRICT"), primary_key=True)
+    draft_id: Mapped[str] = mapped_column(
+        ForeignKey("collection_drafts.id", ondelete="RESTRICT"), nullable=False)
+    application_id: Mapped[str] = mapped_column(
+        ForeignKey("iveri_payfac_recurring_mappings.application_id", ondelete="RESTRICT"), nullable=False)
+    initial_application_id: Mapped[str] = mapped_column(
+        ForeignKey("applications.id", ondelete="RESTRICT"), nullable=False)
+    recurring_application_id: Mapped[str] = mapped_column(
+        ForeignKey("applications.id", ondelete="RESTRICT"), nullable=False)
+    initial_profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    recurring_profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    sub_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    settlement_model: Mapped[str] = mapped_column(String(24), nullable=False, default="provider_direct")
+    __table_args__ = (
+        UniqueConstraint("draft_id", name="uq_payfac_installment_draft"),
+        CheckConstraint("application_id <> initial_application_id AND application_id <> recurring_application_id "
+                        "AND initial_application_id <> recurring_application_id", name="ck_payfac_installment_roles"),
+        CheckConstraint("initial_profile_version > 0 AND recurring_profile_version > 0",
+                        name="ck_payfac_installment_versions"),
+        CheckConstraint("sub_id LIKE 'TEST-%' AND settlement_model = 'provider_direct'",
+                        name="ck_payfac_installment_rehearsal"),
+    )

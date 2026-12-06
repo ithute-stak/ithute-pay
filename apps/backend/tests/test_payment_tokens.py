@@ -348,3 +348,112 @@ def test_durable_loan_hold(monkeypatch,tmp_path):
         with pytest.raises(ValueError):
             list_loan_holds(db,**{**scope,"merchant_id":"other"})
     engine.dispose()
+
+
+
+def test_payfac_due_reservations_keep_company_identity(monkeypatch, tmp_path):
+    """The same offline worker reserves for two tenants without moving tokens."""
+    from uuid import uuid4
+    from sqlalchemy import select, func
+    from database.models import (PlatformMerchantSettings, CollectionDraft, CardInstallment,
+        PaymentIntent, JournalEntry, PaymentToken)
+    from database.models.iveri_payfac import (IVeriPayfacProfile,
+        IVeriPayfacRecurringMapping, IVeriPayfacInstallmentRoute)
+    from providers.iveri.environment_profiles import ProfileInput, save_profile, revoke_profile
+    from services.payfac_installment_routes import route_payload
+    import httpx
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("Offline worker cannot access a payment provider")
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", no_network)
+    monkeypatch.setattr(settings, "DATA_ENCRYPTION_KEY", "synthetic-test-encryption-key-only-12345")
+    engine = create_engine("sqlite:///" + str(tmp_path / "payfac-due.sqlite"))
+    Base.metadata.create_all(engine)
+    day, next_day = date(2027, 1, 4), date(2027, 2, 4)
+    with Session(engine) as db:
+        master, alpha, beta = [Merchant(name=n, slug="payfac-due-"+n.lower())
+                               for n in ("Master", "Alpha", "Beta")]
+        db.add_all([master, alpha, beta]); db.flush()
+        initial = Application(merchant_id=master.id, name="Initial", environment="test")
+        recurring = Application(merchant_id=master.id, name="Recurring", environment="test")
+        apps = [Application(merchant_id=m.id, name="Test", environment="test") for m in (alpha,beta)]
+        db.add_all([initial, recurring, *apps]); db.flush()
+        db.add(PlatformMerchantSettings(merchant_id=master.id,active=True))
+        for app, product in ((initial,"collections"),(recurring,"recurring")):
+            save_profile(db,merchant_id=master.id,application_id=app.id,environment="sandbox",
+                data=ProfileInput(expected_version=0,certificate_id=uuid4(),
+                    provider_application_id=uuid4(),authentication="legacy",products=[product]))
+        scopes, ids, token_rows = [], [], []
+        proposer, reviewer = str(uuid4()), str(uuid4())
+        for m, app, sub in zip((alpha,beta), apps, ("TEST-ALPHA","TEST-BETA")):
+            scope = dict(merchant_id=m.id, application_id=app.id)
+            scopes.append(scope)
+            customer = register_customer(db,**scope,key="borrower",external_reference="borrower")
+            creds = DigestCredentials(IVeriTestConfig(str(uuid4()),str(uuid4())),"synthetic-secret")
+            db.add(ProviderConfiguration(**scope,provider="iveri",environment="sandbox",mode="disabled",
+                enabled=False,api_key_ciphertext=seal_credentials(creds,**scope)))
+            db.flush()
+            token = register_fixture(db,**scope,customer_id=customer.id,
+                token=CardToken(str(uuid4()),"1234........5678","1229"))
+            token_rows.append((token.id,token.version,token.ciphertext))
+            consent = register_consent_fixture(db,**scope,customer_id=customer.id,
+                public_token=token.public_token,reference="synthetic-mandate",evidence_sha256="a"*64,
+                maximum_minor=1000,starts_on=day,ends_on=next_day,frequency="monthly")
+            ids.append([plan_installment(db,**scope,customer_id=customer.id,consent_id=consent.id,
+                        due_on=due,amount_minor=1000).id for due in (day,next_day)])
+            db.add(IVeriPayfacProfile(application_id=app.id,master_application_id=initial.id,
+                master_profile_version=1,sub_id=sub,name="Synthetic lender",city="Maseru",region="Maseru",
+                postal_code="100",address="Synthetic",category_code="5311",
+                settlement_reference=str(uuid4()),funding_reference=str(uuid4()),
+                state="reviewed",proposed_by=proposer,reviewed_by=reviewer))
+            db.flush()
+            db.add(IVeriPayfacRecurringMapping(application_id=app.id,recurring_application_id=recurring.id,
+                recurring_profile_version=1,proposed_by=proposer))
+            db.flush()
+        assert prepare_due(db,**scopes[0],today=day)["items"][0]["state"]=="blocked"
+        assert db.get(CardInstallment,ids[0][0]).state=="planned"
+        assert db.scalar(select(func.count()).select_from(CollectionDraft))==0
+        assert db.scalar(select(func.count()).select_from(IVeriPayfacInstallmentRoute))==0
+        with pytest.raises(ValueError):
+            prepare_due(db,**{**scopes[0],"merchant_id":beta.id},today=day)
+        for scope in scopes:
+            db.get(IVeriPayfacRecurringMapping,scope["application_id"]).reviewed_by=reviewer
+        db.flush()
+        report = prepare_due(db,**scopes[0],today=day)
+        result = report["items"][0]
+        assert result["state"]=="reserved" and result["payfac_route"]["merchant_sub_id"]=="TEST-ALPHA"
+        assert result["payfac_route"]["token_chain_verified"] is False
+        assert all(result["payfac_route"][flag] is False for flag in (
+            "provider_certified","execution_authorized","dispatch_enabled","posting_enabled","live_enabled"))
+        batch = prepare_batch_run(db,**scopes[1],key="payfac-batch",today=day)
+        assert batch["reserved_count"]==1 and batch["items"][0]["installment_id"]==ids[1][0]
+        assert prepare_batch_run(db,**scopes[1],key="payfac-batch",today=day)==batch
+        for scope, pair, sub in zip(scopes,ids,("TEST-ALPHA","TEST-BETA")):
+            assert prepare_due(db,**scope,today=day)["items"]==[]
+            route=db.get(IVeriPayfacInstallmentRoute,pair[0])
+            assert route.application_id==scope["application_id"] and route.sub_id==sub
+            assert route.initial_application_id==initial.id and route.recurring_application_id==recurring.id
+            assert route.initial_profile_version==route.recurring_profile_version==1
+            assert route.settlement_model=="provider_direct"
+            assert route.draft_id==db.get(CardInstallment,pair[0]).draft_id
+            assert route_payload(route)["execution_authorized"] is False
+        db.get(IVeriPayfacProfile,apps[0].id).state="suspended"
+        db.flush()
+        assert prepare_due(db,**scopes[0],today=next_day)["items"][0]["state"]=="blocked"
+        revoke_profile(db,merchant_id=master.id,application_id=recurring.id,environment="sandbox",expected_version=1)
+        assert prepare_due(db,**scopes[1],today=next_day)["items"][0]["state"]=="blocked"
+        for pair in ids:
+            assert db.get(CardInstallment,pair[1]).state=="planned"
+            assert db.get(IVeriPayfacInstallmentRoute,pair[1]) is None
+        for token_id,version,ciphertext in token_rows:
+            token=db.get(PaymentToken,token_id)
+            assert token.version==version and token.ciphertext==ciphertext
+        assert db.scalar(select(func.count()).select_from(CollectionDraft))==2
+        assert db.scalar(select(func.count()).select_from(IVeriPayfacInstallmentRoute))==2
+        assert db.scalar(select(func.count()).select_from(PaymentIntent))==0
+        assert db.scalar(select(func.count()).select_from(JournalEntry))==0
+        db.commit()
+    with Session(engine) as db:
+        assert db.get(IVeriPayfacInstallmentRoute,ids[0][0]).sub_id=="TEST-ALPHA"
+        assert db.get(IVeriPayfacInstallmentRoute,ids[1][0]).sub_id=="TEST-BETA"
+    engine.dispose()

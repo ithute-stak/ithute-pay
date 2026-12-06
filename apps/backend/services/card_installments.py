@@ -6,6 +6,7 @@ from database.models import CardConsent, CardInstallment, PaymentToken, Collecti
 from .payment_tokens import resolve_fixture, _customer
 from .card_consents import inspect_consent_fixture
 from database.models.collection import LoanRepaymentHold
+from .payfac_installment_routes import resolve_installment_route, record_installment_route
 
 
 def plan_installment(db, *, merchant_id, application_id, customer_id, consent_id, due_on, amount_minor):
@@ -62,10 +63,16 @@ def reserve_installment(db, *, merchant_id, application_id, installment_id, draf
             or row.consent_version!=inspection["consent_version"] or row.due_on!=today
             or row.amount_minor!=draft.amount_minor):
         raise ValueError("Installment unavailable or terms mismatch")
+    # The route is resolved from the same scoped application, not the
+    # caller's token. Existing local token and consent checks remain required.
+    route=resolve_installment_route(db,merchant_id=merchant_id,application_id=application_id)
     try:
         with db.begin_nested():
             row.draft_id=draft_id;row.state="reserved";row.version+=1
             db.flush()
+            if route is not None:
+                record_installment_route(db,route=route,installment=row,draft=draft)
+                db.flush()
     except IntegrityError:
         raise ValueError("Draft already reserved") from None
     return row
