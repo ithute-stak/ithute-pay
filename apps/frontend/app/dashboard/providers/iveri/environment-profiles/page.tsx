@@ -375,6 +375,13 @@ function validReportRehearsal(value:unknown):value is ReportRehearsal{
     Array.isArray(r.blockers)&&r.blockers.length===reportBlockers.length&&reportBlockers.every(k=>r.blockers.includes(k))&&
     [r.native_schema_verified,r.bank_authenticated,r.rows_extracted,r.settlement_verified,r.persisted,r.network_requested,r.posting_enabled,r.live_enabled].every(v=>v===false);
 }
+type ReportRequestRehearsal={schema_version:1;environment:"sandbox";profile_version:number;source:"local_request_preparation";command:"RECON";mode:"Test";format:"XML";request_prepared:true;bank_authenticated:false;network_requested:false;settlement_verified:false;persisted:false;posting_enabled:false;live_enabled:false};
+function validReportRequest(value:unknown,version:number):value is ReportRequestRehearsal{
+  if(!value||typeof value!=="object")return false;
+  const r=value as ReportRequestRehearsal;
+  return r.schema_version===1&&r.environment==="sandbox"&&r.profile_version===version&&r.source==="local_request_preparation"&&r.command==="RECON"&&r.mode==="Test"&&r.format==="XML"&&r.request_prepared===true&&
+    [r.bank_authenticated,r.network_requested,r.settlement_verified,r.persisted,r.posting_enabled,r.live_enabled].every(v=>v===false);
+}
 type SectionTab="credentials"|"diagnostics"|"tests"|"settlement"|"readiness";
 function Tabs<T extends string>({id,label,items,value,onChange,disabled=false}:{id:string;label:string;items:readonly {id:T;label:string}[];value:T;onChange:(value:T)=>void;disabled?:boolean}){
   return <div role="tablist" aria-label={label} className="flex flex-wrap gap-1 rounded-xl border border-border bg-muted/40 p-1.5">
@@ -411,6 +418,8 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   const [settlementInput,setSettlementInput]=useState<SettlementInput>(emptySettlement);
   const [settlementPreview,setSettlementPreview]=useState<SettlementPreview|null>(null);
   const [reportRehearsal,setReportRehearsal]=useState<ReportRehearsal|null>(null);
+  const [reportCycle,setReportCycle]=useState("");
+  const [reportRequest,setReportRequest]=useState<ReportRequestRehearsal|null>(null);
   function resetSettlement(){setSettlementInput(emptySettlement);setSettlementPreview(null);}
   function editSettlement(key:keyof SettlementInput,value:string){setSettlementInput(old=>({...old,[key]:value}));setSettlementPreview(null);setMessage("");}
   const [debitStatus,setDebitStatus]=useState<DebitStatus|null>(null);
@@ -442,7 +451,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   const [suite,setSuite] = useState<SuiteReport|null>(null);
   const [history,setHistory] = useState<SuiteHistoryRow[]|null>(null);
   const [busy,setLocalBusy] = useState(false);
-  function setBusy(value:boolean){if(value){setReadinessInventory(null);setReportRehearsal(null);}setLocalBusy(value);onBusyChange(value);}
+  function setBusy(value:boolean){if(value){setReadinessInventory(null);setReportRehearsal(null);setReportRequest(null);}setLocalBusy(value);onBusyChange(value);}
   const [message,setMessage] = useState("");
   const [authentication,setAuthentication] = useState<"legacy"|"digest">("digest");
   const [reporting,setReporting] = useState(false);
@@ -469,7 +478,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     setReporting(false);
   }
   function clearScope() {
-    setReadinessInventory(null); setReportRehearsal(null); resetSettlement(); setAccountingReport(null); resetDebit(); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null); setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
+    setReadinessInventory(null); setReportRehearsal(null); setReportCycle(""); setReportRequest(null); resetSettlement(); setAccountingReport(null); resetDebit(); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null); setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
   }
   async function run(action: "load" | "save" | "revoke", values?: FormData) {
     if (!scoped || inFlight.current || (action !== "load" && !summary)) return;
@@ -600,6 +609,21 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
         !validPostingRehearsal(data.posting_rehearsal,data.outcome==="matched_fixture",expected))throw Error("Invalid preview");
       setSettlementPreview(data);
     }catch{setMessage("Settlement preview unavailable or invalid. Check synthetic inputs and scope. No settlement evidence displayed.");}
+    finally{setBusy(false);inFlight.current=false;}
+  }
+  async function prepareReportRequest(){
+    if(environment!=="sandbox"||!scoped||inFlight.current||!summary?.configuration_valid||!summary.reporting_configured||!/^\d{5,8}$/.test(reportCycle))return;
+    const version=summary.version;
+    inFlight.current=true;setBusy(true);setMessage("");
+    try{
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant)+"/applications/"+encodeURIComponent(application)+"/environment-profiles/sandbox/report-request-rehearsal";
+      const response=await fetch(url,{method:"POST",credentials:"include",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},
+        body:JSON.stringify({expected_version:version,acquirer_cycle:reportCycle})});
+      if(!response.ok)throw Error("Unavailable");
+      const data:unknown=await response.json();
+      if(!validReportRequest(data,version))throw Error("Invalid rehearsal");
+      setReportRequest(data);
+    }catch{setMessage("Report request preparation unavailable or inconsistent. Reload the encrypted profile and check reporting settings.");}
     finally{setBusy(false);inFlight.current=false;}
   }
   async function runReportRehearsal(){
@@ -1193,6 +1217,14 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     </div>
     </>}
     {environment==="sandbox"&&<div role="tabpanel" id={tabId+"-panel-settlement"} aria-labelledby={tabId+"-tab-settlement"} hidden={section!=="settlement"}>
+      <section className="rounded-xl border border-border p-4 space-y-3 mb-4" aria-label="Reporting request preparation">
+        <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Reporting request preparation</h3><span className="rounded-lg border border-border px-2 py-1 text-xs font-semibold">Offline only</span></div>
+        <p className="text-sm text-muted-foreground">Validates a Test reconciliation download request against the current encrypted reporting profile. Credentials and request bytes remain server-side. No request is sent to Nedbank.</p>
+        <p className="text-sm">{summary?.configuration_valid&&summary.reporting_configured?"Encrypted reporting settings available":"Save and load sandbox reporting credentials first."}</p>
+        <label className="block text-sm font-medium max-w-xs">Acquirer cycle<input className={field} value={reportCycle} disabled={busy||!scoped} maxLength={8} inputMode="numeric" onChange={e=>{setReportCycle(e.target.value);setReportRequest(null);}} autoComplete="off"/></label>
+        <button type="button" className={button} disabled={busy||!scoped||!summary?.configuration_valid||!summary.reporting_configured||!/^\d{5,8}$/.test(reportCycle)} onClick={()=>void prepareReportRequest()}>Prepare reporting request offline</button>
+        {reportRequest&&<p role="status" className="text-sm font-semibold">Test RECON XML request prepared locally · Bank unauthenticated · Posting disabled</p>}
+      </section>
       <section className="rounded-xl border border-border p-4 space-y-3 mb-4" aria-label="Native report archive rehearsal">
         <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Native report archive rehearsal</h3><span className="rounded-lg border border-border px-2 py-1 text-xs font-semibold">Native schema not verified</span></div>
         <p className="text-sm text-muted-foreground">Run fixed synthetic SOAP and ZIP archive checks. No file upload, bank request, transaction extraction or settlement confirmation. Nedbank must supply the actual report specification and authenticated redacted sample.</p>
