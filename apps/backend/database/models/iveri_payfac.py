@@ -81,3 +81,20 @@ class IVeriPayfacInstallmentRoute(Base, TimestampMixin):
         CheckConstraint("sub_id LIKE 'TEST-%' AND settlement_model = 'provider_direct'",
                         name="ck_payfac_installment_rehearsal"),
     )
+
+
+class IVeriPayfacLoanBinding(Base, TimestampMixin):
+    """Historical linkage to one exact lender assertion and local route; not payment proof."""
+    __tablename__ = "iveri_payfac_loan_bindings"
+    hold_id: Mapped[str] = mapped_column(String(36),
+        ForeignKey("loan_repayment_holds.id", ondelete="RESTRICT"), primary_key=True)
+    snapshot_id: Mapped[str] = mapped_column(String(36),
+        ForeignKey("lender_repayment_snapshots.id", ondelete="RESTRICT"), nullable=False)
+    route_installment_id: Mapped[str] = mapped_column(String(36),
+        ForeignKey("iveri_payfac_installment_routes.installment_id", ondelete="RESTRICT"), nullable=False)
+    reserved_from_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("snapshot_id", name="uq_payfac_loan_snapshot"),
+        UniqueConstraint("route_installment_id", name="uq_payfac_loan_route"),
+        CheckConstraint("reserved_from_version BETWEEN 0 AND 2147483646", name="ck_payfac_loan_version"),
+    )
