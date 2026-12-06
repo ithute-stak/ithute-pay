@@ -927,3 +927,57 @@ def test_certification_readiness_inventory_is_scoped_read_only_and_fail_closed(m
         assert all(rotated["checks"][k]=="stale_or_unbound" for k in ("gateway_enquiry","tokenization","debit_attempt","status_observations"))
         assert rotated["merchant_debit_attempt_reserved"] is True
     engine.dispose()
+
+
+def test_report_request_rehearsal_uses_current_scoped_profile_without_leaking_or_writing(monkeypatch):
+    monkeypatch.setattr(settings,"DATA_ENCRYPTION_KEY","synthetic-test-encryption-key-only-12345")
+    engine=create_engine("sqlite://",poolclass=StaticPool,connect_args={"check_same_thread":False})
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        m=Merchant(name="Report",slug="report-prep")
+        other=Merchant(name="Other",slug="report-other")
+        db.add_all([m,other]);db.flush()
+        a=Application(merchant_id=m.id,name="Test",environment="test")
+        live=Application(merchant_id=m.id,name="Live",environment="live")
+        db.add_all([a,live]);db.flush()
+        mid,aid,lid,oid=m.id,a.id,live.id,other.id
+        db.commit()
+    api=FastAPI();api.include_router(router)
+    def session():
+        with Session(engine) as db:
+            yield db
+    actor=SimpleNamespace(id="synthetic-admin",role="developer")
+    api.dependency_overrides[get_db]=session
+    api.dependency_overrides[get_current_active_user]=lambda:actor
+    path=lambda app=aid,env="sandbox",merchant=mid:f"/admin/iveri/merchants/{merchant}/applications/{app}/environment-profiles/{env}"
+    suffix="/report-request-rehearsal"
+    req={"expected_version":1,"acquirer_cycle":"00001"}
+    profile={"expected_version":0,"certificate_id":"11111111-1111-4111-8111-111111111111",
+        "provider_application_id":"22222222-2222-4222-8222-222222222222","authentication":"legacy",
+        "currency":"LSL","products":["collections"],"reporting":{"user_group":"00123",
+        "username":"fixture-user","password":"fixture-secret","acquirer":"Nedbank","merchant_usn":"0012345"}}
+    with TestClient(api) as client:
+        assert client.post(path()+suffix,json=req).status_code==403
+        actor.role="platform_admin"
+        assert client.post(path(lid,"production")+suffix,json=req).status_code==409
+        assert client.post(path(merchant=oid)+suffix,json=req).status_code==404
+        assert client.post(path()+suffix,json=req).status_code==409
+        assert client.put(path(),json=profile).status_code==200
+        with Session(engine) as db:
+            audit_count=db.scalar(select(func.count()).select_from(AuditLog))
+            ciphertext=db.get(IVeriEnvironmentProfile,aid).ciphertext
+        assert client.post(path()+suffix,json={**req,"expected_version":2}).status_code==409
+        assert client.post(path()+suffix,json={**req,"mode":"Live"}).status_code==422
+        assert client.post(path()+suffix,json={**req,"acquirer_cycle":"bad"}).status_code==422
+        response=client.post(path()+suffix,json=req)
+        assert response.status_code==200,response.text
+        assert response.headers["cache-control"]=="no-store"
+        result=response.json()
+        assert result["profile_version"]==1 and result["request_prepared"] is True and result["mode"]=="Test"
+        assert all(result[k] is False for k in ("bank_authenticated","network_requested","settlement_verified","persisted","posting_enabled","live_enabled"))
+        assert not any(x in response.text for x in ("fixture-user","fixture-secret","0012345","11111111","DownloadFile"))
+        assert client.get(path()+"/report-rehearsal").status_code==200
+        with Session(engine) as db:
+            assert db.scalar(select(func.count()).select_from(AuditLog))==audit_count
+            assert db.get(IVeriEnvironmentProfile,aid).ciphertext==ciphertext
+            assert db.scalar(select(func.count()).select_from(JournalEntry))==0
