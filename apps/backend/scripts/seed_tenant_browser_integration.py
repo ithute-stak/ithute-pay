@@ -23,14 +23,17 @@ if (
 from core.security import hash_password
 from database.base import Base
 from database.models import (
-    Merchant, TenantMerchantContract, TenantUserMembership, User,
+    Application, Merchant, TenantMerchantContract, TenantUserMembership, User,
 )
 from database.session import SessionLocal, engine
 
 Base.metadata.create_all(bind=engine)
 
 with SessionLocal() as db:
-    master = Merchant(name="CI Master", slug="integration-master")
+    master = Merchant(
+        id="00000000-0000-4000-8000-000000000111",
+        name="CI Master", slug="integration-master",
+    )
     alpha = Merchant(name="Alpha Integration Merchant", slug="integration-alpha")
     beta = Merchant(name="Beta Integration Merchant", slug="integration-beta")
     # Predictable synthetic ID lets HTTP-only browser tests attempt direct URL tampering.
@@ -55,13 +58,24 @@ with SessionLocal() as db:
         password_hash=hash_password("BrowserIntegrationOnly-123!"),
         full_name="Integration Viewer", role="merchant_user",
     )
-    db.add_all([owner, viewer])
+    admin = User(
+        email="integration-invoice-admin@example.com",
+        password_hash=hash_password("BrowserIntegrationOnly-123!"),
+        full_name="Integration Invoice Admin", role="platform_super_admin",
+    )
+    db.add_all([owner, viewer, admin])
     db.flush()
     db.add_all([
         TenantUserMembership(user_id=owner.id, merchant_id=alpha.id, role="owner", status="active"),
         TenantUserMembership(user_id=owner.id, merchant_id=beta.id, role="viewer", status="active"),
         TenantUserMembership(user_id=viewer.id, merchant_id=beta.id, role="viewer", status="active"),
     ])
+    # Administrator-only synthetic billing scope; no credentials or payment rails.
+    db.add(Application(
+        id="00000000-0000-4000-8000-000000000222",
+        merchant_id=master.id, name="CI synthetic invoice rehearsal",
+        environment="test", status="active",
+    ))
     db.commit()
 
-print("Seeded isolated browser integration: 3 merchants, 2 users, no payments or provider accounts")
+print("Seeded isolated browser integration: 4 merchants, 3 users, one test application, no payments or provider accounts")
