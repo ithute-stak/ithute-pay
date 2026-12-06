@@ -238,3 +238,27 @@ def recurring_route_preview(merchant_id: UUID, application_id: UUID, db: Session
     route = _resolve_recurring_route(db, merchant_id=mid, application_id=aid)
     return _response({**_mapping_summary(route.profile, route.mapping), "provider_mode": "Test",
                       "merchant_fields": route.merchant_fields()})
+
+
+class SettlementPreviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider_cost_minor: int = Field(ge=0, le=9999999999, strict=True)
+    confirm_synthetic_only: bool = Field(strict=True)
+
+
+@router.post(PATH + "/installments/{installment_id}/settlement-preview")
+def installment_settlement_preview(merchant_id: UUID, application_id: UUID,
+        installment_id: UUID, data: SettlementPreviewInput,
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    from services.payfac_settlement import preview_installment_settlement
+    if not data.confirm_synthetic_only:
+        raise HTTPException(422, "Explicit synthetic-only confirmation required")
+    try:
+        result = preview_installment_settlement(db, merchant_id=str(merchant_id),
+            application_id=str(application_id), installment_id=str(installment_id),
+            provider_cost_minor=data.provider_cost_minor)
+        db.commit()
+    except (ValueError, IntegrityError):
+        db.rollback()
+        raise HTTPException(409, "Current scoped PayFac settlement preview unavailable") from None
+    return _response(result)

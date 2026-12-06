@@ -159,3 +159,30 @@ available; a cancelled or unknown outcome cannot trigger a retry, release the
 loan exclusion or mark a payment or settlement as verified. Suspended company
 routes remain readable as history while new reservations are blocked.
 No bank report, money movement, settlement proof or accounting entry exists.
+
+
+## Company settlement allocation (Phase 4A)
+
+POST /admin/iveri/payfac/merchants/{merchant_id}/applications/{application_id}/installments/{installment_id}/settlement-preview
+requires platform administrator access, an integer synthetic provider cost in
+LSL minor units and confirm_synthetic_only=true. It validates the current
+reviewed company route against the stored reservation and freezes or reuses
+the existing installment fee quote (recurring or batch), including the
+company's independently approved commercial agreement. No new fee table or
+migration is needed. Conflicting costs, stale routes and cancelled reservations
+are rejected; a failed preview leaves no newly frozen quote.
+
+Model A remains provider_direct. The response shows two mutually exclusive
+illustrations: current separate commission invoicing (company bank credit
+equals gross minus provider cost) and candidate direct bank split (company
+credit equals gross minus provider cost and commission; the master receives
+commission, with no separate commission invoice). Both conserve collected
+funds and yield the same company net after commission. The existing invoice,
+settlement reconciliation and ledger logic is unchanged; neither illustration
+creates a bill, payment, settlement confirmation, or journal.
+
+The company destination is its synthetic settlement reference, not its
+funding reference. The commission destination is a role only: no master
+commission account is configured or verified. Actual bank split support,
+account verification and settlement evidence are still required before
+any financial execution. The endpoint never contacts the provider.
