@@ -59,15 +59,15 @@ class IVeriPayfacInstallmentRoute(Base, TimestampMixin):
     """Immutable local routing evidence, never a provider token binding or payment."""
     __tablename__ = "iveri_payfac_installment_routes"
     installment_id: Mapped[str] = mapped_column(
-        ForeignKey("card_installments.id", ondelete="RESTRICT"), primary_key=True)
+        String(36), ForeignKey("card_installments.id", ondelete="RESTRICT"), primary_key=True)
     draft_id: Mapped[str] = mapped_column(
-        ForeignKey("collection_drafts.id", ondelete="RESTRICT"), nullable=False)
+        String(36), ForeignKey("collection_drafts.id", ondelete="RESTRICT"), nullable=False)
     application_id: Mapped[str] = mapped_column(
-        ForeignKey("iveri_payfac_recurring_mappings.application_id", ondelete="RESTRICT"), nullable=False)
+        String(36), ForeignKey("iveri_payfac_recurring_mappings.application_id", ondelete="RESTRICT"), nullable=False)
     initial_application_id: Mapped[str] = mapped_column(
-        ForeignKey("applications.id", ondelete="RESTRICT"), nullable=False)
+        String(36), ForeignKey("applications.id", ondelete="RESTRICT"), nullable=False)
     recurring_application_id: Mapped[str] = mapped_column(
-        ForeignKey("applications.id", ondelete="RESTRICT"), nullable=False)
+        String(36), ForeignKey("applications.id", ondelete="RESTRICT"), nullable=False)
     initial_profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
     recurring_profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
     sub_id: Mapped[str] = mapped_column(String(64), nullable=False)
