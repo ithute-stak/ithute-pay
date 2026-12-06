@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from database.models import Application, Merchant, PlatformMerchantSettings, User
 from database.models.iveri import IVeriEnvironmentProfile
-from database.models.iveri_payfac import IVeriPayfacProfile
+from database.models.iveri_payfac import IVeriPayfacProfile, IVeriPayfacRecurringMapping
 from database.session import get_db
 from providers.iveri.config import IVeriTestConfig
 from providers.iveri.contracts import test_envelope
@@ -48,7 +48,7 @@ def _application(db, merchant_id, application_id):
     return result
 
 
-def _master(db, master_application_id, tenant_application):
+def _master(db, master_application_id, tenant_application, *, product="collections"):
     # A single registered platform master; serialize all PayFac registrations.
     master = db.scalar(select(PlatformMerchantSettings)
         .where(PlatformMerchantSettings.active.is_(True)).with_for_update())
@@ -60,7 +60,7 @@ def _master(db, master_application_id, tenant_application):
         raise HTTPException(409, "Staged master sandbox credentials required")
     try:
         profile = _decode(row, master.merchant_id)
-        if profile.currency != "LSL" or "collections" not in profile.products:
+        if profile.currency != "LSL" or product not in profile.products:
             raise ValueError("Master collection configuration required")
         config = IVeriTestConfig(str(profile.certificate_id), str(profile.provider_application_id))
     except ValueError:
@@ -191,3 +191,109 @@ def route_preview(merchant_id: UUID, application_id: UUID, db: Session = Depends
     # Only the non-secret merchant descriptors, not a runnable request.
     return _response({**_summary(row), "provider_mode":"Test",
                       "merchant_fields":{key:request["Transaction"][key] for key in FIELDS}})
+
+
+class RecurringMappingInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    recurring_application_id: UUID
+    expected_recurring_profile_version: int = Field(gt=0, strict=True)
+
+
+def _mapping_summary(profile, mapping):
+    return {**_summary(profile),
+            "initial_application_id": profile.master_application_id,
+            "initial_profile_version": profile.master_profile_version,
+            "recurring_application_id": mapping.recurring_application_id,
+            "recurring_profile_version": mapping.recurring_profile_version,
+            "mapping_state": "reviewed" if mapping.reviewed_by else "pending"}
+
+
+def _validate_mapping(db, app, profile, recurring_id, recurring_version):
+    # The existing master application is the initial role. Both roles must
+    # belong to the current registered master and have current staged credentials.
+    initial, initial_config = _master(db, profile.master_application_id, app)
+    if profile.state != "reviewed" or initial.version != profile.master_profile_version:
+        raise HTTPException(409, "Current reviewed company profile required")
+    if recurring_id == profile.master_application_id or recurring_id == profile.application_id:
+        raise HTTPException(409, "Separate recurring master application required")
+    recurring, config = _master(db, recurring_id, app, product="recurring")
+    if (recurring.version != recurring_version or
+            UUID(config.test_application_id) == UUID(initial_config.test_application_id)):
+        raise HTTPException(409, "Distinct current recurring credentials required")
+    return config
+
+
+def _owned_mapping(db, merchant_id, application_id):
+    app, profile = _owned(db, merchant_id, application_id)
+    mapping = db.get(IVeriPayfacRecurringMapping, profile.application_id,
+                     with_for_update=True, populate_existing=True)
+    if mapping is None:
+        raise HTTPException(404, "Recurring mapping unavailable")
+    return app, profile, mapping
+
+
+@router.post(PATH + "/recurring-mapping", status_code=201)
+def propose_recurring_mapping(merchant_id: UUID, application_id: UUID, data: RecurringMappingInput,
+                              db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    mid, aid = str(merchant_id), str(application_id)
+    app, profile = _owned(db, mid, aid)
+    rid = str(data.recurring_application_id)
+    _validate_mapping(db, app, profile, rid, data.expected_recurring_profile_version)
+    # The platform master lock acquired above serializes registrations.
+    if db.get(IVeriPayfacRecurringMapping, aid) is not None:
+        raise HTTPException(409, "Recurring mapping already exists")
+    if db.scalar(select(IVeriPayfacRecurringMapping.application_id).where(
+            IVeriPayfacRecurringMapping.recurring_application_id != rid).limit(1)):
+        raise HTTPException(409, "One shared recurring master application is supported")
+    mapping = IVeriPayfacRecurringMapping(application_id=aid, recurring_application_id=rid,
+        recurring_profile_version=data.expected_recurring_profile_version, proposed_by=str(user.id))
+    try:
+        db.add(mapping)
+        db.flush()
+        _audit(db, user, mid, profile, "recurring_mapping_proposed")
+        result = _mapping_summary(profile, mapping)
+        db.commit()
+        return _response(result, 201)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Conflicting recurring mapping") from None
+
+
+@router.get(PATH + "/recurring-mapping")
+def retrieve_recurring_mapping(merchant_id: UUID, application_id: UUID, db: Session = Depends(get_db),
+                               user: User = Depends(_network_admin)):
+    _, profile, mapping = _owned_mapping(db, str(merchant_id), str(application_id))
+    return _response(_mapping_summary(profile, mapping))
+
+
+@router.post(PATH + "/recurring-mapping/review")
+def review_recurring_mapping(merchant_id: UUID, application_id: UUID, db: Session = Depends(get_db),
+                             user: User = Depends(_network_admin)):
+    mid, aid = str(merchant_id), str(application_id)
+    app, profile, mapping = _owned_mapping(db, mid, aid)
+    _validate_mapping(db, app, profile, mapping.recurring_application_id, mapping.recurring_profile_version)
+    if mapping.reviewed_by is not None or mapping.proposed_by == str(user.id):
+        raise HTTPException(409, "Independent recurring mapping review required")
+    mapping.reviewed_by = str(user.id)
+    _audit(db, user, mid, profile, "recurring_mapping_reviewed")
+    result = _mapping_summary(profile, mapping)
+    db.commit()
+    return _response(result)
+
+
+@router.get(PATH + "/recurring-mapping/route-preview")
+def recurring_route_preview(merchant_id: UUID, application_id: UUID, db: Session = Depends(get_db),
+                            user: User = Depends(_network_admin)):
+    mid, aid = str(merchant_id), str(application_id)
+    app, profile, mapping = _owned_mapping(db, mid, aid)
+    if not mapping.reviewed_by or mapping.reviewed_by == mapping.proposed_by:
+        raise HTTPException(409, "Reviewed recurring mapping required")
+    config = _validate_mapping(db, app, profile, mapping.recurring_application_id,
+                               mapping.recurring_profile_version)
+    try:
+        envelope = test_envelope(config.certificate_id, config.test_application_id, "Debit", {})
+        request = attach_submerchant(config, _fixture(profile, mid, config), merchant_id=mid, request=envelope)
+    except ValueError:
+        raise HTTPException(409, "Recurring PayFac route unavailable") from None
+    return _response({**_mapping_summary(profile, mapping), "provider_mode": "Test",
+                      "merchant_fields": {key: request["Transaction"][key] for key in FIELDS}})
