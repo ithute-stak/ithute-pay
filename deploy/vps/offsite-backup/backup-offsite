@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Encrypt a PostgreSQL custom-format dump before it touches disk or leaves this host.
+set -Eeuo pipefail
+umask 077
+export AWS_PAGER="" AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true
+
+: "${BACKUP_RECIPIENT:?Set the offline age public recipient}"
+: "${BACKUP_BUCKET:?Set the approved AWS S3 bucket}"
+: "${BACKUP_BUCKET_OWNER:?Set the approved 12-digit AWS account ID}"
+: "${AWS_REGION:?Set the approved AWS region}"
+[[ "$BACKUP_RECIPIENT" =~ ^age1[0-9a-z]{58}$ ]] || { echo "Expected a native age public recipient" >&2; exit 2; }
+[[ "$BACKUP_BUCKET_OWNER" =~ ^[0-9]{12}$ ]] || exit 2
+[[ "$BACKUP_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || exit 2
+[[ "$AWS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]] || exit 2
+for cmd in docker age aws openssl flock mktemp stat; do command -v "$cmd" >/dev/null; done
+
+WORK_DIR="${BACKUP_WORK_DIR:-/var/lib/ithutepay-backup}"
+LOCK="${BACKUP_LOCK:-/var/lock/ithutepay-deploy.lock}"
+[[ "$WORK_DIR" = /* && "$LOCK" = /* && -d "$WORK_DIR" && ! -L "$WORK_DIR" ]] || exit 2
+[[ "$(stat -c '%u:%a' "$WORK_DIR")" == "$(id -u):700" ]] || {
+  echo "Backup work directory must be owned by the operator and mode 0700" >&2; exit 2;
+}
+exec 9>"$LOCK"
+flock -n 9 || { echo "Deployment or backup in progress; retry required" >&2; exit 1; }
+
+DB=ithute-pay-postgres-1
+[[ "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}/{{index .Config.Labels "com.docker.compose.service"}}/{{.State.Running}}' "$DB")" == ithute-pay/postgres/true ]] || {
+  echo "Expected running IthutePay PostgreSQL container" >&2; exit 1;
+}
+
+TMP=$(mktemp -d "$WORK_DIR/backup-XXXXXXXXXX")
+trap 'rm -rf -- "$TMP"' EXIT
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)-${TMP##*-}"
+OBJECT="ithutepay/postgres/ithutepay-$STAMP.dump.age"
+CIPHER="$TMP/backup.dump.age"
+
+# No unencrypted dump or database password is written to the host filesystem.
+docker exec "$DB" sh -ec '
+  export PGPASSWORD="$POSTGRES_PASSWORD"
+  exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom
+' | age --encrypt --recipient "$BACKUP_RECIPIENT" > "$CIPHER"
+test -s "$CIPHER"
+# Single conditional PutObject; fail safely rather than silently using multipart.
+[[ "$(stat -c %s "$CIPHER")" -le 5368709120 ]] || {
+  echo "Encrypted archive exceeds S3 single-upload limit; review backup method" >&2; exit 1;
+}
+CHECKSUM="$(openssl dgst -sha256 -binary "$CIPHER" | openssl base64 -A)"
+RECEIVED="$(aws --region "$AWS_REGION" s3api put-object \
+  --bucket "$BACKUP_BUCKET" --expected-bucket-owner "$BACKUP_BUCKET_OWNER" \
+  --key "$OBJECT" --body "$CIPHER" --if-none-match '*' \
+  --checksum-algorithm SHA256 --checksum-sha256 "$CHECKSUM" \
+  --query ChecksumSHA256 --output text)"
+[[ "$RECEIVED" == "$CHECKSUM" ]] || { echo "Remote checksum not confirmed" >&2; exit 1; }
+printf 'SUCCESS: encrypted backup uploaded and checksum acknowledged\nObject: %s\nSHA256 (base64): %s\n' "$OBJECT" "$CHECKSUM"
