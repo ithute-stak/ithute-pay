@@ -1,5 +1,6 @@
 """Offline invoice persistence. Caller owns the transaction and authorization."""
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from database.models.iveri_invoice_rehearsal import (
     IVeriSyntheticInvoice as Invoice,
     IVeriSyntheticInvoicePayment as Payment,
@@ -7,7 +8,7 @@ from database.models.iveri_invoice_rehearsal import (
 from providers.iveri.invoice_rehearsal import _amount, _reference
 
 
-def create_invoice(session, application_id, reference, total_minor):
+def _create_invoice(session, application_id, reference, total_minor):
     _reference(reference)
     _amount(total_minor)
     with session.begin_nested():
@@ -25,7 +26,7 @@ def create_invoice(session, application_id, reference, total_minor):
         return invoice
 
 
-def allocate_payment(session, application_id, invoice_id, reference, amount_minor):
+def _allocate_payment(session, application_id, invoice_id, reference, amount_minor):
     """Serialize invoice allocations; unique-reference races roll back the savepoint."""
     _reference(reference)
     _amount(amount_minor)
@@ -55,3 +56,29 @@ def allocate_payment(session, application_id, invoice_id, reference, amount_mino
         session.flush()
         session.refresh(invoice)
         return payment
+
+
+def create_invoice(session, application_id, reference, total_minor):
+    try:
+        return _create_invoice(session, application_id, reference, total_minor)
+    except IntegrityError:
+        existing = session.scalar(select(Invoice).where(
+            Invoice.application_id == application_id, Invoice.reference == reference))
+        if existing is None:
+            raise
+        if existing.total_minor != total_minor:
+            raise ValueError("Conflicting invoice reference")
+        return existing
+
+
+def allocate_payment(session, application_id, invoice_id, reference, amount_minor):
+    try:
+        return _allocate_payment(session, application_id, invoice_id, reference, amount_minor)
+    except IntegrityError:
+        existing = session.scalar(select(Payment).where(
+            Payment.application_id == application_id, Payment.reference == reference))
+        if existing is None:
+            raise
+        if existing.invoice_id != invoice_id or existing.amount_minor != amount_minor:
+            raise ValueError("Conflicting payment reference")
+        return existing
