@@ -1,3 +1,4 @@
+from database.models.iveri_payfac import IVeriPayfacProfile
 from database.models.iveri_invoice_rehearsal import IVeriSyntheticInvoice, IVeriSyntheticInvoicePayment
 from database.models.iveri_billing import IVeriBillingPreview
 from database.models.iveri_settlement import IVeriSettlementCase
@@ -60,6 +61,7 @@ from database.models.user import User
 from database.models.webhook import Event, WebhookDelivery, WebhookEndpoint
 
 __all__ = [
+    'IVeriPayfacProfile',
     'IVeriSyntheticInvoice', 'IVeriSyntheticInvoicePayment',
     'IVeriBillingPreview',
     'IVeriSettlementCase',
