@@ -85,6 +85,8 @@ def _owned(db, merchant_id, application_id):
 def _summary(row):
     return dict(application_id=row.application_id, master_application_id=row.master_application_id,
         master_profile_version=row.master_profile_version, sub_id=row.sub_id, state=row.state,
+        name=row.name, city=row.city, region=row.region, postal_code=row.postal_code,
+        address=row.address, category_code=row.category_code,
         settlement_reference=row.settlement_reference, funding_reference=row.funding_reference,
         settlement_model="provider_direct", source="sandbox_rehearsal",
         bank_accounts_verified=False, provider_certified=False, dispatch_enabled=False,
