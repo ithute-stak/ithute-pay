@@ -9,6 +9,7 @@ DB=ithute-pay-postgres-1
 CID=""
 trap 'if [[ -n "$CID" ]]; then docker stop "$CID" >/dev/null 2>&1 || true; fi; rm -rf "$TMP"' EXIT
 export BACKUP_WORK_DIR="$TMP/work" BACKUP_LOCK="$TMP/deploy.lock"
+export BACKUP_MODE=s3 BACKUP_MAX_MIB=64 BACKUP_MIN_FREE_MIB=64
 export BACKUP_BUCKET=ci-test-bucket BACKUP_BUCKET_OWNER=123456789012 AWS_REGION=us-east-1
 export CAPTURE="$TMP/capture"
 mkdir -m 700 "$BACKUP_WORK_DIR" "$TMP/bin" "$CAPTURE"
@@ -60,6 +61,21 @@ INSERT INTO alembic_version VALUES ('0058_synthetic_invoices');
 CREATE TABLE sample (value text NOT NULL);
 INSERT INTO sample VALUES ('fixture-marker-not-for-plaintext-upload');
 SQL
+# The local mode must not require AWS credentials or invoke the AWS client.
+export BACKUP_LOCAL_DIR="$TMP/local"
+mkdir -m 700 "$BACKUP_LOCAL_DIR"
+env -u BACKUP_BUCKET -u BACKUP_BUCKET_OWNER -u AWS_REGION BACKUP_MODE=local bash backup-offsite
+[[ ! -e "$CAPTURE/backup.age" ]]
+mapfile -t LOCAL < <(find "$BACKUP_LOCAL_DIR" -mindepth 1 -maxdepth 1 -type d -name 'ithutepay-*')
+[[ "${#LOCAL[@]}" == 1 ]]
+[[ "$(stat -c %a "${LOCAL[0]}")" == 700 && "$(stat -c %a "${LOCAL[0]}/backup.dump.age")" == 600 ]]
+bash verify-restore "${LOCAL[0]}/backup.dump.age" "$TMP/identity" "$(cat "${LOCAL[0]}/checksum.sha256.base64")" \
+  0058_synthetic_invoices postgres:17-alpine
+# Invalid/impossible resource limits never create a new archive.
+if BACKUP_MODE=local BACKUP_MIN_FREE_MIB=999999 bash backup-offsite; then
+  echo "Disk reserve incorrectly bypassed" >&2; exit 1
+fi
+[[ "$(find "$BACKUP_LOCAL_DIR" -mindepth 1 -maxdepth 1 | wc -l)" == 1 ]]
 bash backup-offsite
 [[ -z "$(ls -A "$BACKUP_WORK_DIR")" ]]
 bash verify-restore "$CAPTURE/backup.age" "$TMP/identity" "$(cat "$CAPTURE/checksum")" \
@@ -89,4 +105,6 @@ rm -f "$CAPTURE/backup.age"
 docker exec "$CID" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'DROP DATABASE fixture'
 if bash backup-offsite; then echo "Failed dump incorrectly passed" >&2; exit 1; fi
 [[ ! -e "$CAPTURE/backup.age" && -z "$(ls -A "$BACKUP_WORK_DIR")" ]]
+if BACKUP_MODE=local bash backup-offsite; then echo "Failed local dump incorrectly passed" >&2; exit 1; fi
+[[ "$(find "$BACKUP_LOCAL_DIR" -mindepth 1 -maxdepth 1 | wc -l)" == 1 ]]
 echo "PASS: encrypted backup, real isolated restore, checksum, key, lock and failure checks"
