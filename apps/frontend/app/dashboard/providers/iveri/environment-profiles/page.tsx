@@ -284,6 +284,53 @@ function validSuite(report:SuiteReport){
     report.results.every((r,i)=>!!r&&r.scenario===suiteScenarios[i]&&typeof r.expected==="string"&&typeof r.observed==="string"&&
       typeof r.passed==="boolean"&&r.passed===(r.expected===r.observed))&&report.results.filter(r=>r.passed).length===report.passed;
 }
+type SettlementModel="provider_direct"|"payfac_custody";
+type CustodyLine={account:string;debit_minor:number;credit_minor:number};
+type CustodyAccounting={gross_minor:number;provider_cost_minor:number;hypothetical_commission_minor:number;merchant_payable_minor:number;synthetic_payout_minor:number;outstanding_merchant_payable_minor:number;synthetic_custody_cash_minor:number;hypothetical_retained_commission_minor:number;actual_recognized_revenue_minor:number;merchant_balance_effect_minor:number;actual_payout_minor:number;journal_count:number;journals:{reference:string;kind:string;lines:CustodyLine[]}[];trial_balance:Record<string,{debit_minor:number;credit_minor:number}>;total_debit_minor:number;total_credit_minor:number};
+type CustodyPreview={schema_version:1;source:string;mode:string;currency:string;pricing:string;outcome:string;status:string;reasons:string[];blockers:string[];evidence_sha256:string;provider_net_minor:number;bank_total_minor:number;bank_difference_minor:number;bank_authenticated:boolean;settlement_verified:boolean;posting_enabled:boolean;execution_authorized:boolean;payout_authorized:boolean;persisted:boolean;live_enabled:boolean;accounting:CustodyAccounting|null};
+function custodyPayoutRows(raw:string){
+  const seen=new Set<string>();
+  const rows=raw.trim()?raw.trim().split(/\r?\n/):[];
+  if(rows.length>1000)throw Error("Too many payouts");
+  return rows.map(line=>{const [reference,amount,...extra]=line.split(",");
+    if(extra.length||!/^[A-Za-z0-9_.-]{1,64}$/.test(reference)||seen.has(reference)||!/^[1-9]\d{0,9}$/.test(amount))throw Error("Invalid payout fixture");
+    seen.add(reference);return {reference,amount_minor:Number(amount)};
+  });
+}
+function validCustodyPreview(value:unknown,expected:ReturnType<typeof settlementRows>,reported:ReturnType<typeof settlementRows>,payouts:ReturnType<typeof custodyPayoutRows>):value is CustodyPreview{
+  if(!value||typeof value!=="object")return false;
+  const r=value as CustodyPreview;
+  const nonnegative=(n:unknown)=>typeof n==="number"&&Number.isSafeInteger(n)&&n>=0;
+  const base=[...postingBlockers,"approved_payfac_custody_required"];
+  if(r.schema_version!==1||r.source!=="offline_custody_fixture"||r.mode!=="payfac_custody"||r.currency!=="LSL"||r.pricing!=="default_card_collection_fixture"||
+    ![r.bank_authenticated,r.settlement_verified,r.posting_enabled,r.execution_authorized,r.payout_authorized,r.persisted,r.live_enabled].every(v=>v===false)||
+    !/^[0-9a-f]{64}$/.test(r.evidence_sha256)||!Array.isArray(r.blockers)||new Set(r.blockers).size!==r.blockers.length||!base.every(b=>r.blockers.includes(b))||
+    !Array.isArray(r.reasons)||!r.reasons.every(b=>settlementReasons.some(v=>v===b))||new Set(r.reasons).size!==r.reasons.length||
+    !nonnegative(r.bank_total_minor)||r.provider_net_minor!==reported.reduce((n,x)=>n+x.gross_minor-x.provider_cost_minor,0)||r.bank_difference_minor!==r.bank_total_minor-r.provider_net_minor)return false;
+  const same=expected.length===reported.length&&expected.every(x=>reported.some(y=>x.recon_reference===y.recon_reference&&x.gross_minor===y.gross_minor&&x.provider_cost_minor===y.provider_cost_minor));
+  if(r.reasons.includes("missing_collection_evidence")!==(!expected.length||!reported.length)||r.reasons.includes("bank_net_mismatch")!==(r.bank_difference_minor!==0))return false;
+  const impossible=expected.some(x=>x.provider_cost_minor+Math.floor((x.gross_minor+50)/100)>x.gross_minor);
+  if(r.status==="blocked")return r.accounting===null&&r.blockers.length===base.length+1&&((r.outcome==="review_required"&&r.reasons.length>0&&r.blockers.includes("settlement_discrepancy"))||(r.outcome==="matched_fixture"&&r.reasons.length===0&&same&&impossible&&r.blockers.includes("accounting_preview_unavailable")));
+  if(r.status!=="preview_available"||r.outcome!=="matched_fixture"||r.reasons.length||!same||!expected.length||impossible||r.bank_difference_minor!==0||r.blockers.length!==base.length||!r.accounting)return false;
+  const a=r.accounting,gross=expected.reduce((n,x)=>n+x.gross_minor,0),cost=expected.reduce((n,x)=>n+x.provider_cost_minor,0),fee=expected.reduce((n,x)=>n+Math.floor((x.gross_minor+50)/100),0),paid=payouts.reduce((n,x)=>n+x.amount_minor,0),payable=gross-cost-fee;
+  if(paid>payable||a.gross_minor!==gross||a.provider_cost_minor!==cost||a.hypothetical_commission_minor!==fee||a.hypothetical_retained_commission_minor!==fee||a.merchant_payable_minor!==payable||a.synthetic_payout_minor!==paid||a.outstanding_merchant_payable_minor!==payable-paid||a.synthetic_custody_cash_minor!==gross-cost-paid||
+    ![a.actual_recognized_revenue_minor,a.merchant_balance_effect_minor,a.actual_payout_minor].every(n=>n===0)||!Array.isArray(a.journals)||a.journal_count!==a.journals.length||!a.trial_balance)return false;
+  const accounts=["provider_clearing","merchant_payable","gateway_fee_revenue","synthetic_custody_cash"];
+  const totals:Record<string,{debit_minor:number;credit_minor:number}>=Object.fromEntries(accounts.map(k=>[k,{debit_minor:0,credit_minor:0}]));
+  const refs=new Set<string>();
+  for(const j of a.journals){
+    if(!j||!/^[a-z]+:custody:[0-9a-f]{40}$/.test(j.reference)||refs.has(j.reference)||!["collection","bank_receipt","merchant_payout"].includes(j.kind)||!Array.isArray(j.lines)||!j.lines.length)return false;
+    refs.add(j.reference);let d=0,c=0;
+    for(const l of j.lines){if(!l||!accounts.includes(l.account)||!nonnegative(l.debit_minor)||!nonnegative(l.credit_minor)||(!l.debit_minor===!l.credit_minor))return false;
+      d+=l.debit_minor;c+=l.credit_minor;totals[l.account].debit_minor+=l.debit_minor;totals[l.account].credit_minor+=l.credit_minor;}
+    if(d!==c)return false;
+  }
+  if(Object.keys(a.trial_balance).length!==accounts.length||!accounts.every(k=>a.trial_balance[k]?.debit_minor===totals[k].debit_minor&&a.trial_balance[k]?.credit_minor===totals[k].credit_minor))return false;
+  const d=gross-cost+gross-cost+paid;
+  return a.total_debit_minor===d&&a.total_credit_minor===d&&Object.values(totals).reduce((n,x)=>n+x.debit_minor,0)===d&&Object.values(totals).reduce((n,x)=>n+x.credit_minor,0)===d&&
+    totals.provider_clearing.debit_minor===gross-cost&&totals.provider_clearing.credit_minor===gross-cost&&totals.merchant_payable.debit_minor===paid&&totals.merchant_payable.credit_minor===payable&&totals.gateway_fee_revenue.debit_minor===0&&totals.gateway_fee_revenue.credit_minor===fee&&totals.synthetic_custody_cash.debit_minor===gross-cost&&totals.synthetic_custody_cash.credit_minor===paid;
+}
+
 type SettlementInput={acquirer:string;merchant_usn:string;cycle:string;expected:string;reported:string;bank_csv:string};
 const emptySettlement: SettlementInput={acquirer:"",merchant_usn:"",cycle:"",expected:"",reported:"",bank_csv:""};
 const sampleSettlement: SettlementInput={acquirer:"Nedbank-fixture",merchant_usn:"000001",cycle:"00001",
@@ -420,8 +467,11 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   const [reportRehearsal,setReportRehearsal]=useState<ReportRehearsal|null>(null);
   const [reportCycle,setReportCycle]=useState("");
   const [reportRequest,setReportRequest]=useState<ReportRequestRehearsal|null>(null);
-  function resetSettlement(){setSettlementInput(emptySettlement);setSettlementPreview(null);}
-  function editSettlement(key:keyof SettlementInput,value:string){setSettlementInput(old=>({...old,[key]:value}));setSettlementPreview(null);setMessage("");}
+  const [settlementModel,setSettlementModel]=useState<SettlementModel>("provider_direct");
+  const [custodyPreview,setCustodyPreview]=useState<CustodyPreview|null>(null);
+  const [payoutRows,setPayoutRows]=useState("");
+  function resetSettlement(){setSettlementInput(emptySettlement);setSettlementPreview(null);setCustodyPreview(null);setSettlementModel("provider_direct");setPayoutRows("");}
+  function editSettlement(key:keyof SettlementInput,value:string){setSettlementInput(old=>({...old,[key]:value}));setSettlementPreview(null);setCustodyPreview(null);setMessage("");}
   const [debitStatus,setDebitStatus]=useState<DebitStatus|null>(null);
   const [debitExpiry,setDebitExpiry]=useState("");
   const [debitConfirmed,setDebitConfirmed]=useState(emptyDebitConfirmations);
@@ -593,16 +643,18 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   }
   async function previewSettlement(){
     if(environment!=="sandbox"||!scoped||inFlight.current)return;
-    inFlight.current=true;setBusy(true);setSettlementPreview(null);setMessage("");
+    inFlight.current=true;setBusy(true);setSettlementPreview(null);setCustodyPreview(null);setMessage("");
     try{
       const {acquirer,merchant_usn,cycle,bank_csv}=settlementInput;
       if(!/^[A-Za-z0-9_.-]{1,32}$/.test(acquirer)||!/^\d{5,20}$/.test(merchant_usn)||!/^\d{5,8}$/.test(cycle)||!bank_csv||new TextEncoder().encode(bank_csv).length>256000)throw Error("Invalid scope");
       const expected=settlementRows(settlementInput.expected),reported=settlementRows(settlementInput.reported);
-      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant)+"/applications/"+encodeURIComponent(application)+"/settlement-cases/csv-preview";
+      const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant)+"/applications/"+encodeURIComponent(application)+"/settlement-cases/"+(settlementModel==="provider_direct"?"csv-preview":"custody-preview");
+      const payouts=settlementModel==="payfac_custody"?custodyPayoutRows(payoutRows):[];
       const response=await fetch(url,{method:"POST",credentials:"include",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},
-        body:JSON.stringify({acquirer,merchant_usn,cycle,bank_csv,expected,reported})});
+        body:JSON.stringify({acquirer,merchant_usn,cycle,bank_csv,expected,reported,...(settlementModel==="payfac_custody"?{settlement_model:settlementModel,payouts}:{})})});
       if(!response.ok)throw Error("Preview unavailable");
       const data:unknown=await response.json();
+      if(settlementModel==="payfac_custody"){if(!validCustodyPreview(data,expected,reported,payouts))throw Error("Invalid custody preview");setCustodyPreview(data);return;}
       if(!validSettlementPreview(data)||data.expected_provider_net_minor!==expected.reduce((n,r)=>n+r.gross_minor-r.provider_cost_minor,0)||
         data.reported_provider_net_minor!==reported.reduce((n,r)=>n+r.gross_minor-r.provider_cost_minor,0)||
         data.reasons.includes("missing_collection_evidence")!==(!expected.length||!reported.length)||
@@ -1237,8 +1289,10 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
       </section>
       <section className="rounded-xl border border-border p-4 space-y-4" aria-label="Synthetic bank settlement preview">
         <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Bank settlement reconciliation</h3><span className="rounded-lg border border-border px-2 py-1 text-xs font-semibold">Offline fixture — non-posting</span></div>
-        <p className="text-sm text-muted-foreground">Compare synthetic expected collections, reported collections and normalized bank deposits. Internal test format only; not an authenticated Nedbank statement. Do not enter actual customer, account or card data. IthutePay commission is billed separately from provider settlement.</p>
-        <div className="flex flex-wrap gap-2"><button type="button" className={button} disabled={busy||!scoped} onClick={()=>{setSettlementInput(sampleSettlement);setSettlementPreview(null);setMessage("");}}>Load synthetic settlement example</button><button type="button" className={button} disabled={busy} onClick={resetSettlement}>Clear fixture</button></div>
+        <p className="text-sm text-muted-foreground">Compare synthetic expected collections, reported collections and normalized bank deposits. Internal test format only; not an authenticated Nedbank statement. Do not enter actual customer, account or card data.</p>
+        <label className="block text-sm font-medium">Settlement model<select className={field} value={settlementModel} disabled={busy||!scoped} onChange={e=>{setSettlementModel(e.target.value as SettlementModel);setSettlementPreview(null);setCustodyPreview(null);setPayoutRows("");setMessage("");}}><option value="provider_direct">Model A — Direct settlement (default)</option><option value="payfac_custody">Model B — PayFac custody (offline only)</option></select></label>
+        <p className="text-sm text-muted-foreground">{settlementModel==="provider_direct"?"IthutePay commission is billed separately from provider settlement.":"Simulate bank deposits to IthutePay, retention of commission and merchant payouts. Selection applies only to this fixture, not actual routing; bank custody approval is required."}</p>
+        <div className="flex flex-wrap gap-2"><button type="button" className={button} disabled={busy||!scoped} onClick={()=>{setSettlementInput(sampleSettlement);setSettlementPreview(null);setCustodyPreview(null);setPayoutRows(settlementModel==="payfac_custody"?"fixture-payout,100000":"");setMessage("");}}>Load synthetic settlement example</button><button type="button" className={button} disabled={busy} onClick={resetSettlement}>Clear fixture</button></div>
         <div className="grid gap-3 md:grid-cols-3">
           {([["acquirer","Fixture acquirer",32],["merchant_usn","Fixture merchant USN",20],["cycle","Fixture cycle",8]] as const).map(([key,label,max])=><label key={key} className="text-sm font-medium">{label}<input className={field} value={settlementInput[key]} maxLength={max} disabled={busy||!scoped} onChange={e=>editSettlement(key,e.target.value)} autoComplete="off"/></label>)}
         </div>
@@ -1247,7 +1301,18 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
           {([["expected","Expected collection rows"],["reported","Reported collection rows"]] as const).map(([key,label])=><label key={key} className="text-sm font-medium">{label}<textarea className="mt-1 min-h-28 w-full rounded-xl border border-border bg-background p-3 font-mono text-xs" value={settlementInput[key]} maxLength={100000} disabled={busy||!scoped} onChange={e=>editSettlement(key,e.target.value)}/></label>)}
         </div>
         <label className="block text-sm font-medium">Normalized bank CSV<textarea className="mt-1 min-h-32 w-full rounded-xl border border-border bg-background p-3 font-mono text-xs" value={settlementInput.bank_csv} maxLength={256000} disabled={busy||!scoped} onChange={e=>editSettlement("bank_csv",e.target.value)} spellCheck={false}/></label>
+        {settlementModel==="payfac_custody"&&<label className="block text-sm font-medium">Synthetic payout rows (reference, minor units)<textarea className="mt-1 min-h-20 w-full rounded-xl border border-border bg-background p-3 font-mono text-xs" value={payoutRows} maxLength={100000} disabled={busy||!scoped} onChange={e=>{setPayoutRows(e.target.value);setCustodyPreview(null);setMessage("");}}/></label>}
         <button type="button" className={primaryButton} disabled={busy||!scoped||!settlementInput.bank_csv} onClick={()=>void previewSettlement()}>Preview synthetic settlement</button>
+        {custodyPreview&&<div className="space-y-3" role="status">
+          <p className="font-semibold">{custodyPreview.status==="preview_available"?"Synthetic custody settlement matched":"Custody fixture blocked"}</p>
+          <p className="text-sm">Bank deposits: {accountingMoney(custodyPreview.bank_total_minor)} · Difference: {accountingMoney(custodyPreview.bank_difference_minor)}</p>
+          {custodyPreview.accounting&&<><div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">{([["Hypothetical commission retained",custodyPreview.accounting.hypothetical_retained_commission_minor],["Merchant payable",custodyPreview.accounting.merchant_payable_minor],["Synthetic merchant payout",custodyPreview.accounting.synthetic_payout_minor],["Outstanding merchant payable",custodyPreview.accounting.outstanding_merchant_payable_minor],["Synthetic custody cash",custodyPreview.accounting.synthetic_custody_cash_minor],["Actual payout",custodyPreview.accounting.actual_payout_minor]] as const).map(([label,n])=><div key={label} className="rounded-lg border border-border p-3"><p className="text-xs text-muted-foreground">{label}</p><p className="font-semibold tabular-nums">{accountingMoney(n)}</p></div>)}</div>
+          <h4 className="font-semibold">Synthetic custody trial balance</h4><div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr><th className="text-left">Account</th><th>Debit</th><th>Credit</th></tr></thead><tbody>{Object.entries(custodyPreview.accounting.trial_balance).map(([k,v])=><tr key={k}><td>{k.replaceAll("_"," ")}</td><td className="text-right">{accountingMoney(v.debit_minor)}</td><td className="text-right">{accountingMoney(v.credit_minor)}</td></tr>)}<tr className="font-semibold"><td>Total</td><td className="text-right">{accountingMoney(custodyPreview.accounting.total_debit_minor)}</td><td className="text-right">{accountingMoney(custodyPreview.accounting.total_credit_minor)}</td></tr></tbody></table></div>
+          <p className="text-sm">{custodyPreview.accounting.journal_count} balanced synthetic journals · Default test pricing only</p></>}
+          <p className="text-sm font-semibold">Actual posting and payouts blocked · No funds moved</p>
+          <ul className="list-disc pl-5 text-sm">{[...custodyPreview.reasons,...custodyPreview.blockers].map(k=><li key={k}>{k.replaceAll("_"," ")}</li>)}</ul>
+          <p className="text-xs break-all">Scoped rehearsal SHA-256: {custodyPreview.evidence_sha256}</p>
+        </div>}
         {settlementPreview&&<div className="space-y-3" role="status">
           <p className="font-semibold">{settlementPreview.outcome==="matched_fixture"?"Synthetic settlement matched":"Settlement fixture requires review"}</p>
           <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">{([["Expected provider net",settlementPreview.expected_provider_net_minor],["Reported provider net",settlementPreview.reported_provider_net_minor],["Bank deposits",settlementPreview.bank_total_minor],["Bank difference",settlementPreview.bank_difference_minor],["Transaction net difference",settlementPreview.transaction_net_difference_minor]] as const).map(([label,n])=><div key={label} className="rounded-lg border border-border p-3"><p className="text-xs text-muted-foreground">{label}</p><p className="font-semibold tabular-nums">{accountingMoney(n)}</p></div>)}</div>
