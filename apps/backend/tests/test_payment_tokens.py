@@ -437,10 +437,55 @@ def test_payfac_due_reservations_keep_company_identity(monkeypatch, tmp_path):
             assert route.settlement_model=="provider_direct"
             assert route.draft_id==db.get(CardInstallment,pair[0]).draft_id
             assert route_payload(route)["execution_authorized"] is False
+        from services.payfac_settlement import preview_installment_settlement
+        from database.models.card_installment import CardInstallmentFeeSnapshot
+        from database.models.iveri import IVeriAgreement
+        from datetime import datetime, timezone
+        agreement = IVeriAgreement(merchant_id=beta.id, version=1, status="approved",
+            card_rate=Decimal("1"), recurring_rate=Decimal("1.5"), batch_rate=Decimal("2.5"),
+            pos_rate=Decimal("0.75"), refund_fee=Decimal("5"), proposed_by=proposer,
+            approved_by=reviewer, approved_at=datetime.now(timezone.utc))
+        db.add(agreement)
+        db.flush()
+        # A blocked route must not leave a newly frozen fee.
+        profile = db.get(IVeriPayfacProfile, apps[0].id)
+        profile.state = "suspended"
+        db.flush()
+        with pytest.raises(ValueError):
+            preview_installment_settlement(db, **scopes[0], installment_id=ids[0][0], provider_cost_minor=30)
+        assert db.scalar(select(func.count()).select_from(CardInstallmentFeeSnapshot)) == 0
+        profile.state = "reviewed"
+        db.flush()
+        previews = []
+        for scope, pair, operation, commission in zip(scopes, ids, ("recurring","batch"), (10,25)):
+            args = dict(**scope, installment_id=pair[0], provider_cost_minor=30)
+            preview = preview_installment_settlement(db, **args)
+            previews.append(preview)
+            assert preview["operation"] == operation and preview["commission_minor"] == commission
+            assert preview["company_settlement_reference"] == db.get(
+                IVeriPayfacProfile, scope["application_id"]).settlement_reference
+            assert preview["default_separate_invoice"]["company_bank_minor"] == 970
+            assert preview["default_separate_invoice"]["illustrative_separate_commission_minor"] == commission
+            assert preview["candidate_direct_split"]["company_bank_minor"] == 970-commission
+            assert preview["candidate_direct_split"]["platform_bank_minor"] == commission
+            assert preview["candidate_direct_split"]["illustrative_separate_commission_minor"] == 0
+            assert not any(preview[k] for k in ("split_approved","invoice_authorized","posting_enabled",
+                "bank_accounts_verified","execution_authorized","live_enabled"))
+            assert preview_installment_settlement(db, **args) == preview
+            with pytest.raises(ValueError):
+                preview_installment_settlement(db, **{**args, "provider_cost_minor":31})
+        assert previews[0]["company_settlement_reference"] != previews[1]["company_settlement_reference"]
+        with pytest.raises(ValueError):
+            preview_installment_settlement(db, **scopes[0], installment_id=ids[1][0], provider_cost_minor=30)
+        assert db.scalar(select(func.count()).select_from(CardInstallmentFeeSnapshot)) == 2
         db.get(IVeriPayfacProfile,apps[0].id).state="suspended"
         db.flush()
+        with pytest.raises(ValueError):
+            preview_installment_settlement(db, **scopes[0], installment_id=ids[0][0], provider_cost_minor=30)
         assert prepare_due(db,**scopes[0],today=next_day)["items"][0]["state"]=="blocked"
         revoke_profile(db,merchant_id=master.id,application_id=recurring.id,environment="sandbox",expected_version=1)
+        with pytest.raises(ValueError):
+            preview_installment_settlement(db, **scopes[1], installment_id=ids[1][0], provider_cost_minor=30)
         assert prepare_due(db,**scopes[1],today=next_day)["items"][0]["state"]=="blocked"
         for pair in ids:
             assert db.get(CardInstallment,pair[1]).state=="planned"

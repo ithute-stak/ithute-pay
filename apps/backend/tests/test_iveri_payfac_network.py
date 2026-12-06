@@ -74,7 +74,14 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
     with TestClient(api) as client:
         actor.role = "merchant_admin"
         assert client.post(alpha,json=a).status_code == 403
+        preview_url = alpha + "/installments/" + str(uuid4()) + "/settlement-preview"
+        data = {"provider_cost_minor": 30, "confirm_synthetic_only": True}
+        assert client.post(preview_url, json=data).status_code == 403
         actor.role = "platform_admin"
+        assert client.post(preview_url, json={**data,"confirm_synthetic_only":False}).status_code == 422
+        assert client.post(preview_url, json={**data,"provider_cost_minor":True}).status_code == 422
+        assert client.post(preview_url, json={**data,"bank_account":"not-accepted"}).status_code == 422
+        assert client.post(preview_url, json=data).status_code == 409
         assert client.post(path(mids[1],live_id),json=a).status_code == 404
         assert client.post(path(mids[2],aids[1]),json=a).status_code == 404
         assert client.post(path(mids[0],aids[0]),json=a).status_code == 409
@@ -199,3 +206,21 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
         assert db.scalar(select(func.count()).select_from(JournalEntry)) == 0
         assert db.scalar(select(func.count()).select_from(PaymentIntent)) == 0
     engine.dispose()
+
+
+@pytest.mark.parametrize("gross,cost,commission", [(1000,30,10),(1000,0,0),(1,0,1),(1000,500,500)])
+def test_payfac_settlement_allocation_conserves_gross(gross,cost,commission):
+    from services.payfac_settlement import settlement_alternatives
+    choices = settlement_alternatives(gross,cost,commission)
+    default, split = choices["default_separate_invoice"], choices["candidate_direct_split"]
+    for choice in (default, split):
+        assert sum(choice[k] for k in ("company_bank_minor","provider_cost_minor","platform_bank_minor")) == gross
+        assert choice["company_bank_minor"] - choice["illustrative_separate_commission_minor"] == gross-cost-commission
+    assert default["platform_bank_minor"] == split["illustrative_separate_commission_minor"] == 0
+
+
+@pytest.mark.parametrize("values", [(0,0,0),(100,-1,0),(100,0,-1),(100,90,11),(True,0,0),(100,1.5,0)])
+def test_payfac_settlement_rejects_invalid_allocation(values):
+    from services.payfac_settlement import settlement_alternatives
+    with pytest.raises(ValueError):
+        settlement_alternatives(*values)
