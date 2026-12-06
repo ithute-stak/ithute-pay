@@ -668,3 +668,53 @@ test("native report archive rehearsal stays offline and rejects unsafe responses
   await expect(page.getByRole("region",{name:"Native report archive rehearsal"})).toHaveCount(0);
   expect(gets).toBe(3);
 });
+
+
+test("report request preparation uses encrypted profile version and never accepts live outcomes",async({page})=>{
+  let unsafe=false,posts=0;
+  const report={schema_version:1,environment:"sandbox",profile_version:1,source:"local_request_preparation",command:"RECON",mode:"Test",format:"XML",
+    request_prepared:true,bank_authenticated:false,network_requested:false,settlement_verified:false,persisted:false,posting_enabled:false,live_enabled:false};
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith("/auth/me"))return route.fulfill({json:{id:"fixture-admin",full_name:"Fixture Admin",email:"fixture@example.invalid",role:"platform_super_admin",is_active:true}});
+    if(path.endsWith("/admin/merchants"))return route.fulfill({json:[{id:"m1",name:"Test merchant",status:"active"}]});
+    if(path.endsWith("/admin/applications"))return route.fulfill({json:[{id:"a1",merchant_id:"m1",name:"Test app",environment:"test",status:"active"},{id:"a2",merchant_id:"m1",name:"Second test",environment:"test",status:"active"}]});
+    if(path.endsWith("/environment-profiles/sandbox"))return route.fulfill({json:{
+      assessment_schema:1,activation_decision:"no_go",authentication_verified:false,network_verified:false,
+      local_checks:Object.fromEntries(["dedicated_encryption_key","staged_profile","scope_bound_envelope","credential_format","requested_products","callback_registration","three_ds_return_registration","reporting_configuration","transaction_limit"].map(k=>[k,"pass"])),
+      external_checks:Object.fromEntries(["gateway_https_transport","provider_credential_authentication","environment_assignment","currency_and_product_permissions","callback_authentication","three_ds_policy","reporting_access","acquirer_certification","production_release_approval"].map(k=>[k,"unverified"])),
+      environment:"sandbox",provider_mode:"Test",gateway:"https://portal.nedsecure.co.za",version:1,state:"staged",configuration_valid:true,authentication:"legacy",currency:"LSL",products:["collections"],reporting_configured:true,callback_configured:true,three_ds_return_configured:true,limit_configured:true,provider_certified:false,dispatch_enabled:false,posting_enabled:false,live_enabled:false}});
+    if(path.endsWith("/report-request-rehearsal")){
+      expect(path).toContain("/merchants/m1/applications/a1/environment-profiles/sandbox/");
+      expect(route.request().method()).toBe("POST");
+      expect(route.request().postDataJSON()).toEqual({expected_version:1,acquirer_cycle:"00001"});
+      posts++;return route.fulfill({json:{...report,network_requested:unsafe}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/dashboard/providers/iveri/environment-profiles");
+  const sandbox=page.getByRole("region",{name:"Sandbox configuration",exact:true});
+  await sandbox.getByLabel("Merchant",{exact:true}).selectOption("m1");
+  await sandbox.getByLabel("Internal test application").selectOption("a1");
+  await sandbox.getByRole("button",{name:"Load profile status"}).click();
+  await sandbox.getByRole("tab",{name:"Settlement reconciliation"}).click();
+  const panel=sandbox.getByRole("region",{name:"Reporting request preparation"});
+  const prepare=panel.getByRole("button",{name:"Prepare reporting request offline"});
+  await expect(prepare).toBeDisabled();
+  await panel.getByLabel("Acquirer cycle").fill("00001");
+  await expect(prepare).toBeEnabled();
+  await prepare.click();
+  await expect(panel.getByRole("status")).toHaveText("Test RECON XML request prepared locally · Bank unauthenticated · Posting disabled");
+  unsafe=true;await prepare.click();
+  await expect(sandbox.getByText("Report request preparation unavailable or inconsistent. Reload the encrypted profile and check reporting settings.",{exact:true})).toBeVisible();
+  await expect(panel.getByRole("status")).toHaveCount(0);
+  unsafe=false;await prepare.click();
+  await expect(panel.getByRole("status")).toBeVisible();
+  await sandbox.getByLabel("Internal test application").selectOption("a2");
+  await expect(panel.getByRole("status")).toHaveCount(0);
+  await expect(panel.getByLabel("Acquirer cycle")).toHaveValue("");
+  await expect(prepare).toBeDisabled();
+  await page.getByRole("tab",{name:"Production / Live",exact:true}).click();
+  await expect(page.getByRole("region",{name:"Reporting request preparation"})).toHaveCount(0);
+  expect(posts).toBe(3);
+});
