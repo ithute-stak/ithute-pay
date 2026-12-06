@@ -81,3 +81,53 @@ def inspect_report(body: bytes, *, kind: str) -> ReportInspection:
         return ReportInspection(kind, hashlib.sha256(raw).hexdigest(), count)
     except (ET.ParseError, zipfile.BadZipFile, RuntimeError, OSError, EOFError, UnicodeError, ValueError):
         raise ValueError("Invalid or unsupported report archive") from None
+
+
+def fixed_report_rehearsal() -> dict:
+    """Run only server-generated fixtures; no external input, rows or evidence."""
+    empty = b'<V_XML Version="2.0" Direction="Response"><ReconXML Count="0"/></V_XML>'
+    # This is deliberately not a claim about the bank's nonempty row schema.
+    unknown = empty.replace(b'Count="0"/>', b'Count="1"><UnknownFixture/></ReconXML>')
+    conflicting = empty.replace(b'Count="0"/>', b'Count="0"><UnknownFixture/></ReconXML>')
+
+    def envelope(raw, name="Recon.xml", extra=False):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(name, raw)
+            if extra:
+                archive.writestr("extra.xml", raw)
+        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+        return ('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">'
+                '<soap:Body><DownloadFileResponse xmlns="http://iveri.com/">'
+                f'<DownloadFileResult>{encoded}</DownloadFileResult></DownloadFileResponse>'
+                '</soap:Body></soap:Envelope>').encode("ascii")
+
+    checks = {}
+    for key, raw, count in (("empty_envelope", empty, 0), ("unknown_rows", unknown, 1)):
+        result = inspect_report(envelope(raw), kind="recon")
+        if (result.declared_count != count or result.outcome != "unverified_report"
+                or result.posting_enabled is not False or result.kind != "recon"):
+            raise ValueError("Report rehearsal invariant violated")
+        checks[key] = "unverified_only"
+
+    for key, body in (
+        ("count_conflict", envelope(conflicting)),
+        ("wrong_filename", envelope(empty, name="TransactionHistory.xml")),
+        ("path_traversal", envelope(empty, name="../Recon.xml")),
+        ("extra_member", envelope(empty, extra=True)),
+        ("xml_declaration", envelope(b'<!DOCTYPE x>' + empty)),
+        ("wrong_direction", envelope(empty.replace(b'Response', b'Request'))),
+    ):
+        try:
+            inspect_report(body, kind="recon")
+        except ValueError:
+            checks[key] = "rejected"
+        else:
+            raise ValueError("Report rehearsal invariant violated")
+
+    return {"schema_version": 1, "environment": "sandbox", "source": "fixed_archive_fixtures",
+            "checks": checks, "native_schema_verified": False, "bank_authenticated": False,
+            "rows_extracted": False, "settlement_verified": False, "persisted": False,
+            "network_requested": False, "posting_enabled": False, "live_enabled": False,
+            "blockers": ["nedbank_report_schema", "authenticated_redacted_sample",
+                         "bank_approved_settlement_mapping"]}
