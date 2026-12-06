@@ -74,6 +74,24 @@ def list_drafts(limit: int=Query(50,ge=1,le=200),db: Session=Depends(get_db),
     return [collection_payload(row) for row in rows]
 
 
+@router.get("/payfac-recurring-route-preview")
+def payfac_recurring_route_preview(db: Session=Depends(get_db),
+                                   ctx: MerchantContext=Depends(collection_context)):
+    """Identity-only rehearsal using the authenticated application's own mapping."""
+    from services.payfac_routing import resolve_recurring_route, PayfacRouteError
+    try:
+        route = resolve_recurring_route(db, merchant_id=ctx.merchant.id,
+                                        application_id=ctx.application.id)
+    except PayfacRouteError:
+        # Do not expose master configuration or existence details to the tenant.
+        raise HTTPException(409, "Reviewed PayFac recurring route unavailable") from None
+    return {"source":"sandbox_rehearsal","provider_mode":"Test",
+        "application_id":ctx.application.id,"merchant_sub_id":route.fixture.sub_id,
+        "settlement_model":"provider_direct","provider_certified":False,
+        "bank_accounts_verified":False,"mandate_verified":False,"execution_authorized":False,
+        "dispatch_enabled":False,"posting_enabled":False,"live_enabled":False}
+
+
 @router.post("/loan-repayment-preview")
 def loan_repayment_preview(data: LoanRepaymentPreview, ctx: MerchantContext=Depends(collection_context)):
     from datetime import datetime

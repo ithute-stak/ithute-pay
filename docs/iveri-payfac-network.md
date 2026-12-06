@@ -87,3 +87,22 @@ unchanged. A suspended company or a revoked/changed credential blocks recurring
 previews. Mappings are immutable in this slice; renewal and scheduler integration
 remain separate follow-up work. No network calls, real token processing, or
 financial execution are enabled.
+
+
+## Automatic application resolution (Phase 3C)
+
+GET /api/v1/payments/collections/payfac-recurring-route-preview uses the existing
+dedicated collection rehearsal API key. The authenticated application's exact
+company profile and separately reviewed recurring mapping determine the route.
+There is no caller-supplied company override, master credential, token or
+payment request. The response contains the caller's own synthetic submerchant
+ID, settlement model and disabled execution flags. An unconfigured, suspended,
+inactive or stale route is rejected, not silently redirected to another company.
+
+The internal service shares the same resolution with the administrator preview
+and composes the existing offline scheduled repayment planner. Both mandate
+provider application IDs must match the reviewed initial/recurring roles. All
+existing amount, customer, consent-fixture, date and prior-attempt checks remain
+in force. The service accepts synthetic fixtures only; no production token
+registry or schedule worker is connected yet. No data migration is required,
+and the pre-existing collection endpoints are unchanged.
