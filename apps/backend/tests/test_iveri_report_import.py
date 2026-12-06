@@ -82,3 +82,27 @@ def test_fixed_report_rehearsal_fails_closed_if_inspector_regresses(monkeypatch)
         report_import.ReportInspection("recon", "unused", 0, posting_enabled=True))
     with pytest.raises(ValueError, match="invariant"):
         report_import.fixed_report_rehearsal()
+
+
+def test_recon_request_has_two_well_formed_xml_layers_and_fixed_test_scope():
+    from xml.etree import ElementTree as ET
+    from providers.iveri.report_request import prepare_recon_request, SOAP12, IVERI
+    values=dict(certificate_id="11111111-1111-4111-8111-111111111111",
+                user_group="00001", username="fixture<&", password="test&<>",
+                acquirer="Nedbank", merchant_usn="0012345", cycle="00001")
+    wire=prepare_recon_request(**values)
+    outer=ET.fromstring(wire)
+    assert outer.tag==f"{{{SOAP12}}}Envelope"
+    inner=ET.fromstring(outer.find(f"{{{SOAP12}}}Body/{{{IVERI}}}DownloadFile/{{{IVERI}}}fileServiceCommand").text)
+    assert inner.attrib=={"Command":"RECON"}
+    assert {e.tag:e.text for e in inner}=={
+        "Gateway":"Nedbank","CertificateID":"{11111111-1111-4111-8111-111111111111}",
+        "UserGroup":"00001","UserName":"fixture<&","Password":"test&<>","FileName":"Recon.zip",
+        "AcquirerCycle":"00001","Mode":"Test","Acquirer":"Nedbank","MerchantUsn":"0012345","FileFormat":"XML"}
+    for key,value in (("cycle","123"),("user_group","abc"),("merchant_usn","1"),
+                      ("acquirer","evil.example"),("username","\n"),("password","x\x00"),
+                      ("certificate_id","00000000-0000-0000-0000-000000000000")):
+        with pytest.raises(ValueError):
+            prepare_recon_request(**{**values,key:value})
+    with pytest.raises(TypeError):
+        prepare_recon_request(**values,mode="Live")
