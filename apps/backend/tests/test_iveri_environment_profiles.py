@@ -833,3 +833,97 @@ def test_staged_profiles(monkeypatch):
             assert unavailable["local_checks"]["scope_bound_envelope"]=="blocked"
             assert unavailable["activation_decision"]=="no_go"
     engine.dispose()
+
+
+def test_certification_readiness_inventory_is_scoped_read_only_and_fail_closed(monkeypatch):
+    from providers.iveri.credential_binding import credential_revision
+    from providers.iveri.sandbox_suite import SUITE_VERSION, CASE_NAMES
+    from services.audit import write_audit
+    monkeypatch.setattr(settings,"DATA_ENCRYPTION_KEY","synthetic-inventory-encryption-key-123456")
+    for flag in ("IVERI_SANDBOX_READONLY_ENABLED","IVERI_SANDBOX_TOKENIZATION_ENABLED","IVERI_SANDBOX_DEBIT_TEST_ENABLED"):
+        monkeypatch.setattr(settings,flag,False)
+    engine=create_engine("sqlite://",poolclass=StaticPool,connect_args={"check_same_thread":False})
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        m=Merchant(name="Inventory",slug="inventory")
+        other=Merchant(name="Other",slug="inventory-other")
+        db.add_all([m,other]);db.flush()
+        a=Application(merchant_id=m.id,name="Test",environment="test")
+        b=Application(merchant_id=m.id,name="Other test",environment="test")
+        live=Application(merchant_id=m.id,name="Live",environment="live")
+        db.add_all([a,b,live]);db.flush()
+        mid,aid,bid,lid,oid=m.id,a.id,b.id,live.id,other.id
+        db.commit()
+    api=FastAPI();api.include_router(router)
+    def session():
+        with Session(engine) as db:
+            yield db
+    actor=SimpleNamespace(id="synthetic-admin",role="developer")
+    api.dependency_overrides[get_db]=session
+    api.dependency_overrides[get_current_active_user]=lambda:actor
+    path=lambda app=aid,env="sandbox",merchant=mid:f"/admin/iveri/merchants/{merchant}/applications/{app}/environment-profiles/{env}"
+    url=path()+"/certification-readiness"
+    data={"expected_version":0,"certificate_id":"11111111-1111-4111-8111-111111111111",
+        "provider_application_id":"22222222-2222-4222-8222-222222222222","authentication":"legacy",
+        "currency":"LSL","products":["collections"],"max_amount_minor":100000}
+    with TestClient(api) as client:
+        assert client.get(url).status_code==403
+        actor.role="platform_admin"
+        assert client.get(path(lid,"production")+"/certification-readiness").status_code==409
+        assert client.get(path(merchant=oid)+"/certification-readiness").status_code==404
+        initial=client.get(url).json()
+        assert initial["profile_version"]==0 and initial["profile_valid"] is False
+        assert set(initial["checks"].values())=={"not_recorded"}
+        assert client.put(path(),json=data).status_code==200
+        with Session(engine) as db:
+            row=db.get(IVeriEnvironmentProfile,aid)
+            rev=credential_revision(row.ciphertext)
+            def audit(action,metadata,app=aid,merchant=mid):
+                return write_audit(db,actor_type="user",actor_id="fixture",action=action,
+                    resource_type="iveri_environment_profile",resource_id=app,merchant_id=merchant,
+                    metadata=metadata)
+            common={"environment":"sandbox","profile_version":1,"http_status":200,"observed_at":"fixture"}
+            audit("iveri.sandbox_suite.completed",{"environment":"sandbox","source":"offline_fixture",
+                "network_request_sent":False,"suite_version":SUITE_VERSION,"passed":len(CASE_NAMES),"total":len(CASE_NAMES)})
+            audit("iveri.sandbox_gateway.enquiry",{**common,"command":"TransactionStatus","authentication":"legacy",
+                "posting_enabled":False,"outcome":"correlated_test_response"})
+            audit("iveri.sandbox_tokenization.attempt",{**common,"command":"PANToken","authentication":"legacy",
+                "dispatch_enabled":False,"outcome":"reported_test_token"})
+            debit=audit("iveri.sandbox_debit_certification.attempt",{**common,"credential_revision":rev,
+                "amount_minor":100,"currency":"LSL","payment_verified":False,"posting_enabled":False,"live_enabled":False,
+                "provider_code":"0","outcome":"reported_test_approval","reference":"fixture-reference","trace":"fixture-trace"})
+            db.flush()
+            status=audit("iveri.sandbox_debit_certification.status",{**common,"debit_audit_id":debit.id,
+                "reference":"fixture-reference","trace":"fixture-trace","original_outcome":"reported_test_approval",
+                "original_code":"0","provider_code":"0","outcome":"reported_test_approval","comparison":"consistent_reported_outcome"})
+            db.flush();sid=status.id;db.commit()
+        report=client.get(url)
+        assert report.status_code==200,report.text
+        result=report.json()
+        assert report.headers["cache-control"]=="no-store"
+        assert result["checks"]=={"offline_transaction_suite":"offline_only","gateway_enquiry":"reported_only",
+            "tokenization":"reported_only","debit_attempt":"reported_only","status_observations":"reported_only"}
+        assert result["merchant_debit_attempt_reserved"] is True
+        assert result["release_decision"]=="no_go" and len(result["external_blockers"])==6
+        assert all(v is False for v in result["network_switches"].values())
+        assert all(result[k] is False for k in ("provider_certified","payment_verified","settlement_verified",
+            "retry_authorized","execution_authorized","dispatch_enabled","posting_enabled","live_enabled"))
+        assert all(secret not in report.text for secret in ("fixture-reference","fixture-trace",rev,data["certificate_id"]))
+        other=client.get(path(bid)+"/certification-readiness").json()
+        assert other["checks"]["debit_attempt"]=="merchant_attempt_reserved"
+        assert other["checks"]["gateway_enquiry"]=="not_recorded"
+        with Session(engine) as db:
+            status=db.get(AuditLog,sid)
+            status.metadata_json={**status.metadata_json,"comparison":"conflicting_reported_outcome"}
+            db.commit()
+            before=db.scalar(select(func.count()).select_from(AuditLog))
+        assert client.get(url).json()["checks"]["status_observations"]=="review_required"
+        with Session(engine) as db:
+            assert db.scalar(select(func.count()).select_from(AuditLog))==before
+            assert db.scalar(select(func.count()).select_from(JournalEntry))==0
+        assert client.put(path(),json={**data,"expected_version":1}).status_code==200
+        rotated=client.get(url).json()
+        assert rotated["profile_version"]==2
+        assert all(rotated["checks"][k]=="stale_or_unbound" for k in ("gateway_enquiry","tokenization","debit_attempt","status_observations"))
+        assert rotated["merchant_debit_attempt_reserved"] is True
+    engine.dispose()
