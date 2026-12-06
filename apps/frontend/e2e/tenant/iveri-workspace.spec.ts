@@ -749,3 +749,72 @@ test("report request preparation uses encrypted profile version and never accept
   await expect(page.getByRole("region",{name:"Reporting request preparation"})).toHaveCount(0);
   expect(posts).toBe(3);
 });
+
+test("PayFac company administration keeps synthetic profiles scoped and payments locked", async ({page})=>{
+  const master="10000000-0000-4000-8000-000000000001", alpha="10000000-0000-4000-8000-000000000002", beta="10000000-0000-4000-8000-000000000003";
+  const ma="20000000-0000-4000-8000-000000000001", aa="20000000-0000-4000-8000-000000000002", ba="20000000-0000-4000-8000-000000000003";
+  const profile={application_id:aa,master_application_id:ma,master_profile_version:1,sub_id:"TEST-ALPHA",name:"Synthetic Alpha",city:"Maseru",region:"Maseru",postal_code:"100",address:"Synthetic Street",category_code:"5311",state:"pending",
+    settlement_reference:"30000000-0000-4000-8000-000000000001",funding_reference:"30000000-0000-4000-8000-000000000002",
+    settlement_model:"provider_direct",source:"sandbox_rehearsal",bank_accounts_verified:false,provider_certified:false,dispatch_enabled:false,posting_enabled:false,execution_authorized:false,live_enabled:false};
+  let created=false, state="pending";
+  const actions:string[]=[];
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    const method=route.request().method();
+    if(path.endsWith("/auth/me"))return route.fulfill({json:{id:"admin",role:"platform_super_admin",full_name:"Administrator",email:"admin@example.invalid"}});
+    if(path.endsWith("/admin/merchant-network/master"))return route.fulfill({json:{merchant_id:master,active:true}});
+    if(path.endsWith("/admin/merchants"))return route.fulfill({json:[{id:master,name:"Master",status:"active"},{id:alpha,name:"Alpha",status:"active"},{id:beta,name:"Beta",status:"active"}]});
+    if(path.endsWith("/admin/applications"))return route.fulfill({json:[{id:ma,merchant_id:master,name:"Master Test",environment:"test",status:"active"},{id:aa,merchant_id:alpha,name:"Alpha Test",environment:"test",status:"active"},{id:ba,merchant_id:beta,name:"Beta Test",environment:"test",status:"active"},{id:"20000000-0000-4000-8000-000000000004",merchant_id:alpha,name:"Alpha Live",environment:"live",status:"active"}]});
+    if(path.includes("/admin/iveri/payfac/")){
+      actions.push(method+" "+path);
+      if(path.endsWith("/applications/"+ba))return route.fulfill({status:404,json:{}});
+      expect(path).toContain("/merchants/"+alpha+"/applications/"+aa);
+      if(path.endsWith("/review")){state="reviewed";return route.fulfill({json:{...profile,state}});}
+      if(path.endsWith("/suspend")){state="suspended";return route.fulfill({json:{...profile,state}});}
+      if(path.endsWith("/route-preview"))return route.fulfill({json:{...profile,state,provider_mode:"Test",merchant_fields:{MerchantSubID:"TEST-ALPHA",MerchantName:"Synthetic Alpha",MerchantCity:"Maseru",MerchantRegion:"Maseru",MerchantPostalCode:"100",MerchantAddress:"Synthetic Street",MerchantCategoryCode:"5311"}}});
+      if(method==="POST"){
+        const data=route.request().postDataJSON();
+        expect(data.master_application_id).toBe(ma);
+        expect(data.sub_id).toBe("TEST-ALPHA");
+        expect(data.settlement_reference).not.toBe(data.funding_reference);
+        expect(data).not.toHaveProperty("live_enabled");
+        created=true;return route.fulfill({status:201,json:profile});
+      }
+      return route.fulfill(created?{json:{...profile,state}}:{status:404,json:{}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/dashboard");
+  await page.getByRole("button",{name:"Open iVeri"}).click();
+  await page.locator("nav").getByRole("link",{name:"PayFac companies",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"PayFac companies"})).toBeVisible();
+  await expect(page.getByLabel("Lending company",{exact:true}).locator("option")).toHaveText(["Choose company","Alpha","Beta"]);
+  await page.getByLabel("Lending company",{exact:true}).selectOption(alpha);
+  await expect(page.getByLabel("Company test application").locator("option")).toHaveText(["Choose test application","Alpha Test"]);
+  await page.getByLabel("Company test application").selectOption(aa);
+  await page.getByRole("button",{name:"Load company profile"}).click();
+  await page.getByLabel("Master test application").selectOption(ma);
+  for(const [label,value] of [["Synthetic submerchant ID","TEST-ALPHA"],["Synthetic company name","Synthetic Alpha"],["City","Maseru"],["Region","Maseru"],["Postal code","100"],["Synthetic address","Synthetic Street"],["Test merchant category code","5311"]]){
+    await page.getByLabel(label,{exact:true}).fill(value);
+  }
+  await expect(page.getByRole("button",{name:"Propose test profile"})).toBeDisabled();
+  await page.getByLabel("I confirm all details are synthetic test data.").check();
+  await page.getByRole("button",{name:"Propose test profile"}).click();
+  await expect(page.getByRole("heading",{name:"Company profile · pending"})).toBeVisible();
+  await expect(page.getByText("Bank accounts unverified · provider uncertified · dispatch and posting locked")).toBeVisible();
+  page.once("dialog",dialog=>dialog.accept());
+  await page.getByRole("button",{name:"Review test profile"}).click();
+  await page.getByRole("button",{name:"Preview company route"}).click();
+  await expect(page.getByRole("heading",{name:"Test routing descriptors"})).toBeVisible();
+  page.once("dialog",dialog=>dialog.accept());
+  await page.getByRole("button",{name:"Suspend test profile"}).click();
+  await expect(page.getByRole("heading",{name:"Company profile · suspended"})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Preview company route"})).toHaveCount(0);
+  await page.getByLabel("Lending company",{exact:true}).selectOption(beta);
+  await expect(page.getByLabel("Company test application")).toHaveValue("");
+  await expect(page.getByRole("region",{name:"Company profile"})).toHaveCount(0);
+  await page.getByLabel("Company test application").selectOption(ba);
+  await page.getByRole("button",{name:"Load company profile"}).click();
+  await expect(page.getByRole("heading",{name:"Propose synthetic company profile"})).toBeVisible();
+  expect(actions).toHaveLength(6);
+});
