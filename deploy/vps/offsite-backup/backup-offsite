@@ -5,16 +5,24 @@ umask 077
 export AWS_PAGER="" AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true
 
 : "${BACKUP_RECIPIENT:?Set the offline age public recipient}"
-: "${BACKUP_BUCKET:?Set the approved AWS S3 bucket}"
-: "${BACKUP_BUCKET_OWNER:?Set the approved 12-digit AWS account ID}"
-: "${AWS_REGION:?Set the approved AWS region}"
+MODE="${BACKUP_MODE:-local}"
+[[ "$MODE" == local || "$MODE" == s3 ]] || { echo "Expected BACKUP_MODE=local or s3" >&2; exit 2; }
 [[ "$BACKUP_RECIPIENT" =~ ^age1[0-9a-z]{58}$ ]] || { echo "Expected a native age public recipient" >&2; exit 2; }
-[[ "$BACKUP_BUCKET_OWNER" =~ ^[0-9]{12}$ ]] || exit 2
-[[ "$BACKUP_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || exit 2
-[[ "$AWS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]] || exit 2
-for cmd in docker age aws openssl flock mktemp stat; do command -v "$cmd" >/dev/null; done
+if [[ "$MODE" == s3 ]]; then
+  : "${BACKUP_BUCKET:?Set the approved AWS S3 bucket}"
+  : "${BACKUP_BUCKET_OWNER:?Set the approved 12-digit AWS account ID}"
+  : "${AWS_REGION:?Set the approved AWS region}"
+  [[ "$BACKUP_BUCKET_OWNER" =~ ^[0-9]{12}$ ]] || exit 2
+  [[ "$BACKUP_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || exit 2
+  [[ "$AWS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]] || exit 2
+  command -v aws >/dev/null
+fi
+for cmd in docker age openssl flock mktemp stat df sync mv; do command -v "$cmd" >/dev/null; done
 
 WORK_DIR="${BACKUP_WORK_DIR:-/var/lib/ithutepay-backup}"
+if [[ "$MODE" == local ]]; then
+  WORK_DIR="${BACKUP_LOCAL_DIR:-/var/backups/ithutepay/encrypted}"
+fi
 LOCK="${BACKUP_LOCK:-/var/lock/ithutepay-deploy.lock}"
 [[ "$WORK_DIR" = /* && "$LOCK" = /* && -d "$WORK_DIR" && ! -L "$WORK_DIR" ]] || exit 2
 [[ "$(stat -c '%u:%a' "$WORK_DIR")" == "$(id -u):700" ]] || {
@@ -28,7 +36,16 @@ DB=ithute-pay-postgres-1
   echo "Expected running IthutePay PostgreSQL container" >&2; exit 1;
 }
 
-TMP=$(mktemp -d "$WORK_DIR/backup-XXXXXXXXXX")
+# Fail closed before writing if the volume cannot accommodate the configured
+# maximum archive plus reserve. No automatic retention/deletion.
+MAX_MIB="${BACKUP_MAX_MIB:-1024}"
+RESERVE_MIB="${BACKUP_MIN_FREE_MIB:-2048}"
+[[ "$MAX_MIB" =~ ^[1-9][0-9]{0,4}$ && "$RESERVE_MIB" =~ ^[1-9][0-9]{0,5}$ ]] || exit 2
+AVAILABLE="$(df -Pk "$WORK_DIR" | awk 'NR==2 {print $4}')"
+[[ "$AVAILABLE" =~ ^[0-9]+$ && "$AVAILABLE" -ge $(((MAX_MIB+RESERVE_MIB)*1024)) ]] || {
+  echo "Insufficient backup filesystem capacity; operator action required" >&2; exit 1;
+}
+TMP=$(mktemp -d "$WORK_DIR/.partial-XXXXXXXXXX")
 trap 'rm -rf -- "$TMP"' EXIT
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)-${TMP##*-}"
 OBJECT="ithutepay/postgres/ithutepay-$STAMP.dump.age"
@@ -38,13 +55,29 @@ CIPHER="$TMP/backup.dump.age"
 docker exec "$DB" sh -ec '
   export PGPASSWORD="$POSTGRES_PASSWORD"
   exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom
-' | age --encrypt --recipient "$BACKUP_RECIPIENT" > "$CIPHER"
+' | (ulimit -f "$((MAX_MIB*1024))"; exec age --encrypt --recipient "$BACKUP_RECIPIENT") > "$CIPHER"
 test -s "$CIPHER"
+CHECKSUM="$(openssl dgst -sha256 -binary "$CIPHER" | openssl base64 -A)"
+if [[ "$MODE" == local ]]; then
+  printf '%s\n' "$CHECKSUM" > "$TMP/checksum.sha256.base64"
+  FINAL="$WORK_DIR/ithutepay-$STAMP"
+  sync "$CIPHER" "$TMP/checksum.sha256.base64" "$TMP"
+  # Same filesystem: publish complete archive and manifest as one directory.
+  mv -T --no-clobber "$TMP" "$FINAL"
+  [[ ! -e "$TMP" && -s "$FINAL/backup.dump.age" && -s "$FINAL/checksum.sha256.base64" ]] || {
+    echo "Backup publication failed" >&2; exit 1;
+  }
+  sync "$WORK_DIR"
+  [[ "$(openssl dgst -sha256 -binary "$FINAL/backup.dump.age" | openssl base64 -A)" == "$CHECKSUM" ]] || {
+    echo "Published archive checksum mismatch" >&2; exit 1;
+  }
+  printf 'SUCCESS: encrypted local backup saved and checksum verified\nArchive: %s/backup.dump.age\nSHA256 (base64): %s\n' "$FINAL" "$CHECKSUM"
+  exit 0
+fi
 # Single conditional PutObject; fail safely rather than silently using multipart.
 [[ "$(stat -c %s "$CIPHER")" -le 5368709120 ]] || {
   echo "Encrypted archive exceeds S3 single-upload limit; review backup method" >&2; exit 1;
 }
-CHECKSUM="$(openssl dgst -sha256 -binary "$CIPHER" | openssl base64 -A)"
 RECEIVED="$(aws --region "$AWS_REGION" s3api put-object \
   --bucket "$BACKUP_BUCKET" --expected-bucket-owner "$BACKUP_BUCKET_OWNER" \
   --key "$OBJECT" --body "$CIPHER" --if-none-match '*' \
