@@ -1440,3 +1440,40 @@ def sandbox_report_rehearsal(merchant_id: str, application_id: str, environment:
         raise HTTPException(409, "Report rehearsal unavailable") from None
     finally:
         db.rollback()
+
+
+class ReconRequestRehearsal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1, le=2147483646, strict=True)
+    acquirer_cycle: str = Field(pattern=r"^[0-9]{5,8}$")
+
+
+@router.post(PROFILE_PATH+"/report-request-rehearsal")
+def sandbox_report_request_rehearsal(merchant_id: str, application_id: str, environment: profiles.Environment,
+                                      data: ReconRequestRehearsal, db: Session=Depends(get_db),
+                                      user: User=Depends(_network_admin)):
+    """Prepare and discard an encrypted profile's reporting request locally."""
+    from providers.iveri.report_request import prepare_recon_request
+    if environment != "sandbox":
+        raise HTTPException(409, "Report request rehearsal is sandbox only")
+    try:
+        row = profiles.scope(db, merchant_id, application_id, environment)
+        if row is None or row.state != "staged" or row.version != data.expected_version:
+            raise ValueError("Current staged profile required")
+        profile = profiles._decode(row, merchant_id)
+        reporting = profile.reporting
+        if reporting is None:
+            raise ValueError("Reporting settings required")
+        prepare_recon_request(certificate_id=profile.certificate_id, user_group=reporting.user_group,
+            username=reporting.username.get_secret_value(), password=reporting.password.get_secret_value(),
+            acquirer=reporting.acquirer, merchant_usn=reporting.merchant_usn, cycle=data.acquirer_cycle)
+        return {"schema_version":1,"environment":"sandbox","profile_version":row.version,
+                "source":"local_request_preparation","command":"RECON","mode":"Test","format":"XML",
+                "request_prepared":True,"bank_authenticated":False,"network_requested":False,
+                "settlement_verified":False,"persisted":False,"posting_enabled":False,"live_enabled":False}
+    except LookupError:
+        raise HTTPException(404, "Application unavailable") from None
+    except ValueError:
+        raise HTTPException(409, "Current valid reporting profile required") from None
+    finally:
+        db.rollback()
