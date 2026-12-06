@@ -132,3 +132,41 @@ def test_rolled_back_preview_does_not_reserve_month(billing_scope):
         assert row.revision==1
         db.commit()
         assert_no_posting(db)
+
+
+def test_synthetic_invoice_concurrent_overpayment(billing_scope):
+    from uuid import uuid4
+    from providers.iveri.invoice_persistence import create_invoice, allocate_payment
+    from database.models.iveri_invoice_rehearsal import IVeriSyntheticInvoice as Invoice, IVeriSyntheticInvoicePayment as Payment
+    scope,_=billing_scope
+    aid=scope["application_id"]
+    with SessionLocal() as db:
+        iid=create_invoice(db,aid,str(uuid4()),10000).id
+        db.commit()
+    keys=[str(uuid4()),str(uuid4())]
+    results=race(lambda db,key:allocate_payment(db,aid,iid,key,6000).id,keys)
+    assert sorted(x[0] for x in results)==["ok","rejected"]
+    with SessionLocal() as db:
+        row=db.get(Invoice,iid)
+        assert row.paid_minor==6000 and row.billable_minor==0
+        assert db.scalar(select(func.count()).select_from(Payment).where(Payment.invoice_id==iid))==1
+        assert_no_posting(db)
+
+
+def test_synthetic_invoice_concurrent_idempotency(billing_scope):
+    from uuid import uuid4
+    from providers.iveri.invoice_persistence import create_invoice, allocate_payment
+    from database.models.iveri_invoice_rehearsal import IVeriSyntheticInvoice as Invoice, IVeriSyntheticInvoicePayment as Payment
+    scope,_=billing_scope
+    aid=scope["application_id"]
+    key=str(uuid4())
+    results=race(lambda db,_:create_invoice(db,aid,key,10000).id,(1,2))
+    assert results[0]==results[1] and results[0][0]=="ok"
+    iid=results[0][1]
+    key=str(uuid4())
+    results=race(lambda db,_:allocate_payment(db,aid,iid,key,4000).id,(1,2))
+    assert results[0]==results[1] and results[0][0]=="ok"
+    with SessionLocal() as db:
+        assert db.get(Invoice,iid).paid_minor==4000
+        assert db.scalar(select(func.count()).select_from(Payment).where(Payment.invoice_id==iid))==1
+        assert_no_posting(db)
