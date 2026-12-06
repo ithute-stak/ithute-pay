@@ -8,11 +8,10 @@ from sqlalchemy.pool import StaticPool
 from database.base import Base
 from database.config.config import settings
 from database.models import Application, Merchant, PlatformMerchantSettings, JournalEntry, PaymentIntent
-from database.models.iveri import IVeriEnvironmentProfile
 from database.models.iveri_payfac import IVeriPayfacProfile
 from database.session import get_db
 from core.access_control import get_current_active_user
-from providers.iveri.environment_profiles import ProfileInput, save_profile
+from providers.iveri.environment_profiles import ProfileInput, save_profile, revoke_profile
 from routers.iveri_payfac import router
 
 
@@ -91,8 +90,8 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
         assert client.get(alpha+"/route-preview").status_code == 409
         assert client.get(beta+"/route-preview").status_code == 200
         with Session(engine) as db:
-            master = db.get(IVeriEnvironmentProfile,aids[0])
-            master.state = "revoked"
+            revoke_profile(db, merchant_id=mids[0], application_id=aids[0],
+                           environment="sandbox", expected_version=1)
             db.commit()
         assert client.get(beta+"/route-preview").status_code == 409
     with Session(engine) as db:
