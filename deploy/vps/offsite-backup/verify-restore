@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Recovery workstation only: never install an age private identity on production.
+set -Eeuo pipefail
+umask 077
+[[ $# == 5 ]] || { echo "Usage: verify-restore ARCHIVE.age IDENTITY EXPECTED_SHA256_BASE64 EXPECTED_REVISION LOCAL_POSTGRES_IMAGE" >&2; exit 2; }
+ARCHIVE=$1 IDENTITY=$2 CHECKSUM=$3 REVISION=$4 IMAGE=$5
+[[ -s "$ARCHIVE" && -s "$IDENTITY" && "$REVISION" =~ ^[a-zA-Z0-9_]+$ ]] || exit 2
+[[ "$(openssl dgst -sha256 -binary "$ARCHIVE" | openssl base64 -A)" == "$CHECKSUM" ]] || {
+  echo "Encrypted archive checksum mismatch" >&2; exit 1;
+}
+# Only a locally available, operator-selected matching PostgreSQL image is used.
+IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$IMAGE")"
+[[ "$IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2
+CID=""
+trap 'if [[ -n "$CID" ]]; then docker stop "$CID" >/dev/null 2>&1 || true; fi' EXIT
+CID="$(docker run -d --rm --pull never --network none --memory 3g --cpus 1 \
+  --tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,size=2g \
+  -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=restore_rehearsal "$IMAGE_ID")"
+READY=no
+for ((i=0; i<60; i++)); do
+  if [[ "$(docker exec "$CID" cat /proc/1/comm)" == postgres ]] &&
+     docker exec "$CID" pg_isready -U postgres -d restore_rehearsal >/dev/null 2>&1; then
+    READY=yes; break
+  fi
+  sleep 2
+done
+[[ "$READY" == yes ]]
+# The private identity and plaintext are never copied into a persistent volume.
+age --decrypt --identity "$IDENTITY" "$ARCHIVE" |
+  docker exec -i "$CID" pg_restore --exit-on-error --single-transaction \
+    --no-owner --no-privileges -U postgres -d restore_rehearsal
+VERSION="$(docker exec "$CID" psql -X -v ON_ERROR_STOP=1 -At -U postgres -d restore_rehearsal \
+  -c 'SELECT version_num FROM public.alembic_version ORDER BY version_num')"
+[[ "$VERSION" == "$REVISION" ]] || { echo "Restored revision mismatch" >&2; exit 1; }
+TABLES="$(docker exec "$CID" psql -X -v ON_ERROR_STOP=1 -At -U postgres -d restore_rehearsal \
+  -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'")"
+[[ "$TABLES" =~ ^[0-9]+$ && "$TABLES" -gt 1 ]] || exit 1
+printf 'SUCCESS: isolated encrypted archive restore verified\nRevision: %s\nTables: %s\n' "$VERSION" "$TABLES"

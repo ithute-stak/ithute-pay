@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily IthutePay encrypted off-site backup
+
+[Timer]
+OnCalendar=*-*-* 00:30:00 UTC
+Persistent=true
+RandomizedDelaySec=10min
+Unit=ithutepay-backup.service
+
+[Install]
+WantedBy=timers.target
