@@ -1422,3 +1422,21 @@ def certification_readiness_inventory(merchant_id: str,application_id: str,envir
         raise HTTPException(409,"Certification inventory unavailable") from None
     finally:
         db.rollback()
+
+
+@router.get(PROFILE_PATH+"/report-rehearsal")
+def sandbox_report_rehearsal(merchant_id: str, application_id: str, environment: profiles.Environment,
+                             db: Session=Depends(get_db), user: User=Depends(_network_admin)):
+    """Fixed offline archive checks. No file upload, bank request or ledger evidence."""
+    from providers.iveri.report_import import fixed_report_rehearsal
+    if environment != "sandbox":
+        raise HTTPException(409, "Report rehearsal is sandbox only")
+    try:
+        profiles.scope(db, merchant_id, application_id, environment)
+        return fixed_report_rehearsal()
+    except LookupError:
+        raise HTTPException(404, "Application unavailable") from None
+    except ValueError:
+        raise HTTPException(409, "Report rehearsal unavailable") from None
+    finally:
+        db.rollback()
