@@ -9,7 +9,7 @@ from sqlalchemy import select, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from database.models import User
-from database.models.iveri_payfac import IVeriPayfacProfile, IVeriPayfacRecurringMapping
+from database.models.iveri_payfac import IVeriPayfacProfile, IVeriPayfacRecurringMapping, IVeriPayfacCommissionDestination
 from database.session import get_db
 from providers.iveri.contracts import test_envelope
 from providers.iveri.payfac import attach_submerchant, FIELDS
@@ -101,6 +101,10 @@ def propose(merchant_id: UUID, application_id: UUID, data: ProfileInput,
     if db.scalar(select(IVeriPayfacProfile.application_id).where(
             IVeriPayfacProfile.master_application_id != str(data.master_application_id)).limit(1)):
         raise HTTPException(409, "One master sandbox application is supported")
+    destination = db.scalar(select(IVeriPayfacCommissionDestination).limit(1))
+    if destination is not None and (destination.master_application_id != str(data.master_application_id)
+            or destination.account_reference in refs):
+        raise HTTPException(409, "Conflicting master commission destination")
     fields = data.model_dump(mode="json")
     row = IVeriPayfacProfile(application_id=aid, master_profile_version=master.version,
         state="pending", proposed_by=str(user.id), **fields)
@@ -262,3 +266,107 @@ def installment_settlement_preview(merchant_id: UUID, application_id: UUID,
         db.rollback()
         raise HTTPException(409, "Current scoped PayFac settlement preview unavailable") from None
     return _response(result)
+
+
+class CommissionDestinationInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    account_reference: UUID
+    confirm_synthetic_only: bool = Field(strict=True)
+
+
+def _destination_action(db, user, merchant_id, application_id, action, **kwargs):
+    from services import payfac_commission as commission
+    try:
+        row = action(db, merchant_id=merchant_id, application_id=application_id, **kwargs)
+        write_audit(db, actor_type="user", actor_id=str(user.id), merchant_id=merchant_id,
+            action="iveri.payfac." + action.__name__, resource_type="iveri_payfac_commission_destination",
+            resource_id=application_id, metadata={"state":row.state,"execution_authorized":False})
+        result = commission.destination_payload(row)
+        db.commit()
+        return _response(result, 201 if action is commission.propose_destination else 200)
+    except (ValueError, IntegrityError):
+        db.rollback()
+        raise HTTPException(409, "Scoped master commission destination unavailable") from None
+
+
+@router.post(PATH + "/commission-destination", status_code=201)
+def propose_commission_destination(merchant_id: UUID, application_id: UUID, data: CommissionDestinationInput,
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    from services.payfac_commission import propose_destination
+    if not data.confirm_synthetic_only or not data.account_reference.int:
+        raise HTTPException(422, "Explicit nonzero synthetic reference required")
+    return _destination_action(db, user, str(merchant_id), str(application_id), propose_destination,
+        account_reference=str(data.account_reference), actor_id=str(user.id))
+
+
+@router.get(PATH + "/commission-destination")
+def retrieve_commission_destination(merchant_id: UUID, application_id: UUID,
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    from services.payfac_commission import get_destination, destination_payload
+    try:
+        return _response(destination_payload(get_destination(db, merchant_id=str(merchant_id),
+            application_id=str(application_id))))
+    except ValueError:
+        raise HTTPException(404, "Scoped master commission destination unavailable") from None
+
+
+@router.post(PATH + "/commission-destination/review")
+def review_commission_destination(merchant_id: UUID, application_id: UUID,
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    from services.payfac_commission import review_destination
+    return _destination_action(db, user, str(merchant_id), str(application_id), review_destination, actor_id=str(user.id))
+
+
+@router.post(PATH + "/commission-destination/suspend")
+def suspend_commission_destination(merchant_id: UUID, application_id: UUID,
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    from services.payfac_commission import suspend_destination
+    return _destination_action(db, user, str(merchant_id), str(application_id), suspend_destination)
+
+
+MinorAmount = Annotated[int, Field(ge=0, le=9999999999, strict=True)]
+
+
+class SplitEvidenceInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm_synthetic_only: bool = Field(strict=True)
+    report_reference: UUID
+    company_reference: UUID
+    commission_reference: UUID
+    merchant_sub_id: str = Field(pattern=r"^TEST-[A-Z0-9_-]{1,59}$")
+    gross_minor: MinorAmount
+    provider_cost_minor: MinorAmount
+    company_bank_minor: MinorAmount
+    platform_bank_minor: MinorAmount
+
+
+@router.post(PATH + "/installments/{installment_id}/split-reconciliation")
+def reconcile_installment_split(merchant_id: UUID, application_id: UUID, installment_id: UUID,
+        data: SplitEvidenceInput, db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    from services.payfac_split_reconciliation import reconcile_split_fixture
+    if not data.confirm_synthetic_only or not data.report_reference.int:
+        raise HTTPException(422, "Explicit synthetic report required")
+    try:
+        result, created = reconcile_split_fixture(db, merchant_id=str(merchant_id),
+            application_id=str(application_id), installment_id=str(installment_id), actor_id=str(user.id),
+            **data.model_dump(mode="json", exclude={"confirm_synthetic_only"}))
+        if created:
+            write_audit(db, actor_type="user", actor_id=str(user.id), merchant_id=str(merchant_id),
+                action="iveri.payfac.split_reconciled_offline", resource_type="iveri_payfac_split_evidence",
+                resource_id=str(installment_id), metadata={"state":"synthetic_match","execution_authorized":False})
+        db.commit()
+        return _response(result, 201 if created else 200)
+    except (ValueError, IntegrityError):
+        db.rollback()
+        raise HTTPException(409, "Scoped synthetic split report unavailable or mismatched") from None
+
+
+@router.get(PATH + "/installments/{installment_id}/split-reconciliation")
+def retrieve_installment_split(merchant_id: UUID, application_id: UUID, installment_id: UUID,
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    from services.payfac_split_reconciliation import get_split_evidence
+    try:
+        return _response(get_split_evidence(db, merchant_id=str(merchant_id),
+            application_id=str(application_id), installment_id=str(installment_id)))
+    except ValueError:
+        raise HTTPException(404, "Scoped split evidence unavailable") from None

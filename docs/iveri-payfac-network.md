@@ -186,3 +186,37 @@ funding reference. The commission destination is a role only: no master
 commission account is configured or verified. Actual bank split support,
 account verification and settlement evidence are still required before
 any financial execution. The endpoint never contacts the provider.
+
+
+## Master commission destination and synthetic split evidence (Phase 4B)
+
+Migration 0063 adds one immutable synthetic commission destination for the
+registered master initial collection application, with independent internal
+review and suspension. The platform administrator uses the existing PayFac
+merchant/application path (with master IDs) plus /commission-destination
+(GET, POST), /commission-destination/review and /commission-destination/suspend
+(POST). Proposal requires account_reference (a nonzero synthetic UUID) and
+confirm_synthetic_only=true. A company funding or settlement reference cannot
+be reused as the master reference, in either registration order. A staged
+sandbox collection role and current credential version are required for review.
+A reviewed destination can appear in the existing Phase 4A preview, but never
+authorizes bank execution. Pending, suspended or stale destinations do not
+appear in new previews. Rotation is not supported in this slice.
+
+After freezing the Phase 4A fee preview, a platform administrator may submit
+POST /admin/iveri/payfac/merchants/{merchant_id}/applications/{application_id}/installments/{installment_id}/split-reconciliation
+with confirm_synthetic_only=true, report_reference (unique synthetic UUID),
+company_reference, commission_reference, merchant_sub_id, and exact LSL
+gross_minor, provider_cost_minor, company_bank_minor, platform_bank_minor.
+Reports cannot create or alter a fee quote. All amounts and destinations must
+match the current reviewed route and frozen candidate split; mismatch rejects
+without creating evidence. One report reference globally and one record per
+installment prevent duplicates; exact current repeats are idempotent. GET on
+the same path preserves historical evidence after route/destination suspension
+or credential revocation for an active scoped test application.
+
+These are matched synthetic reports only, NOT authenticated bank receipts.
+No actual settlement can be verified, and no funds, invoice, ledger or
+revenue posting is created. The existing separate-invoice default and
+provider-direct settlement remain unchanged. A bank-approved split report
+format and real account verification are separate integration work.

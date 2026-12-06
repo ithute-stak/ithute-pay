@@ -1,5 +1,5 @@
 """Isolated, non-executable PayFac onboarding rehearsal records."""
-from sqlalchemy import CheckConstraint, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from database.base import Base, TimestampMixin
 
@@ -97,4 +97,53 @@ class IVeriPayfacLoanBinding(Base, TimestampMixin):
         UniqueConstraint("snapshot_id", name="uq_payfac_loan_snapshot"),
         UniqueConstraint("route_installment_id", name="uq_payfac_loan_route"),
         CheckConstraint("reserved_from_version BETWEEN 0 AND 2147483646", name="ck_payfac_loan_version"),
+    )
+
+
+class IVeriPayfacCommissionDestination(Base, TimestampMixin):
+    """One immutable synthetic master destination; review is not bank verification."""
+    __tablename__ = "iveri_payfac_commission_destinations"
+    master_application_id: Mapped[str] = mapped_column(String(36),
+        ForeignKey("applications.id", ondelete="RESTRICT"), primary_key=True)
+    singleton_key: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    master_profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    account_reference: Mapped[str] = mapped_column(String(36), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    proposed_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    reviewed_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    __table_args__ = (
+        UniqueConstraint("singleton_key", name="uq_payfac_commission_singleton"),
+        UniqueConstraint("account_reference", name="uq_payfac_commission_ref"),
+        CheckConstraint("singleton_key = 1 AND master_profile_version > 0", name="ck_payfac_commission_scope"),
+        CheckConstraint("(state = 'pending' AND reviewed_by IS NULL) OR "
+                        "(state IN ('reviewed','suspended') AND reviewed_by IS NOT NULL "
+                        "AND proposed_by <> reviewed_by)", name="ck_payfac_commission_review"),
+    )
+
+
+class IVeriPayfacSplitEvidence(Base, TimestampMixin):
+    """One matched synthetic report per installment; never a bank receipt or posting."""
+    __tablename__ = "iveri_payfac_split_evidence"
+    installment_id: Mapped[str] = mapped_column(String(36),
+        ForeignKey("iveri_payfac_installment_routes.installment_id", ondelete="RESTRICT"), primary_key=True)
+    fee_installment_id: Mapped[str] = mapped_column(String(36),
+        ForeignKey("card_installment_fee_snapshots.installment_id", ondelete="RESTRICT"), nullable=False)
+    master_application_id: Mapped[str] = mapped_column(String(36),
+        ForeignKey("iveri_payfac_commission_destinations.master_application_id", ondelete="RESTRICT"), nullable=False)
+    report_reference: Mapped[str] = mapped_column(String(36), nullable=False)
+    company_reference: Mapped[str] = mapped_column(String(36), nullable=False)
+    commission_reference: Mapped[str] = mapped_column(String(36), nullable=False)
+    gross_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    provider_cost_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    company_bank_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    platform_bank_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    reported_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    __table_args__ = (
+        UniqueConstraint("report_reference", name="uq_payfac_split_report"),
+        CheckConstraint("installment_id = fee_installment_id AND company_reference <> commission_reference",
+                        name="ck_payfac_split_scope"),
+        CheckConstraint("gross_minor BETWEEN 1 AND 9999999999 AND provider_cost_minor >= 0 AND "
+                        "company_bank_minor >= 0 AND platform_bank_minor >= 0 AND "
+                        "gross_minor = provider_cost_minor + company_bank_minor + platform_bank_minor",
+                        name="ck_payfac_split_amounts"),
     )

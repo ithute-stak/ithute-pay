@@ -3,6 +3,7 @@ from database.models import CardInstallment, CollectionDraft
 from database.models.iveri_payfac import IVeriPayfacInstallmentRoute
 from .card_installment_fees import freeze_installment_fee
 from .payfac_routing import resolve_recurring_route
+from .payfac_commission import reviewed_reference
 
 
 def settlement_alternatives(gross, cost, commission):
@@ -62,7 +63,8 @@ def preview_installment_settlement(db, *, merchant_id, application_id, installme
             "settlement_model": "provider_direct",
             "company_settlement_reference": profile.settlement_reference,
             "commission_destination_role": "platform_master",
-            "commission_account_reference": None,
+            "commission_account_reference": reviewed_reference(db, application_id=evidence.initial_application_id,
+                profile_version=evidence.initial_profile_version),
             "operation": fee.operation, "gross_minor": fee.principal_minor,
             "provider_cost_minor": fee.provider_cost_minor,
             "commission_minor": fee.commission_minor, "commission_rate": fee.rate,

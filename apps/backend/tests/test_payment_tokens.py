@@ -478,6 +478,58 @@ def test_payfac_due_reservations_keep_company_identity(monkeypatch, tmp_path):
         with pytest.raises(ValueError):
             preview_installment_settlement(db, **scopes[0], installment_id=ids[1][0], provider_cost_minor=30)
         assert db.scalar(select(func.count()).select_from(CardInstallmentFeeSnapshot)) == 2
+        from services.payfac_commission import propose_destination, review_destination, suspend_destination
+        from services.payfac_split_reconciliation import reconcile_split_fixture, get_split_evidence
+        from database.models.iveri_payfac import IVeriPayfacSplitEvidence
+        master_scope = dict(merchant_id=master.id,application_id=initial.id)
+        commission_reference = str(uuid4())
+        propose_destination(db,**master_scope,account_reference=commission_reference,actor_id=proposer)
+        reports = []
+        for scope, pair, preview in zip(scopes,ids,previews):
+            report = dict(**scope,installment_id=pair[0],report_reference=str(uuid4()),
+                company_reference=preview["company_settlement_reference"],commission_reference=commission_reference,
+                merchant_sub_id=preview["merchant_sub_id"],gross_minor=1000,provider_cost_minor=30,
+                company_bank_minor=preview["candidate_direct_split"]["company_bank_minor"],
+                platform_bank_minor=preview["commission_minor"],actor_id=reviewer)
+            reports.append(report)
+            with pytest.raises(ValueError):
+                reconcile_split_fixture(db,**report)
+        assert db.scalar(select(func.count()).select_from(IVeriPayfacSplitEvidence)) == 0
+        with pytest.raises(ValueError):
+            review_destination(db,**master_scope,actor_id=proposer)
+        review_destination(db,**master_scope,actor_id=reviewer)
+        for report in reports:
+            preview = preview_installment_settlement(db,merchant_id=report["merchant_id"],
+                application_id=report["application_id"],installment_id=report["installment_id"],provider_cost_minor=30)
+            assert preview["commission_account_reference"] == commission_reference
+        for delta in ({"company_reference":reports[1]["company_reference"]},
+                {"commission_reference":str(uuid4())},{"merchant_sub_id":"TEST-BETA"},
+                {"company_bank_minor":950,"platform_bank_minor":20},
+                {"provider_cost_minor":31,"company_bank_minor":959},
+                {"gross_minor":1001}):
+            with pytest.raises(ValueError):
+                reconcile_split_fixture(db,**{**reports[0],**delta})
+        first, created = reconcile_split_fixture(db,**reports[0])
+        assert created and first["state"] == "synthetic_match"
+        assert first["separate_commission_minor"] == 0
+        assert not any(first[k] for k in ("settlement_verified","split_approved","invoice_authorized",
+            "posting_enabled","execution_authorized"))
+        assert reconcile_split_fixture(db,**reports[0]) == (first,False)
+        with pytest.raises(ValueError):
+            reconcile_split_fixture(db,**{**reports[0],"report_reference":str(uuid4())})
+        with pytest.raises(ValueError):
+            reconcile_split_fixture(db,**{**reports[1],"report_reference":reports[0]["report_reference"]})
+        second, created = reconcile_split_fixture(db,**reports[1])
+        assert created and second["platform_bank_minor"] == 25
+        with pytest.raises(ValueError):
+            get_split_evidence(db,**scopes[0],installment_id=ids[1][0])
+        suspend_destination(db,**master_scope)
+        with pytest.raises(ValueError):
+            reconcile_split_fixture(db,**reports[0])
+        assert preview_installment_settlement(db,**scopes[0],installment_id=ids[0][0],
+            provider_cost_minor=30)["commission_account_reference"] is None
+        assert get_split_evidence(db,**scopes[0],installment_id=ids[0][0]) == first
+        assert db.scalar(select(func.count()).select_from(IVeriPayfacSplitEvidence)) == 2
         db.get(IVeriPayfacProfile,apps[0].id).state="suspended"
         db.flush()
         with pytest.raises(ValueError):
@@ -501,4 +553,6 @@ def test_payfac_due_reservations_keep_company_identity(monkeypatch, tmp_path):
     with Session(engine) as db:
         assert db.get(IVeriPayfacInstallmentRoute,ids[0][0]).sub_id=="TEST-ALPHA"
         assert db.get(IVeriPayfacInstallmentRoute,ids[1][0]).sub_id=="TEST-BETA"
+        assert get_split_evidence(db,**scopes[0],installment_id=ids[0][0]) == first
+        assert get_split_evidence(db,**scopes[1],installment_id=ids[1][0]) == second
     engine.dispose()
