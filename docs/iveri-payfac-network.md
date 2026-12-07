@@ -84,8 +84,8 @@ credential store is used. Under the existing company path:
 One shared recurring master application is supported; each company needs a
 separately reviewed mapping. Existing company rows and initial previews remain
 unchanged. A suspended company or a revoked/changed credential blocks recurring
-previews. Mappings are immutable in this slice; renewal and scheduler integration
-remain separate follow-up work. No network calls, real token processing, or
+previews. Phase 7G adds controlled renewal of the same recurring role;
+actual scheduler integration remains separate follow-up work. No network calls, real token processing, or
 financial execution are enabled.
 
 
@@ -729,12 +729,37 @@ intact, on SQLite and migrated PostgreSQL.
 | Developer integration | Scoped test proposal/status/events and offline fixtures | Production scopes, verified results and authenticated delivery; LoanHub integration after certification |
 | Acceptance | Existing offline regression and migrated PostgreSQL journey | Bank-authorized sandbox/UAT, operational release approvals and deployment verification |
 
-Immutable reviewed company, recurring mapping and commission destination
-records intentionally cannot be overwritten after credential changes. Versioned
-renewal is a real remaining internal lifecycle feature: preserve historical
+Reviewed company and commission destination records intentionally cannot be
+overwritten after credential changes. Recurring mapping renewal is now supported
+for the same role (Phase 7G); company and commission renewal remain outstanding.
+All renewal workflows must: preserve historical
 route/fee/instruction evidence, require independent review of the next revision,
 and never reactivate an old frozen instruction or treat rotation as bank
 verification. Actual bank onboarding and financial execution must remain
 disabled until approved capabilities and evidence exist. This audit is an
 engineering inventory, not regulatory or bank certification or authorization
 to deploy.
+
+
+## Recurring credential renewal (Phase 7G)
+
+After staging a higher recurring credential version on the same registered
+master application, the old route fails closed. A platform administrator can
+POST `/recurring-mapping/renew` with
+`expected_previous_version` and `expected_recurring_profile_version`.
+The caller cannot change the recurring application, submerchant or account
+references. Renewal records the superseded proposal/review actors and original
+timestamps in a separate history table; the current mapping returns to pending.
+An independent administrator must POST `/recurring-mapping/review` with the
+exact new `expected_recurring_profile_version`. Existing first-time mapping
+review remains compatible with the no-body request.
+
+GET `/recurring-mapping/history` provides tenant-scoped, paginated administrator
+history (optional `before_version`, `limit` 1–100). No provider secrets are
+returned. Prior installment, hold, fee and split records remain unchanged;
+existing immutably routed reservations cannot be reinterpreted as using the
+new credentials. Reviewed new routes remain sandbox-only. Suspended or expired
+company contracts, stale credentials and self-review fail closed. This covers
+recurring role version renewal only; initial master profile, company profile,
+beneficiary and commission destination renewal and bank authorization remain
+separate work.
