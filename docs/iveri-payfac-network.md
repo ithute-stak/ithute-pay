@@ -525,3 +525,58 @@ These events use the existing Events table; no migration, scheduled financial
 task, or bank communication is introduced. Real outbound notification
 delivery, approved endpoint configuration and bank certification remain
 separate future work. No LoanHub code is changed.
+
+
+## Phase 6C2 — Developer credentials and sandbox integration toolkit
+
+The PayFac companies workspace now has a **Developer integration** tab.
+Select and load the active test company's profile, then load credentials.
+Only platform administrators may issue, rotate or revoke dedicated PayFac
+credentials using these endpoints:
+
+| Method | Path (relative to the selected /admin/iveri/payfac/merchants/{merchant_id}/applications/{application_id}) |
+|---|---|
+| GET | /developer-credentials |
+| POST | /developer-credentials |
+| POST | /developer-credentials/{key_id}/rotate |
+| POST | /developer-credentials/{key_id}/revoke |
+
+Issuance accepts a label, exactly one scope (`payments:disbursements:test`
+or `payments:disbursements:submit:test`), and validity_days (1–90, default
+30). Rotation replaces a nonexpired, nonrevoked key atomically, preserving
+its scope and label with a 30-day lifetime. Only current independently
+reviewed profiles with staged master configuration and any required
+eligible tenant contract can issue or rotate. Suspended or stale
+company profiles may still list and revoke their existing scoped keys
+while their application is active. No unrelated keys can be modified.
+Secret material is hashed at rest and returned once; list responses
+contain only masked metadata. Successful lifecycle actions are audited.
+No new application is activated. Existing generic admin and tenant
+credential APIs retain their existing behavior; the tenant owner/developer
+portal now exposes both exclusive PayFac scopes for inactive test issuance.
+
+### Run the developer smoke utility
+
+From apps/backend, set IPB_PAYFAC_READ_KEY and (only for the optional
+proposal flow) IPB_PAYFAC_SUBMIT_KEY in the integrating server's secure
+environment. Never put secrets on the command line, in browser code or
+in source control. Use an explicitly chosen isolated sandbox origin:
+
+```bash
+python scripts/payfac_developer_smoke.py --base-url http://127.0.0.1:8001
+# Optional: create distinct new pending synthetic fixtures
+python scripts/payfac_developer_smoke.py --base-url http://127.0.0.1:8001 --submit-synthetic-fixtures
+```
+
+The utility uses the same HMAC request canonicalization as IthutePay:
+timestamp, nonce, uppercase HTTP method, URL path (no query), and hex
+SHA-256 of the exact body, separated by newlines. Sign with the relevant
+test API key. It sends fresh nonces, never follows redirects, and never
+prints credentials or raw responses. HTTPS is required except for
+loopback development. Read-only mode checks scoped event history and
+verifies its newest offline webhook fixture if available. Explicit
+proposal mode generates nonzero synthetic UUIDs, submits both records,
+and verifies pending readiness. Review remains manual and independent.
+The utility does not create real bank accounts or trigger financial
+execution. The offline fixture verifier uses only the public fixture
+secret; it is unsuitable for production webhook authentication.

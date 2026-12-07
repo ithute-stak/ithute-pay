@@ -837,6 +837,10 @@ def test_payfac_developer_submission_requires_independent_review(monkeypatch):
             (str(integer_timestamp)+"."+fixture["body"]).encode(),hashlib.sha256).hexdigest()
         assert hmac.compare_digest(digest,"v1="+expected)
         assert fixture["headers"]["X-IPB-Event-ID"]==paginated[0]["id"]
+        from scripts.payfac_developer_smoke import verify_preview
+        assert verify_preview(fixture)==paginated[0]
+        with pytest.raises(ValueError):
+            verify_preview({**fixture,"body":fixture["body"]+" "})
         for i in (12,13):
             assert client.get(preview_url,headers=headers[i]).status_code==404
         assert client.get(preview_url,headers=headers[0]).status_code==403
@@ -894,4 +898,130 @@ def test_payfac_developer_submission_requires_independent_review(monkeypatch):
         for a in audits:
             assert a.actor_id==kid
             assert a.metadata_json=={"application_id":aid,"state":"pending","source":"developer_rehearsal","execution_authorized":False}
+    engine.dispose()
+
+
+def test_payfac_admin_developer_credential_lifecycle(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from core.security import create_access_token
+    from database.models import ApiKey, AuditLog, User, TenantMerchantContract
+    from services.security_service import sha256_text
+    from services import payfac_developer_credentials as creds
+    from scripts.payfac_developer_smoke import signed_headers, sandbox_origin
+    import httpx
+
+    monkeypatch.setattr(settings, "DATA_ENCRYPTION_KEY", "synthetic-test-encryption-key-only-12345")
+    monkeypatch.setattr(settings, "ITHUTE_AUTH_ENABLED", False)
+    monkeypatch.setattr(settings, "API_SIGNATURE_REQUIRED_BY_DEFAULT", True)
+    monkeypatch.setattr(settings, "REDIS_URL", "")
+    def no_network(*args, **kwargs):
+        raise AssertionError("Credential management cannot access a provider")
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", no_network)
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread":False})
+    Base.metadata.create_all(engine)
+    proposer, reviewer, operator = [str(uuid4()) for _ in range(3)]
+    with Session(engine) as db:
+        master, alpha, beta = [Merchant(name=n, slug="keys-"+n.lower()) for n in ("Master","Alpha","Beta")]
+        db.add_all([master,alpha,beta]);db.flush()
+        master_app, app, other, live = [
+            Application(merchant_id=m.id,name=n,environment=e)
+            for m,n,e in ((master,"Master","test"),(alpha,"Alpha","test"),(beta,"Beta","test"),(alpha,"Live","live"))]
+        db.add_all([master_app,app,other,live]);db.flush()
+        contract=TenantMerchantContract(master_merchant_id=master.id,tenant_merchant_id=alpha.id,
+            status="approved",kyc_status="verified",custody_mode="own_shortcode")
+        db.add_all([contract,PlatformMerchantSettings(merchant_id=master.id,active=True)])
+        save_profile(db,merchant_id=master.id,application_id=master_app.id,environment="sandbox",
+            data=ProfileInput(expected_version=0,certificate_id=uuid4(),provider_application_id=uuid4(),
+                authentication="digest",digest_secret="synthetic-private-secret",products=["collections"]))
+        for a,suffix in ((app,"ALPHA"),(other,"BETA")):
+            db.add(IVeriPayfacProfile(application_id=a.id,master_application_id=master_app.id,
+                master_profile_version=1,sub_id="TEST-"+suffix,name="Synthetic "+suffix,city="Maseru",
+                region="Maseru",postal_code="100",address="Synthetic Street",category_code="5311",
+                settlement_reference=str(uuid4()),funding_reference=str(uuid4()),state="reviewed",
+                proposed_by=proposer,reviewed_by=reviewer))
+        db.add_all([User(id=reviewer,email="key-admin@example.invalid",password_hash="unused",role="platform_admin"),
+            User(id=operator,email="key-operator@example.invalid",password_hash="unused",role="developer")])
+        old=ApiKey(application_id=app.id,name="Unrelated",prefix="ipb_test_other",last4="xxxx",
+            secret_hash=sha256_text("unrelated"),scopes=["events:read"])
+        db.add(old);db.flush()
+        mid,aid,bid,baid,liveid,cid,unrelated=alpha.id,app.id,beta.id,other.id,live.id,contract.id,old.id
+        db.commit()
+
+    api=FastAPI();api.include_router(router,prefix="/api/v1")
+    def session():
+        with Session(engine) as db: yield db
+    api.dependency_overrides[get_db]=session
+    admin={"Authorization":"Bearer "+create_access_token(reviewer)}
+    dev={"Authorization":"Bearer "+create_access_token(operator)}
+    base=f"/api/v1/admin/iveri/payfac/merchants/{mid}/applications/{aid}/developer-credentials"
+    beta_base=f"/api/v1/admin/iveri/payfac/merchants/{bid}/applications/{baid}/developer-credentials"
+    read_scope,submit_scope="payments:disbursements:test","payments:disbursements:submit:test"
+    data={"name":"LoanHub read","scope":read_scope,"validity_days":7}
+    events="/api/v1/payments/payfac/events"
+    assert sandbox_origin("http://127.0.0.1:8001/")=="http://127.0.0.1:8001"
+    for bad in ("http://example.invalid","https://user:secret@example.invalid","https://example.invalid/path"):
+        with pytest.raises(ValueError): sandbox_origin(bad)
+    with TestClient(api) as client:
+        assert client.get(base).status_code==401
+        assert client.get(base,headers=dev).status_code==403
+        assert client.post(base,json=data,headers=dev).status_code==403
+        assert client.get(base,headers=admin).json()["credentials"]==[]
+        assert client.get(base.replace(aid,baid),headers=admin).status_code==404
+        assert client.post(base.replace(aid,liveid),json=data,headers=admin).status_code==404
+        for invalid in ({"scope":"*"},{"scope":"payments:collections:test"},{"validity_days":True},
+                        {"validity_days":91},{"scopes":[read_scope,submit_scope]},{"live_enabled":True}):
+            assert client.post(base,json={**data,**invalid},headers=admin).status_code==422
+        issued=client.post(base,json=data,headers=admin)
+        assert issued.status_code==201,issued.text
+        assert issued.headers["cache-control"]=="no-store"
+        result=issued.json();secret=result["secret"];key=result["credential"];key_id=key["id"]
+        assert result["merchant_id"]==mid and result["application_id"]==aid
+        assert result["environment"]=="test" and result["dispatch_enabled"] is False and result["live_enabled"] is False
+        assert key["scopes"]==[read_scope] and key["revoked"] is False
+        listed=client.get(base,headers=admin)
+        assert listed.json()["credentials"]==[key]
+        assert secret not in listed.text and "secret_hash" not in listed.text
+        with Session(engine) as db:
+            persisted=db.get(ApiKey,key_id)
+            assert persisted.secret_hash==sha256_text(secret)
+            assert persisted.expires_at.replace(tzinfo=timezone.utc)>datetime.now(timezone.utc)+timedelta(days=6)
+        assert client.get(events,headers=signed_headers(secret,"GET",events)).status_code==200
+        assert client.get(events,headers={"Authorization":"Bearer "+secret}).status_code==401
+        submit=client.post(base,json={"name":"LoanHub submit","scope":submit_scope},headers=admin)
+        assert submit.status_code==201,submit.text
+        submit_secret=submit.json()["secret"];submit_id=submit.json()["credential"]["id"]
+        assert client.get(events,headers=signed_headers(submit_secret,"GET",events)).status_code==403
+        assert client.post(beta_base+"/"+key_id+"/rotate",headers=admin).status_code==404
+        assert client.post(beta_base+"/"+key_id+"/revoke",headers=admin).status_code==404
+        assert client.post(base+"/"+unrelated+"/revoke",headers=admin).status_code==404
+        assert client.get(beta_base,headers=admin).json()["credentials"]==[]
+        rotated=client.post(base+"/"+key_id+"/rotate",headers=admin)
+        assert rotated.status_code==201,rotated.text
+        replacement=rotated.json();replacement_secret=replacement["secret"];replacement_id=replacement["credential"]["id"]
+        assert replacement["replaced_key_id"]==key_id and replacement["credential"]["scopes"]==[read_scope]
+        assert client.get(events,headers=signed_headers(secret,"GET",events)).status_code==401
+        assert client.get(events,headers=signed_headers(replacement_secret,"GET",events)).status_code==200
+        assert client.post(base+"/"+key_id+"/rotate",headers=admin).status_code==409
+        with Session(engine) as db:
+            db.get(TenantMerchantContract,cid).expires_at=datetime.now(timezone.utc)-timedelta(days=1);db.commit()
+        assert client.post(base,json=data,headers=admin).status_code==409
+        assert client.post(base+"/"+replacement_id+"/rotate",headers=admin).status_code==409
+        with Session(engine) as db:
+            db.get(TenantMerchantContract,cid).expires_at=None
+            db.get(IVeriPayfacProfile,aid).state="suspended";db.commit()
+        assert client.post(base,json=data,headers=admin).status_code==409
+        assert client.post(base+"/"+replacement_id+"/rotate",headers=admin).status_code==409
+        revoked=client.post(base+"/"+replacement_id+"/revoke",headers=admin)
+        assert revoked.status_code==200 and revoked.json()["credential"]["revoked"] is True
+        assert client.post(base+"/"+replacement_id+"/revoke",headers=admin).status_code==200
+        assert client.get(events,headers=signed_headers(replacement_secret,"GET",events)).status_code==401
+        assert client.post(base+"/"+submit_id+"/revoke",headers=admin).status_code==200
+        with Session(engine) as db:
+            rows=db.scalars(select(AuditLog).where(AuditLog.action.like("iveri.payfac.credential_%"))).all()
+            assert len(rows)==5
+            for audit in rows:
+                assert audit.actor_id==reviewer and audit.merchant_id==mid
+                assert secret not in str(audit.metadata_json) and replacement_secret not in str(audit.metadata_json)
+            assert db.scalar(select(func.count()).select_from(PaymentIntent))==0
+            assert db.scalar(select(func.count()).select_from(JournalEntry))==0
     engine.dispose()
