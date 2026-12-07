@@ -396,3 +396,159 @@ def test_payfac_settlement_rejects_invalid_allocation(values):
     with pytest.raises(ValueError):
         settlement_alternatives(*values)
 
+
+
+def test_payfac_developer_read_api_real_authentication(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from fastapi import Depends
+    from core.access_control import merchant_context
+    from database.models import ApiKey
+    from database.models.tenancy import TenantMerchantContract
+    from database.models.iveri_payfac import IVeriPayfacBeneficiary, IVeriPayfacDisbursement
+    from routers.tenant_credentials import _safe_scopes
+    from services.security_service import sha256_text
+    from services import payfac_beneficiary as beneficiary, payfac_disbursement as disbursement
+    import httpx
+
+    scope_name = "payments:disbursements:test"
+    assert _safe_scopes({scope_name})
+    assert not _safe_scopes({scope_name, "events:read"})
+    assert not _safe_scopes({scope_name, "*"})
+    monkeypatch.setattr(settings, "API_SIGNATURE_REQUIRED_BY_DEFAULT", False)
+    monkeypatch.setattr(settings, "DATA_ENCRYPTION_KEY", "synthetic-test-encryption-key-only-12345")
+    def no_network(*args, **kwargs):
+        raise AssertionError("Developer reads must never access a provider")
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", no_network)
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread":False})
+    Base.metadata.create_all(engine)
+    loan, borrower, account, funding, settlement, proposer, reviewer = [str(uuid4()) for _ in range(7)]
+    tokens = ["ipb_test_" + c * 40 for c in "abcdefg"] + ["ipb_live_" + "h" * 40]
+    with Session(engine) as db:
+        master, alpha, beta = [Merchant(name=n, slug="developer-"+n.lower()) for n in ("Master","Alpha","Beta")]
+        db.add_all([master, alpha, beta]); db.flush()
+        master_app = Application(merchant_id=master.id, name="Master test", environment="test")
+        app = Application(merchant_id=alpha.id, name="Alpha test", environment="test")
+        other_app = Application(merchant_id=alpha.id, name="Other alpha app", environment="test")
+        beta_app = Application(merchant_id=beta.id, name="Beta test", environment="test")
+        live = Application(merchant_id=alpha.id, name="Alpha live", environment="live")
+        db.add_all([master_app,app,other_app,beta_app,live]); db.flush()
+        contracts = [TenantMerchantContract(master_merchant_id=master.id,tenant_merchant_id=m.id,
+            status="approved",kyc_status="verified",custody_mode="own_shortcode") for m in (alpha,beta)]
+        db.add_all(contracts)
+        db.add(PlatformMerchantSettings(merchant_id=master.id, active=True))
+        save_profile(db, merchant_id=master.id, application_id=master_app.id, environment="sandbox",
+            data=ProfileInput(expected_version=0, certificate_id=uuid4(), provider_application_id=uuid4(),
+                authentication="digest", digest_secret="private-master-credential", products=["collections"]))
+        db.add(IVeriPayfacProfile(application_id=app.id,master_application_id=master_app.id,
+            master_profile_version=1,sub_id="TEST-ALPHA",name="Synthetic Alpha",city="Maseru",
+            region="Maseru",postal_code="100",address="Synthetic Street",category_code="5311",
+            settlement_reference=settlement,funding_reference=funding,state="reviewed",
+            proposed_by=proposer,reviewed_by=reviewer))
+        db.flush()
+        scope=dict(merchant_id=alpha.id,application_id=app.id)
+        disbursement.propose(db,**scope,loan_reference=loan,borrower_reference=borrower,
+            principal_minor=100025,commission_bps=200,provider_cost_minor=35,actor_id=proposer)
+        beneficiary.propose(db,**scope,borrower_reference=borrower,account_reference=account,actor_id=proposer)
+        key_specs = [(app,[scope_name]),(other_app,[scope_name]),(beta_app,[scope_name]),
+            (app,["payments:collections:test"]),(app,[]),(app,[scope_name,"*"]),
+            (live,[scope_name]),(app,[scope_name])]
+        keys = [ApiKey(application_id=a.id,prefix=t[:16],secret_hash=sha256_text(t),last4=t[-4:],scopes=scopes)
+                for (a,scopes),t in zip(key_specs,tokens)]
+        db.add_all(keys);db.flush()
+        kid,cid,aid,master_aid = keys[0].id,contracts[0].id,app.id,master_app.id
+        db.commit()
+
+    api=FastAPI()
+    api.include_router(router,prefix="/api/v1")
+    @api.post("/api/v1/payment-intents")
+    def forbidden_execution(ctx=Depends(merchant_context)):
+        raise AssertionError("Read-only credential reached an execution route")
+    @api.get("/api/v1/payments/collections")
+    def forbidden_collection(ctx=Depends(merchant_context)):
+        raise AssertionError("Read-only credential reached another scope")
+    # Probe method enforcement using a matching path with a disallowed verb.
+    @api.post("/api/v1/payments/payfac/disbursements/{reference}")
+    def forbidden_mutation(reference:str,ctx=Depends(merchant_context)):
+        raise AssertionError("Read-only credential reached a write route")
+    def session():
+        with Session(engine) as db:
+            yield db
+    api.dependency_overrides[get_db]=session
+    headers=[{"Authorization":"Bearer "+t} for t in tokens]
+    base="/api/v1/payments/payfac"
+    loan_url=base+"/disbursements/"+loan
+    beneficiary_url=base+"/beneficiaries/"+borrower
+    readiness_url=loan_url+"/readiness"
+    execution_flags=("bank_accounts_verified","provider_certified","dispatch_enabled",
+                     "posting_enabled","execution_authorized","live_enabled")
+    with TestClient(api) as client:
+        for url in (loan_url,beneficiary_url,readiness_url):
+            assert client.get(url).status_code==401
+            for i in (3,4,5,6,7):
+                assert client.get(url,headers=headers[i]).status_code==403
+            for i in (1,2):
+                r=client.get(url,headers=headers[i])
+                assert r.status_code==404,r.text
+                assert r.json()=={"detail":"Scoped synthetic record unavailable"}
+            response=client.get(url,headers=headers[0])
+            assert response.status_code==200,response.text
+            assert response.headers["cache-control"]=="no-store"
+            assert response.json()["application_id"]==aid
+            assert all(response.json()[k] is False for k in execution_flags)
+            for secret in (account,funding,settlement,master_aid,proposer,reviewer,
+                           "private-master-credential","master_application_id","funding_reference",
+                           "account_reference","CertificateID","TEST-ALPHA"):
+                assert secret not in response.text
+        instruction=client.get(loan_url,headers=headers[0]).json()
+        assert instruction["merchant_id"]==scope["merchant_id"]
+        assert instruction["loan_reference"]==loan and instruction["borrower_reference"]==borrower
+        assert (instruction["principal_minor"],instruction["borrower_credit_minor"],
+                instruction["commission_minor"],instruction["provider_cost_minor"],
+                instruction["lender_debit_minor"])==(100025,100025,2001,35,102061)
+        assert instruction["state"]=="pending"
+        assert client.get(beneficiary_url,headers=headers[0]).json()["state"]=="pending"
+        assert client.get(readiness_url,headers=headers[0]).json()["readiness_reason"]=="instruction_not_reviewed"
+        assert client.get(base+"/disbursements/"+str(uuid4()),headers=headers[0]).status_code==404
+        assert client.get(base+"/disbursements/00000000-0000-0000-0000-000000000000",headers=headers[0]).status_code==404
+        assert client.post(loan_url,headers=headers[0],json={}).status_code==403
+        assert client.post("/api/v1/payment-intents",headers=headers[0],json={}).status_code==403
+        assert client.get("/api/v1/payments/collections",headers=headers[0]).status_code==403
+        with Session(engine) as db:
+            disbursement.review(db,**scope,loan_reference=loan,actor_id=reviewer);db.commit()
+        assert client.get(readiness_url,headers=headers[0]).json()["readiness_reason"]=="beneficiary_not_reviewed"
+        with Session(engine) as db:
+            beneficiary.review(db,**scope,borrower_reference=borrower,actor_id=reviewer);db.commit()
+        ready=client.get(readiness_url,headers=headers[0])
+        assert ready.status_code==200,ready.text
+        assert ready.json()["rehearsal_ready"] is True and ready.json()["readiness_reason"]=="synthetic_match"
+        assert ready.json()["beneficiary_verified"] is False
+        assert all(ready.json()[k] is False for k in (*execution_flags,"funds_verified","bank_disbursement_approved"))
+        assert account not in ready.text and "beneficiary_account_reference" not in ready.text
+        with Session(engine) as db:
+            beneficiary.suspend(db,**scope,borrower_reference=borrower,actor_id=reviewer);db.commit()
+        assert client.get(beneficiary_url,headers=headers[0]).json()["state"]=="suspended"
+        blocked=client.get(readiness_url,headers=headers[0]).json()
+        assert not blocked["rehearsal_ready"] and blocked["readiness_reason"]=="beneficiary_not_reviewed"
+        with Session(engine) as db:
+            db.get(IVeriPayfacProfile,aid).state="suspended";db.commit()
+        assert client.get(loan_url,headers=headers[0]).json()["state"]=="reviewed"
+        assert client.get(readiness_url,headers=headers[0]).json()["readiness_reason"]=="route_unavailable"
+        with Session(engine) as db:
+            assert db.scalar(select(func.count()).select_from(IVeriPayfacDisbursement))==1
+            assert db.scalar(select(func.count()).select_from(IVeriPayfacBeneficiary))==1
+            assert db.scalar(select(func.count()).select_from(PaymentIntent))==0
+            assert db.scalar(select(func.count()).select_from(JournalEntry))==0
+            db.get(TenantMerchantContract,cid).expires_at=datetime.now(timezone.utc)-timedelta(days=1)
+            db.commit()
+        assert client.get(loan_url,headers=headers[0]).status_code==403
+        with Session(engine) as db:
+            db.get(TenantMerchantContract,cid).expires_at=None
+            db.get(ApiKey,kid).expires_at=datetime.now(timezone.utc)-timedelta(days=1)
+            db.commit()
+        assert client.get(loan_url,headers=headers[0]).status_code==401
+        with Session(engine) as db:
+            db.get(ApiKey,kid).expires_at=None
+            db.get(ApiKey,kid).revoked_at=datetime.now(timezone.utc)
+            db.commit()
+        assert client.get(loan_url,headers=headers[0]).status_code==401
+    engine.dispose()

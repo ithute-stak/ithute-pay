@@ -14,6 +14,7 @@ from database.session import get_db
 from providers.iveri.contracts import test_envelope
 from providers.iveri.payfac import attach_submerchant, FIELDS
 from services import payfac_routing as routing
+from core.access_control import MerchantContext, merchant_context
 from routers.collections import CollectionRoute
 from routers.merchant_network_admin import _network_admin
 from services.audit import write_audit
@@ -512,3 +513,82 @@ def disbursement_readiness(merchant_id: UUID, application_id: UUID, loan_referen
             application_id=str(application_id), loan_reference=str(loan_reference)))
     except (ValueError, IntegrityError):
         raise HTTPException(404, "Scoped synthetic loan instruction unavailable") from None
+
+
+# Developer-facing status endpoints. Credentials determine both merchant and
+# application; no caller-selected tenant, master, bank references or review.
+DEVELOPER_PATH = "/payments/payfac"
+DISBURSEMENT_READ_SCOPE = "payments:disbursements:test"
+
+
+def _developer_context(ctx: MerchantContext = Depends(merchant_context)):
+    if (set(ctx.api_key.scopes or []) != {DISBURSEMENT_READ_SCOPE}
+            or ctx.application.environment != "test"
+            or not ctx.api_key.prefix.startswith("ipb_test_")):
+        raise HTTPException(403, "Dedicated test disbursement permission required",
+                            headers={"Cache-Control": "no-store"})
+    return ctx
+
+
+def _developer_scope(ctx):
+    return dict(merchant_id=str(ctx.merchant.id), application_id=str(ctx.application.id))
+
+
+def _developer_unavailable():
+    # Identical response for missing, invalid or inaccessible scoped records.
+    return HTTPException(404, "Scoped synthetic record unavailable",
+                         headers={"Cache-Control": "no-store"})
+
+
+def _developer_disbursement(data):
+    # Deliberate allowlist: never serialize provider configuration, funding or
+    # settlement references, beneficiary account UUIDs or administrator IDs.
+    return {key: data[key] for key in (
+        "merchant_id", "application_id", "loan_reference", "borrower_reference",
+        "principal_minor", "borrower_credit_minor", "commission_bps",
+        "commission_minor", "provider_cost_minor", "lender_debit_minor",
+        "currency", "state", "funds_flow", "commission_model", "source",
+        "bank_accounts_verified", "funds_verified", "provider_certified",
+        "bank_disbursement_approved", "dispatch_enabled", "posting_enabled",
+        "execution_authorized", "live_enabled")}
+
+
+@router.get(DEVELOPER_PATH + "/disbursements/{loan_reference}")
+def developer_disbursement(loan_reference: UUID, db: Session = Depends(get_db),
+                           ctx: MerchantContext = Depends(_developer_context)):
+    from services import payfac_disbursement as disbursement
+    try:
+        row = disbursement.retrieve(db, **_developer_scope(ctx), loan_reference=str(loan_reference))
+        return _response(_developer_disbursement(disbursement.payload(row)))
+    except (ValueError, IntegrityError):
+        raise _developer_unavailable() from None
+
+
+@router.get(DEVELOPER_PATH + "/disbursements/{loan_reference}/readiness")
+def developer_disbursement_readiness(loan_reference: UUID, db: Session = Depends(get_db),
+                                     ctx: MerchantContext = Depends(_developer_context)):
+    from services import payfac_beneficiary as beneficiary
+    try:
+        data = beneficiary.readiness(db, **_developer_scope(ctx), loan_reference=str(loan_reference))
+        result = _developer_disbursement(data)
+        result.update(rehearsal_ready=data["rehearsal_ready"],
+                      readiness_reason=data["readiness_reason"],
+                      beneficiary_verified=False)
+        return _response(result)
+    except (ValueError, IntegrityError):
+        raise _developer_unavailable() from None
+
+
+@router.get(DEVELOPER_PATH + "/beneficiaries/{borrower_reference}")
+def developer_beneficiary(borrower_reference: UUID, db: Session = Depends(get_db),
+                          ctx: MerchantContext = Depends(_developer_context)):
+    from services import payfac_beneficiary as beneficiary
+    try:
+        data = beneficiary.payload(beneficiary.retrieve(
+            db, **_developer_scope(ctx), borrower_reference=str(borrower_reference)))
+        return _response({key: data[key] for key in (
+            "application_id", "borrower_reference", "state", "source",
+            "bank_accounts_verified", "beneficiary_verified", "provider_certified",
+            "dispatch_enabled", "posting_enabled", "execution_authorized", "live_enabled")})
+    except (ValueError, IntegrityError):
+        raise _developer_unavailable() from None
