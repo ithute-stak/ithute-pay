@@ -696,3 +696,45 @@ Provider HTTP calls and Python socket access remain denied; the only intended
 database service is the disposable local PostgreSQL instance. No credentials,
 provider certification, actual money movement or production activation are
 implied by this test. This is not a substitute for authorized bank UAT.
+
+## Phase 7F — final internal readiness audit and contract enforcement
+
+Audit of the Phase 7E baseline found a gap: existing API-key authorization
+checked tenant contracts, but administrator/internal PayFac master resolution
+did not revalidate the contract. Current route resolution now checks any
+enrolled company's contract against the registered master, approved status,
+verified KYC, own-shortcode custody policy and effective/expiry dates.
+The contract is locked through the caller's transaction. This applies to
+initial and recurring preview, reservation, settlement preview, disbursement
+and beneficiary preparation/review and new credential issuance. Historical
+administrator reads and suspension/revocation remain available. Existing
+standalone test applications without a tenant contract retain their local
+rehearsal behavior; absence of a contract never counts as external approval.
+No change to generic card/M-PESA paths or LoanHub.
+
+The integrated two-company acceptance test now exercises pending, unverified,
+wrong custody, future, expired, mismatched master and suspended contracts
+while the company's original profile remains reviewed. It rejects new route
+operations and keeps historical records and all disabled execution flags
+intact, on SQLite and migrated PostgreSQL.
+
+### Readiness boundaries and remaining implementation
+
+| Capability | Local implementation | Outstanding before live use |
+|---|---|---|
+| Master and submerchant configuration | Sandbox profile, review, destinations, routing snapshots | Bank-approved identifiers, onboarding and account ownership; versioned profile renewal/reconfiguration |
+| Tokenization, installments, recurring, partial and batch | Existing engines and synthetic PayFac reservations | Verified master-bound token/mandate enrollment and approved retry/product rules; actual automated PayFac dispatch and outcome processing |
+| Direct settlement and commission | Model A default, separate commission preview; candidate split matching | Actual bank statement/report format, authenticated reconciliation and approved commission arrangement; financial posting |
+| Disbursement | Synthetic proposals, independent beneficiary review and readiness | Approved outbound rail, funding/balance and beneficiary verification, commercial terms, execution/idempotency/outcome processing |
+| Developer integration | Scoped test proposal/status/events and offline fixtures | Production scopes, verified results and authenticated delivery; LoanHub integration after certification |
+| Acceptance | Existing offline regression and migrated PostgreSQL journey | Bank-authorized sandbox/UAT, operational release approvals and deployment verification |
+
+Immutable reviewed company, recurring mapping and commission destination
+records intentionally cannot be overwritten after credential changes. Versioned
+renewal is a real remaining internal lifecycle feature: preserve historical
+route/fee/instruction evidence, require independent review of the next revision,
+and never reactivate an old frozen instruction or treat rotation as bank
+verification. Actual bank onboarding and financial execution must remain
+disabled until approved capabilities and evidence exist. This audit is an
+engineering inventory, not regulatory or bank certification or authorization
+to deploy.

@@ -31,7 +31,7 @@ from database.models import (
     IVeriPayfacInstallmentRoute, IVeriPayfacLoanBinding, IVeriPayfacProfile,
     IVeriPayfacSplitEvidence, IVeriSyntheticInvoice, JournalEntry, JournalLine,
     LedgerEntry, Merchant, PaymentIntent, PaymentToken, Payout,
-    PlatformMerchantSettings, ProviderConfiguration, ProviderOperation,
+    PlatformMerchantSettings, TenantMerchantContract, ProviderConfiguration, ProviderOperation,
     ProviderTransaction, Settlement, SettlementInstruction, Transfer, User,
     WebhookDelivery, WebhookEndpoint,
 )
@@ -464,8 +464,54 @@ def test_multi_company_payfac_loan_journey(isolated_payfac):
     expired = expect(client.get(beta_cert_path, headers=reviewed_by))
     assert expired["unexpired_test_credentials"][SUBMIT_SCOPE] == 0
     assert expired["historical_evidence"] == beta["certification"]["historical_evidence"]
+    beta_base = admin_path(beta["mid"], beta["aid"])
+    beta_loan = beta_base + "/disbursements/" + shared_loan
+    beta_beneficiary = beta_base + "/beneficiaries/" + beta["borrower"]
+    def assert_contract_blocks_current_routes():
+        expect(client.get(beta_base + "/route-preview", headers=reviewed_by), 409)
+        expect(client.get(beta_base + "/recurring-mapping/route-preview", headers=reviewed_by), 409)
+        readiness = expect(client.get(beta_loan + "/readiness", headers=reviewed_by))
+        assert not readiness["rehearsal_ready"]
+        inert(readiness)
+        expect(client.post(beta_base + "/installments/" + beta["installment"] + "/settlement-preview",
+                           headers=reviewed_by, json={**CONFIRM, "provider_cost_minor": 30}), 409)
+        expect(client.post(beta_base + "/beneficiaries/" + str(uuid4()), headers=reviewed_by,
+                           json={**CONFIRM, "account_reference": str(uuid4())}), 409)
+        # Historical administrator evidence is still accessible.
+        assert expect(client.get(beta_loan, headers=reviewed_by))["state"] == "reviewed"
+        assert expect(client.get(beta_beneficiary, headers=reviewed_by))["state"] == "reviewed"
+        blocked = expect(client.get(beta_cert_path, headers=reviewed_by))
+        assert blocked["checks"]["tenant_contract"] == "blocked"
+        assert blocked["checks"]["recurring_mapping"] == "blocked"
+        assert blocked["historical_evidence"] == beta["certification"]["historical_evidence"]
+        inert(blocked)
+
+    # Exercise every existing-contract eligibility condition without changing
+    # the company profile or its historical evidence.
+    for field, invalid in (
+        ("status", "pending"), ("kyc_status", "pending"), ("custody_mode", "master_shortcode"),
+        ("effective_at", datetime.now(timezone.utc) + timedelta(days=1)),
+        ("expires_at", datetime.now(timezone.utc) - timedelta(days=1)),
+        ("master_merchant_id", alpha["mid"]),
+    ):
+        with Session(engine) as db:
+            contract = db.scalar(select(TenantMerchantContract).where(
+                TenantMerchantContract.tenant_merchant_id == beta["mid"]))
+            previous = getattr(contract, field)
+            setattr(contract, field, invalid)
+            db.commit()
+        assert_contract_blocks_current_routes()
+        with Session(engine) as db:
+            contract = db.scalar(select(TenantMerchantContract).where(
+                TenantMerchantContract.tenant_merchant_id == beta["mid"]))
+            setattr(contract, field, previous)
+            db.commit()
+        assert expect(client.get(beta_loan + "/readiness", headers=reviewed_by))["rehearsal_ready"]
+
     expect(client.post(NETWORK + "/tenants/" + beta["mid"] + "/suspend", headers=reviewed_by))
-    assert expect(client.get(beta_cert_path, headers=reviewed_by))["checks"]["tenant_contract"] == "blocked"
+    assert_contract_blocks_current_routes()
+    machine(client, beta["collection_key"], "GET", COLLECTIONS + "/payfac-recurring-route-preview", status=403)
+    machine(client, beta["read"], "GET", loan_url + "/readiness", status=403)
     master_profile = f"{API}/admin/iveri/merchants/{master_id}/applications/{initial_id}/environment-profiles/sandbox"
     expect(client.post(master_profile + "/revoke", headers=reviewed_by, json={"expected_version": 1}))
     stale = expect(client.get(beta_cert_path, headers=reviewed_by))
