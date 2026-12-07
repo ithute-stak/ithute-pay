@@ -1113,3 +1113,85 @@ test("PayFac developer credential tab issues distinct test scopes and hides secr
   await expect(panel).toHaveCount(0);
   expect(mutations).toBe(4);
 });
+
+
+test("PayFac certification readiness stays read only, scoped and fail closed",async({page})=>{
+  const master="11111111-1111-4111-8111-111111111111",alpha="22222222-2222-4222-8222-222222222222",beta="33333333-3333-4333-8333-333333333333";
+  const ma="44444444-4444-4444-8444-444444444444",aa="55555555-5555-4555-8555-555555555555",ba="66666666-6666-4666-8666-666666666666";
+  const flags={bank_accounts_verified:false,provider_certified:false,payment_verified:false,settlement_verified:false,split_approved:false,bank_disbursement_approved:false,execution_authorized:false,dispatch_enabled:false,posting_enabled:false,live_enabled:false};
+  const gates=[
+    "bank_approved_payfac_submerchant_onboarding","verified_company_settlement_and_funding_accounts",
+    "bank_approved_master_token_and_mandate_chain","authenticated_collection_outcomes_and_settlement_reports",
+    "bank_approved_commission_settlement_arrangement","bank_approved_disbursement_rail_and_beneficiary_verification",
+    "bank_certification_and_controlled_uat","production_activation_approval",
+  ];
+  const alphaPath="/admin/iveri/payfac/merchants/"+alpha+"/applications/"+aa+"/certification-readiness";
+  const betaPath="/admin/iveri/payfac/merchants/"+beta+"/applications/"+ba+"/certification-readiness";
+  const requests:string[]=[];
+  let fault:"none"|"wrong-scope"|"unsafe"|"missing-gate"|"malformed"|"unavailable"="none";
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname,method=route.request().method();
+    if(path.includes("/admin/iveri/payfac/"))requests.push(method+" "+path);
+    if(path.endsWith("/auth/me"))return route.fulfill({json:{id:"admin",full_name:"Administrator",email:"admin@example.invalid",role:"platform_super_admin",is_active:true}});
+    if(path.endsWith("/admin/merchant-network/master"))return route.fulfill({json:{merchant_id:master,active:true}});
+    if(path.endsWith("/admin/merchants"))return route.fulfill({json:[{id:master,name:"Master",status:"active"},{id:alpha,name:"Alpha",status:"active"},{id:beta,name:"Beta",status:"active"}]});
+    if(path.endsWith("/admin/applications"))return route.fulfill({json:[
+      {id:ma,merchant_id:master,name:"Master Test",environment:"test",status:"active"},
+      {id:aa,merchant_id:alpha,name:"Alpha Test",environment:"test",status:"active"},
+      {id:ba,merchant_id:beta,name:"Beta Test",environment:"test",status:"active"},
+      {id:"77777777-7777-4777-8777-777777777777",merchant_id:beta,name:"Beta Live",environment:"live",status:"active"}
+    ]});
+    if(path.endsWith(alphaPath)||path.endsWith(betaPath)){
+      expect(method).toBe("GET");
+      if(fault==="unavailable")return route.fulfill({status:403,json:{detail:"Forbidden"}});
+      const first=path.endsWith(alphaPath);
+      const source={
+        ...flags,schema_version:1,source:"internal_payfac_evidence_inventory",merchant_id:first?alpha:beta,
+        application_id:fault==="wrong-scope"?(first?ba:aa):first?aa:ba,environment:"test",settlement_model:"provider_direct",
+        release_decision:"no_go",checks:{tenant_contract:"local_reviewed",company_profile:first?"local_reviewed":"suspended",
+          initial_master_profile:"local_current",recurring_mapping:first?"local_current":"blocked",commission_destination:"local_reviewed",commercial_agreement:"not_recorded"},
+        unexpired_test_credentials:{"payments:collections:test":first?2:0,"payments:disbursements:test":1,"payments:disbursements:submit:test":0},
+        historical_evidence:{installment_routes:first?123:456,loan_bindings:1,fee_quotes:1,synthetic_split_reports:1,disbursement_proposals:2,reviewed_disbursements:1,beneficiaries:1,reviewed_beneficiaries:1,offline_events:4},
+        external_blockers:fault==="missing-gate"?gates.slice(0,-1):gates,
+      };
+      return route.fulfill({json:fault==="unsafe"?{...source,live_enabled:true}:fault==="malformed"?{...source,historical_evidence:{...source.historical_evidence,installment_routes:-1}}:source});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/dashboard/providers/iveri/payfac");
+  await page.getByRole("tab",{name:"Certification readiness"}).click();
+  await expect(page.getByRole("button",{name:"Load readiness inventory"})).toHaveCount(0);
+  await page.getByLabel("Lending company",{exact:true}).selectOption(alpha);
+  await page.getByLabel("Company test application").selectOption(aa);
+  const panel=page.getByRole("region",{name:"PayFac certification readiness"});
+  const load=panel.getByRole("button",{name:"Load readiness inventory"});
+  await expect(panel.getByText("NO GO · Production locked",{exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Load company profile"})).toHaveCount(0);
+  await load.click();
+  await expect(panel.getByRole("region",{name:"Historical sandbox evidence"}).getByText("123",{exact:true})).toBeVisible();
+  await expect(panel.getByRole("region",{name:"Outstanding external requirements"}).getByRole("listitem")).toHaveCount(8);
+  await expect(panel.getByText("Not recorded",{exact:true})).toBeVisible();
+  for(const failure of ["wrong-scope","unsafe","missing-gate","malformed","unavailable"] as const){
+    fault=failure;await load.click();
+    await expect(panel.getByRole("alert")).toBeVisible();
+    await expect(panel.getByRole("region",{name:"Historical sandbox evidence"})).toHaveCount(0);
+    await expect(panel.getByText("NO GO · Production locked",{exact:true})).toBeVisible();
+    fault="none";await load.click();
+    await expect(panel.getByText("123",{exact:true})).toBeVisible();
+  }
+  await page.getByLabel("Lending company",{exact:true}).selectOption(beta);
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByLabel("Company test application").locator("option")).toHaveText(["Choose test application","Beta Test"]);
+  await page.getByLabel("Company test application").selectOption(ba);
+  await expect(panel.getByText("123",{exact:true})).toHaveCount(0);
+  await load.click();
+  await expect(panel.getByText("456",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Suspended",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Blocked",{exact:true})).toBeVisible();
+  await page.getByRole("tab",{name:"Company onboarding"}).click();
+  await expect(panel).toHaveCount(0);
+  await page.getByRole("tab",{name:"Certification readiness"}).click();
+  await expect(panel.getByText("456",{exact:true})).toHaveCount(0);
+  await expect(panel.getByText("NO GO · Production locked",{exact:true})).toBeVisible();
+  expect(requests.every(r=>r.startsWith("GET ")&&(r.endsWith(alphaPath)||r.endsWith(betaPath)))).toBe(true);
+});

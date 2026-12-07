@@ -638,3 +638,18 @@ disbursement rail, bank certification/UAT and production approval. Local
 evidence cannot change those flags. No new database migration, provider call,
 financial posting or actual certification is performed. The dashboard can
 consume this inventory without exposing underlying references or credentials.
+
+
+## Phase 7C — certification readiness dashboard
+
+In **PayFac companies → Certification readiness**, select a lending company
+and its active test application, then load the readiness inventory. No profile
+needs to be loaded first, so missing setup can be inspected. The read-only view
+displays local checks, unexpired dedicated test-key counts, historical synthetic
+evidence counts and all eight external release gates. Historical counts and
+local review are not a certification score or a live authorization.
+
+The panel discards prior evidence on scope changes, refresh, or tab exit;
+rejects wrong-scope, malformed, unknown-schema or execution-enabled responses;
+and makes no mutation requests. Refresh after configuration changes. Production
+remains NO GO, with Model A as default.
