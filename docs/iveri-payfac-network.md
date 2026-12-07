@@ -566,7 +566,7 @@ in source control. Use an explicitly chosen isolated sandbox origin:
 ```bash
 python scripts/payfac_developer_smoke.py --base-url http://127.0.0.1:8001
 # Optional: create distinct new pending synthetic fixtures
-python scripts/payfac_developer_smoke.py --base-url http://127.0.0.1:8001 --submit-synthetic-fixtures
+python scripts/payfac_developer_smoke.py --base-url http://127.0.0.1:8001 --submit-synthetic-fixtures --expected-application "$PAYFAC_TEST_APPLICATION_ID"
 ```
 
 The utility uses the same HMAC request canonicalization as IthutePay:
@@ -574,7 +574,16 @@ timestamp, nonce, uppercase HTTP method, URL path (no query), and hex
 SHA-256 of the exact body, separated by newlines. Sign with the relevant
 test API key. It sends fresh nonces, never follows redirects, and never
 prints credentials or raw responses. HTTPS is required except for
-loopback development. Read-only mode checks scoped event history and
+loopback development. Both exclusive disbursement test credentials can call
+`GET /api/v1/payments/payfac/context` to identify their own authenticated
+merchant/application ID, exact permission, test environment and inert flags.
+The submission credential still cannot read loan, beneficiary or event records.
+The context endpoint is an identity check, not a routing-readiness or bank
+certification decision; it uses the ordinary authenticated tenant contract
+and key restrictions. The smoke utility checks both credential contexts before
+any proposal, requiring distinct keys, a matching company/application and
+an explicit expected application UUID copied from the isolated test dashboard.
+Read-only mode may optionally pin the expected application too. It checks scoped event history and
 verifies its newest offline webhook fixture if available. Explicit
 proposal mode generates nonzero synthetic UUIDs, submits both records,
 and verifies pending readiness. Review remains manual and independent.

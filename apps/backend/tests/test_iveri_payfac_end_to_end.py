@@ -296,6 +296,18 @@ def test_multi_company_payfac_loan_journey(isolated_payfac):
     for company in companies:
         base = admin_path(company["mid"], company["aid"])
         read, submit, collect = company["read"], company["submit"], company["collection_key"]
+        context_path = PAYFAC + "/context"
+        expect(client.get(context_path), 401)
+        for key, scope in ((read, READ_SCOPE), (submit, SUBMIT_SCOPE)):
+            identity = machine(client, key, "GET", context_path)
+            inert(identity)
+            assert identity == {
+                "merchant_id": company["mid"], "application_id": company["aid"],
+                "scope": scope, "environment": "test", "source": "sandbox_rehearsal",
+                **{flag: False for flag in FLAGS},
+            }
+        machine(client, collect, "GET", context_path, status=403)
+        machine(client, submit, "GET", events_url, status=403)
         borrower = PAYFAC + "/beneficiaries/" + company["borrower"]
         ben_request = {**CONFIRM, "account_reference": company["account"]}
         instruction = {**CONFIRM, "borrower_reference": company["borrower"],
@@ -448,6 +460,7 @@ def test_multi_company_payfac_loan_journey(isolated_payfac):
                    "/payfac-recurring-route-preview")["merchant_sub_id"] == beta["sub"]
     expect(client.post(alpha_base + "/developer-credentials/" + alpha["read_id"] + "/revoke", headers=reviewed_by))
     machine(client, alpha["read"], "GET", events_url, status=401)
+    machine(client, alpha["read"], "GET", PAYFAC + "/context", status=401)
     suspended = expect(client.get(alpha_base + "/certification-readiness", headers=reviewed_by))
     assert suspended["checks"]["company_profile"] == "suspended"
     assert suspended["checks"]["recurring_mapping"] == "blocked"
