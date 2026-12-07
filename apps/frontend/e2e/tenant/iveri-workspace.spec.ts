@@ -1259,7 +1259,7 @@ test("PayFac credential renewals preserve scoped identities, use exact versions 
   }
   let unsafe=false;
   await page.route("**/api/v1/**",async route=>{
-    const path=new URL(route.request().url()).pathname;
+    const path=new URL(route.request().url()).pathname.replace(/^\/api\/v1/, "");
     if(path.endsWith("/auth/me"))return route.fulfill({json:{id:id(20),role:"platform_super_admin",full_name:"Administrator",email:"admin@example.invalid"}});
     if(path.endsWith("/admin/merchant-network/master"))return route.fulfill({json:{merchant_id:master,active:true}});
     if(path.endsWith("/admin/merchants"))return route.fulfill({json:[{id:master,name:"Master",status:"active"},{id:alpha,name:"Alpha",status:"active"},{id:beta,name:"Beta",status:"active"}]});
