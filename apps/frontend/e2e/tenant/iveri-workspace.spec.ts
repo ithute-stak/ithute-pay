@@ -1236,3 +1236,81 @@ test("PayFac certification readiness stays read only, scoped and fail closed",as
   expect(requests.every(r=>r.startsWith("GET ")&&(r.endsWith(alphaPath)||r.endsWith(betaPath)))).toBe(true);
 });
 
+
+test("PayFac credential renewals preserve scoped identities, use exact versions and show archived history",async({page})=>{
+  const id=(n:number)=>"10000000-0000-4000-8000-"+String(n).padStart(12,"0");
+  const master=id(1),alpha=id(2),beta=id(3),ma=id(4),ra=id(5),aa=id(6),ba=id(7),borrower=id(8);
+  const flags={source:"sandbox_rehearsal",bank_accounts_verified:false,provider_certified:false,dispatch_enabled:false,posting_enabled:false,execution_authorized:false,live_enabled:false};
+  const company={...flags,application_id:aa,master_application_id:ma,master_profile_version:1,sub_id:"TEST-ALPHA",
+    name:"Synthetic Alpha",city:"Maseru",region:"Maseru",postal_code:"100",address:"Synthetic Street",category_code:"5311",
+    settlement_reference:id(9),funding_reference:id(10),settlement_model:"provider_direct",state:"reviewed"};
+  const companyPath="/admin/iveri/payfac/merchants/"+alpha+"/applications/"+aa;
+  const paths={company:companyPath,recurring:companyPath+"/recurring-mapping",commission:"/admin/iveri/payfac/merchants/"+master+"/applications/"+ma+"/commission-destination",beneficiary:companyPath+"/beneficiaries/"+borrower};
+  type Kind=keyof typeof paths;
+  const versions:Record<Kind,number>={company:1,recurring:1,commission:1,beneficiary:1};
+  const states:Record<Kind,string>={company:"reviewed",recurring:"reviewed",commission:"reviewed",beneficiary:"reviewed"};
+  const posts:string[]=[];
+  function record(k:Kind,v=versions[k],state=states[k]){
+    const currentCompany={...company,master_profile_version:versions.company,state:states.company};
+    if(k==="company")return {...company,master_profile_version:v,state};
+    if(k==="recurring")return {...currentCompany,initial_application_id:ma,initial_profile_version:versions.company,recurring_application_id:ra,recurring_profile_version:v,mapping_state:state};
+    if(k==="commission")return {...flags,master_application_id:ma,master_profile_version:v,account_reference:id(11),state,split_approved:false};
+    return {...flags,application_id:aa,master_application_id:ma,master_profile_version:v,borrower_reference:borrower,account_reference:id(12),funding_reference:id(10),sub_id:"TEST-ALPHA",state,beneficiary_verified:false};
+  }
+  let unsafe=false;
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname.replace(/^\/api\/v1/, "");
+    if(path.endsWith("/auth/me"))return route.fulfill({json:{id:id(20),role:"platform_super_admin",full_name:"Administrator",email:"admin@example.invalid"}});
+    if(path.endsWith("/admin/merchant-network/master"))return route.fulfill({json:{merchant_id:master,active:true}});
+    if(path.endsWith("/admin/merchants"))return route.fulfill({json:[{id:master,name:"Master",status:"active"},{id:alpha,name:"Alpha",status:"active"},{id:beta,name:"Beta",status:"active"}]});
+    if(path.endsWith("/admin/applications"))return route.fulfill({json:[{id:ma,merchant_id:master,name:"Master Test",environment:"test",status:"active"},{id:ra,merchant_id:master,name:"Recurring Test",environment:"test",status:"active"},{id:aa,merchant_id:alpha,name:"Alpha Test",environment:"test",status:"active"},{id:ba,merchant_id:beta,name:"Beta Test",environment:"test",status:"active"}]});
+    if(path.endsWith("/environment-profiles/sandbox")){
+      expect([ma,ra].some(a=>path.includes("/merchants/"+master+"/applications/"+a+"/"))).toBe(true);
+      return route.fulfill({json:{environment:"sandbox",provider_mode:"Test",state:"staged",configuration_valid:true,version:2,provider_certified:false,dispatch_enabled:false,posting_enabled:false,live_enabled:unsafe}});
+    }
+    const k=(Object.keys(paths) as Kind[]).find(k=>[paths[k],paths[k]+"/history",paths[k]+"/renew",paths[k]+"/review"].includes(path));
+    if(k){
+      const key=k==="recurring"?"expected_recurring_profile_version":"expected_master_profile_version";
+      if(path.endsWith("/history")){
+        const historical=k==="recurring"?{recurring_application_id:ra,recurring_profile_version:1,mapping_state:"reviewed"}:record(k,1,"reviewed");
+        return route.fulfill({json:{...flags,[k==="commission"?"master_application_id":"application_id"]:k==="commission"?ma:aa,
+          ...(k==="beneficiary"?{borrower_reference:borrower}:{}),history:versions[k]===1?[]:[{...historical,replacement_profile_version:2,proposed_by:id(20),reviewed_by:id(21),superseded_by:id(22),original_created_at:"2026-01-01T00:00:00",original_updated_at:"2026-01-02T00:00:00"}],next_before_version:null}});
+      }
+      if(route.request().method()==="POST"){
+        if(path.endsWith("/renew")){expect(route.request().postDataJSON()).toEqual({expected_previous_version:1,[key]:2});versions[k]=2;states[k]="pending";posts.push(k+":renew");}
+        else {expect(path.endsWith("/review")).toBe(true);expect(route.request().postDataJSON()).toEqual({[key]:2});states[k]="reviewed";posts.push(k+":review");}
+      }
+      return route.fulfill({json:record(k)});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/dashboard/providers/iveri/payfac");
+  await page.getByLabel("Lending company",{exact:true}).selectOption(alpha);
+  await page.getByLabel("Company test application").selectOption(aa);
+  await page.getByRole("tab",{name:"Credential renewals"}).click();
+  const panel=page.getByRole("region",{name:"Credential renewal administration"});
+  for(const k of ["company","recurring","commission","beneficiary"] as const){
+    await panel.getByLabel("Renewal record").selectOption(k);
+    if(k==="commission")await panel.getByLabel("Renewal master application").selectOption(ma);
+    if(k==="beneficiary")await panel.getByLabel("Renewal synthetic borrower UUID").fill(borrower);
+    await panel.getByRole("button",{name:"Load renewal record"}).click();
+    await expect(panel.getByText("Bound version: 1 · Current staged version: 2")).toBeVisible();
+    const renew=panel.getByRole("button",{name:"Stage renewal"}),review=panel.getByRole("button",{name:"Independently review version"});
+    await expect(renew).toBeDisabled();await expect(review).toBeDisabled();
+    await panel.getByRole("checkbox").check();await renew.click();
+    await expect(panel.getByText("Replacement staged. Independent review is required.")).toBeVisible();
+    await expect(panel.getByText("Version 1 → 2 · reviewed")).toBeVisible();
+    await expect(renew).toBeDisabled();await expect(review).toBeDisabled();
+    await panel.getByRole("checkbox").check();await review.click();
+    await expect(panel.getByText("Independent sandbox review recorded.")).toBeVisible();
+    await expect(review).toBeDisabled();
+  }
+  expect(posts).toEqual(["company:renew","company:review","recurring:renew","recurring:review","commission:renew","commission:review","beneficiary:renew","beneficiary:review"]);
+  unsafe=true;
+  await panel.getByRole("button",{name:"Load renewal record"}).click();
+  await expect(panel.getByText("Bound version: 2 · Current staged version: Unavailable")).toBeVisible();
+  await expect(panel.getByRole("button",{name:"Stage renewal"})).toBeDisabled();
+  await page.getByLabel("Lending company",{exact:true}).selectOption(beta);
+  await expect(panel.getByText("Archived credential versions")).toHaveCount(0);
+  expect(posts).toHaveLength(8);
+});
