@@ -836,6 +836,24 @@ def _developer_submit_context(ctx: MerchantContext = Depends(merchant_context)):
     return ctx
 
 
+@router.get(DEVELOPER_PATH + "/context")
+def developer_payfac_context(ctx: MerchantContext = Depends(merchant_context)):
+    """Identify the key's own test application without exposing any financial records."""
+    scopes = set(ctx.api_key.scopes or [])
+    if scopes == {DISBURSEMENT_READ_SCOPE}:
+        _developer_context(ctx)
+        scope = DISBURSEMENT_READ_SCOPE
+    elif scopes == {DISBURSEMENT_SUBMIT_SCOPE}:
+        _developer_submit_context(ctx)
+        scope = DISBURSEMENT_SUBMIT_SCOPE
+    else:
+        raise HTTPException(403, "Dedicated test PayFac permission required",
+                            headers={"Cache-Control": "no-store"})
+    return _response(dict(**_developer_scope(ctx), scope=scope, environment="test",
+        source="sandbox_rehearsal", bank_accounts_verified=False, provider_certified=False,
+        dispatch_enabled=False, posting_enabled=False, execution_authorized=False, live_enabled=False))
+
+
 def _developer_submission_conflict():
     return HTTPException(409, "Scoped synthetic proposal unavailable or conflicting",
                          headers={"Cache-Control": "no-store"})

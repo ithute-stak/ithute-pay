@@ -215,6 +215,7 @@ async def get_merchant_context(
             raise HTTPException(status_code=403, detail='Settlement rehearsal key is restricted')
         if application.environment != 'test' or not token.startswith('ipb_test_'):
             raise HTTPException(status_code=403, detail='Settlement rehearsal requires a test application')
+    disbursement_context_route = route == ('GET', '/api/v1/payments/payfac/context')
     disbursement_scope = 'payments:disbursements:test'
     disbursement_route = route[0] == 'GET' and (
         route[1] == '/api/v1/payments/payfac/events'
@@ -222,7 +223,7 @@ async def get_merchant_context(
         or re.fullmatch(r'/api/v1/payments/payfac/disbursements/[0-9a-f-]{36}(/readiness)?', route[1]) is not None
         or re.fullmatch(r'/api/v1/payments/payfac/beneficiaries/[0-9a-f-]{36}', route[1]) is not None)
     if disbursement_scope in scopes:
-        if scopes != {disbursement_scope} or not disbursement_route:
+        if scopes != {disbursement_scope} or not (disbursement_route or disbursement_context_route):
             raise HTTPException(status_code=403, detail='Disbursement rehearsal key is read-only')
         if application.environment != 'test' or not token.startswith('ipb_test_'):
             raise HTTPException(status_code=403, detail='Disbursement rehearsal requires a test application')
@@ -230,7 +231,7 @@ async def get_merchant_context(
     disbursement_submit_route = route[0] == 'POST' and (
         re.fullmatch(r'/api/v1/payments/payfac/(disbursements|beneficiaries)/[0-9a-f-]{36}', route[1]) is not None)
     if disbursement_submit_scope in scopes:
-        if scopes != {disbursement_submit_scope} or not disbursement_submit_route:
+        if scopes != {disbursement_submit_scope} or not (disbursement_submit_route or disbursement_context_route):
             raise HTTPException(status_code=403, detail='Disbursement submission key is restricted')
         if application.environment != 'test' or not token.startswith('ipb_test_'):
             raise HTTPException(status_code=403, detail='Disbursement submission requires a test application')
@@ -267,7 +268,7 @@ async def get_merchant_context(
                 ('GET', '/api/v1/developer/events'): 'events:read',
                 ('GET', '/api/v1/developer/webhook-endpoints'): 'webhooks:read',
             }
-            if route == discovery_route or collection_route or customer_route or batch_route or refund_route or payment_request_route or pos_route or settlement_route or disbursement_route or disbursement_submit_route:
+            if route == discovery_route or collection_route or customer_route or batch_route or refund_route or payment_request_route or pos_route or settlement_route or disbursement_route or disbursement_submit_route or disbursement_context_route:
                 now = datetime.now(timezone.utc)
                 def utc(value):
                     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
@@ -275,6 +276,11 @@ async def get_merchant_context(
                         or tenant.expires_at is not None and utc(tenant.expires_at) <= now):
                     raise HTTPException(status_code=403, detail='Tenant contract not effective')
             required = disbursement_submit_scope if disbursement_submit_route else disbursement_scope if disbursement_route else settlement_scope if settlement_route else pos_scope if pos_route else request_scope if payment_request_route else refund_scope if refund_route else batch_scope if batch_route else customer_scope if customer_route else collection_scope if collection_route else allowed_reads.get(route)
+            if disbursement_context_route:
+                # Both exclusive PayFac credentials may inspect only their own
+                # authenticated identity; no other tenant scope is added.
+                required = next(iter(scopes)) if scopes in (
+                    {disbursement_scope}, {disbursement_submit_scope}) else None
             if required is None or '*' in scopes or not scopes or required not in scopes:
                 raise HTTPException(status_code=403, detail='Tenant API action is not authorized')
     await _verify_request_signature(request, token, application.id)
