@@ -60,3 +60,19 @@ def test_independent_validation_cannot_be_skipped_before_artifact_upload():
     assert "--run-id" in validation["run"]
     assert validation["if"] == "github.event_name == 'pull_request'"
     assert "continue-on-error" not in validation
+
+
+def test_runtime_checks_require_disabled_iveri_sandbox_switches():
+    rehearsal = next(s for s in _steps() if s.get("name", "").startswith("Boot PR image"))
+    script = rehearsal["run"]
+    checks = script.split("required_false = (", 1)[1].split("for name in required_false:", 1)[0]
+    for key in (
+        "IVERI_SANDBOX_READONLY_ENABLED",
+        "IVERI_SANDBOX_TOKENIZATION_ENABLED",
+        "IVERI_SANDBOX_DEBIT_TEST_ENABLED",
+    ):
+        # Challenge Compose with a true value, then require false inside the actual container.
+        assert f"'{key}=true'" in script
+        assert f'"{key}"' in checks
+    assert 'os.environ.get(name, "").lower() in {"false", "0", "off", "no"}' in script
+    assert script.index("for name in required_false:") < script.index("staging_postdeploy_smoke.py")

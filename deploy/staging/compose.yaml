@@ -43,6 +43,10 @@ services:
       RUN_BACKGROUND_JOBS: "false"
       AUTO_CREATE_PLATFORM_ADMIN: "false"
       MPESA_ENABLED: "false"
+      # Keep even bank sandbox calls disabled during offline rehearsal.
+      IVERI_SANDBOX_READONLY_ENABLED: "false"
+      IVERI_SANDBOX_TOKENIZATION_ENABLED: "false"
+      IVERI_SANDBOX_DEBIT_TEST_ENABLED: "false"
       MPESA_MODE: simulator
       MPESA_ENVIRONMENT: sandbox
       ITHUTE_AUTH_ENABLED: "false"

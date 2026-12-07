@@ -46,6 +46,9 @@ def test_staging_cannot_inherit_enabled_payment_or_auto_migration():
         "RUN_BACKGROUND_JOBS",
         "AUTO_CREATE_PLATFORM_ADMIN",
         "SANDBOX_TEST_LAB_ENABLED",
+        "IVERI_SANDBOX_READONLY_ENABLED",
+        "IVERI_SANDBOX_TOKENIZATION_ENABLED",
+        "IVERI_SANDBOX_DEBIT_TEST_ENABLED",
     ):
         assert env[key] == "false", key
     assert not any(key.startswith("GOLINK_") for key in env)

@@ -94,6 +94,12 @@ or other provider services.
 
 ## 4. Offline acceptance and evidence
 
+For an isolated container rehearsal, reuse [the staging stack](../deploy/staging/README.md).
+It pins all three iVeri sandbox switches to false and prevents external provider
+egress. Do not use this offline stack for bank-connected testing. Previous
+release manifests must include the explicit disabled iVeri switches before
+staging review.
+
 Use the reproducible commands in
 [the network guide](iveri-payfac-network.md#phase-7a--integrated-offline-acceptance)
 and the repository's iVeri offline foundation workflow. The workflow runs the

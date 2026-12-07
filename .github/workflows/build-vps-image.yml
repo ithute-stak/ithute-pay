@@ -167,7 +167,11 @@ jobs:
           STAGING_ENV_FILE="$(mktemp)"
           export STAGING_ENV_FILE
           chmod 600 "$STAGING_ENV_FILE"
-          printf '%s\n' 'SECRET_KEY=ci-disposable-signing-secret-at-least-32-characters' > "$STAGING_ENV_FILE"
+          # Deliberately exercise precedence over unsafe sandbox values from an env file.
+          printf '%s\n' 'SECRET_KEY=ci-disposable-signing-secret-at-least-32-characters' \
+            'IVERI_SANDBOX_READONLY_ENABLED=true' \
+            'IVERI_SANDBOX_TOKENIZATION_ENABLED=true' \
+            'IVERI_SANDBOX_DEBIT_TEST_ENABLED=true' > "$STAGING_ENV_FILE"
           cleanup() {
             docker compose -f deploy/staging/compose.yaml down --volumes --remove-orphans || true
             rm -f "$STAGING_ENV_FILE"
@@ -203,6 +207,8 @@ jobs:
               "MPESA_ENABLED", "ITHUTE_PUSH_ENABLED",
               "ITHUTE_RECON_PUSH_DISPATCH_ENABLED",
               "AUTO_CREATE_PLATFORM_ADMIN", "SANDBOX_TEST_LAB_ENABLED",
+              "IVERI_SANDBOX_READONLY_ENABLED", "IVERI_SANDBOX_TOKENIZATION_ENABLED",
+              "IVERI_SANDBOX_DEBIT_TEST_ENABLED",
           )
           for name in required_false:
               assert os.environ.get(name, "").lower() in {"false", "0", "off", "no"}, name
