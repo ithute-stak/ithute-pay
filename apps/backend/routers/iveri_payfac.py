@@ -1,4 +1,4 @@
-"""Admin-only sandbox PayFac profile staging; no bank, payment or payout execution."""
+"""Sandbox PayFac administration and scoped developer rehearsals; no money movement."""
 from typing import Annotated
 from uuid import UUID
 from functools import wraps
@@ -586,9 +586,91 @@ def developer_beneficiary(borrower_reference: UUID, db: Session = Depends(get_db
     try:
         data = beneficiary.payload(beneficiary.retrieve(
             db, **_developer_scope(ctx), borrower_reference=str(borrower_reference)))
-        return _response({key: data[key] for key in (
-            "application_id", "borrower_reference", "state", "source",
-            "bank_accounts_verified", "beneficiary_verified", "provider_certified",
-            "dispatch_enabled", "posting_enabled", "execution_authorized", "live_enabled")})
+        return _response(_developer_beneficiary_payload(data))
     except (ValueError, IntegrityError):
         raise _developer_unavailable() from None
+
+
+def _developer_beneficiary_payload(data):
+    return {key: data[key] for key in (
+        "application_id", "borrower_reference", "state", "source",
+        "bank_accounts_verified", "beneficiary_verified", "provider_certified",
+        "dispatch_enabled", "posting_enabled", "execution_authorized", "live_enabled")}
+
+
+# A separate, proposal-only permission. In particular, do not expand the
+# existing read-only key or expose any of the administrator review routes.
+DISBURSEMENT_SUBMIT_SCOPE = "payments:disbursements:submit:test"
+
+
+def _developer_submit_context(ctx: MerchantContext = Depends(merchant_context)):
+    if (set(ctx.api_key.scopes or []) != {DISBURSEMENT_SUBMIT_SCOPE}
+            or ctx.application.environment != "test"
+            or not ctx.api_key.prefix.startswith("ipb_test_")):
+        raise HTTPException(403, "Dedicated test submission permission required",
+                            headers={"Cache-Control": "no-store"})
+    return ctx
+
+
+def _developer_submission_conflict():
+    return HTTPException(409, "Scoped synthetic proposal unavailable or conflicting",
+                         headers={"Cache-Control": "no-store"})
+
+
+def _developer_submission_audit(db, ctx, *, kind, reference, state):
+    # The authenticated key ID is the proposer; never a caller-selected user
+    # ID or the key secret. Existing platform-admin review remains separate.
+    write_audit(db, actor_type="api_key", actor_id=str(ctx.api_key.id),
+                merchant_id=str(ctx.merchant.id),
+                action="iveri.payfac." + kind + "_proposed",
+                resource_type="iveri_payfac_" + kind, resource_id=reference,
+                metadata={"application_id":str(ctx.application.id), "state":state,
+                          "source":"developer_rehearsal", "execution_authorized":False})
+
+
+@router.post(DEVELOPER_PATH + "/disbursements/{loan_reference}", status_code=201)
+def submit_developer_disbursement(loan_reference: UUID, data: DisbursementInput,
+                                  db: Session = Depends(get_db),
+                                  ctx: MerchantContext = Depends(_developer_submit_context)):
+    from services import payfac_disbursement as disbursement
+    if not data.confirm_synthetic_only or not loan_reference.int or not data.borrower_reference.int:
+        raise HTTPException(422, "Explicit nonzero synthetic loan and borrower references required",
+                            headers={"Cache-Control": "no-store"})
+    reference = str(loan_reference)
+    try:
+        row, changed = disbursement.propose(db, **_developer_scope(ctx),
+            loan_reference=reference, actor_id=str(ctx.api_key.id),
+            **data.model_dump(mode="json", exclude={"confirm_synthetic_only"}))
+        if changed:
+            _developer_submission_audit(db, ctx, kind="disbursement",
+                                        reference=reference, state=row.state)
+        result = _developer_disbursement(disbursement.payload(row))
+        db.commit()
+        return _response(result, 201 if changed else 200)
+    except (ValueError, IntegrityError):
+        db.rollback()
+        raise _developer_submission_conflict() from None
+
+
+@router.post(DEVELOPER_PATH + "/beneficiaries/{borrower_reference}", status_code=201)
+def submit_developer_beneficiary(borrower_reference: UUID, data: BeneficiaryInput,
+                                 db: Session = Depends(get_db),
+                                 ctx: MerchantContext = Depends(_developer_submit_context)):
+    from services import payfac_beneficiary as beneficiary
+    if not data.confirm_synthetic_only or not borrower_reference.int or not data.account_reference.int:
+        raise HTTPException(422, "Explicit nonzero synthetic borrower and beneficiary references required",
+                            headers={"Cache-Control": "no-store"})
+    reference = str(borrower_reference)
+    try:
+        row, changed = beneficiary.propose(db, **_developer_scope(ctx),
+            borrower_reference=reference, account_reference=str(data.account_reference),
+            actor_id=str(ctx.api_key.id))
+        if changed:
+            _developer_submission_audit(db, ctx, kind="beneficiary",
+                                        reference=reference, state=row.state)
+        result = _developer_beneficiary_payload(beneficiary.payload(row))
+        db.commit()
+        return _response(result, 201 if changed else 200)
+    except (ValueError, IntegrityError):
+        db.rollback()
+        raise _developer_submission_conflict() from None
