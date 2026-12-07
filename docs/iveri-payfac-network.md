@@ -677,3 +677,22 @@ No export is available after a missing/unsafe response, before load, or after
 a scope change or tab exit until a new valid snapshot is loaded. Downloading
 does not submit evidence to the bank, create records, change any approval
 state, or enable financial execution. Model A and NO GO remain unchanged.
+
+## Phase 7E — migrated PostgreSQL acceptance
+
+The iVeri offline CI workflow retains its existing SQLite regression suite
+and adds an independent `migrated-payfac-acceptance` job. The new job provisions
+its own disposable PostgreSQL 16 service, runs the actual Alembic history, and
+executes the same two-company HTTP acceptance journey against that migrated
+schema. The original SQLite suite remains unchanged. The test requires both
+explicit PostgreSQL settings, a local fixed database/user, current migration
+heads and an empty merchant registry. It refuses a different database or
+silent fallback. The generic pytest SQLite reset remains isolated; no metadata
+create/drop is performed on the migrated PostgreSQL database by the journey.
+
+This tests synthetic records, tenant separation, credential suspension and
+zero financial side effects against the database engine used for deployment.
+Provider HTTP calls and Python socket access remain denied; the only intended
+database service is the disposable local PostgreSQL instance. No credentials,
+provider certification, actual money movement or production activation are
+implied by this test. This is not a substitute for authorized bank UAT.
