@@ -17,16 +17,16 @@ def _eligible(key):
 
 
 def _utc(value):
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
 def summary(key):
     return {
         "id": key.id, "name": key.name, "prefix": key.prefix, "last4": key.last4,
         "scopes": key.scopes, "revoked": key.revoked_at is not None,
-        "expires_at": key.expires_at.isoformat() if key.expires_at else None,
-        "created_at": key.created_at.isoformat() if key.created_at else None,
-        "last_used_at": key.last_used_at.isoformat() if key.last_used_at else None,
+        "expires_at": _utc(key.expires_at).isoformat() if key.expires_at else None,
+        "created_at": _utc(key.created_at).isoformat() if key.created_at else None,
+        "last_used_at": _utc(key.last_used_at).isoformat() if key.last_used_at else None,
     }
 
 
