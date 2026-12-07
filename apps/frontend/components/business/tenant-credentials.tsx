@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
 type App = { id: string; name: string; environment: string; status: string };
 type Credential = {
@@ -37,13 +37,15 @@ export default function TenantCredentials({ merchantId, role, applications }: Pr
   const [appId, setAppId] = useState("");
   const [credentials, setCredentials] = useState<Credential[]>([]);
   const [name, setName] = useState("POS diagnostics");
-  const [scope, setScope] = useState<"events:read" | "webhooks:read">("events:read");
+  const [scope, setScope] = useState<"events:read" | "webhooks:read" | "payments:disbursements:test" | "payments:disbursements:submit:test">("events:read");
   const [days, setDays] = useState(30);
   const [issued, setIssued] = useState<Issued | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
+  const requestScope = useRef("");
+  requestScope.current = permitted ? merchantId + ":" + appId : "";
   const selected = applications.find((app) => app.id === appId);
   const base = `/tenant-portal/merchants/${encodeURIComponent(merchantId)}/applications/${encodeURIComponent(appId)}`;
 
@@ -70,18 +72,22 @@ export default function TenantCredentials({ merchantId, role, applications }: Pr
 
   const refresh = useCallback(async () => {
     if (!appId) return;
-    setCredentials(await apiRequest<Credential[]>(base + "/credentials"));
-  }, [appId, base]);
+    const current = merchantId + ":" + appId;
+    const rows = await apiRequest<Credential[]>(base + "/credentials");
+    if(requestScope.current === current) setCredentials(rows);
+  }, [appId, base, merchantId]);
 
   async function execute(action: () => Promise<Issued | { id: string; revoked: boolean }>, success: string) {
+    const current = requestScope.current;
     setBusy(true); setError(""); setMessage(""); setIssued(null);
     try {
       const result = await action();
+      if (requestScope.current !== current) return;
       if ("secret" in result) setIssued(result);
       else setMessage(success);
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Credential operation failed");
+      if(requestScope.current === current) setError(err instanceof Error ? err.message : "Credential operation failed");
     } finally { setBusy(false); }
   }
 
@@ -100,10 +106,10 @@ export default function TenantCredentials({ merchantId, role, applications }: Pr
     <h3 className="text-lg font-bold">POS API credentials</h3>
     <p className="mt-1 text-sm text-muted-foreground">
       Restricted test keys only. All new POS applications remain inactive and cannot process payments.
-      Never place API secrets in browser-side POS code.
+      PayFac developer credentials are also available; status and proposal permissions must use separate keys. Never place API secrets in browser-side code.
     </p>
     <label htmlFor="credential-app" className="mt-4 block text-sm font-semibold">POS application</label>
-    <select id="credential-app" value={appId} onChange={(e) => { setIssued(null); setError(""); setMessage(""); setAppId(e.target.value); }}
+    <select id="credential-app" disabled={busy} value={appId} onChange={(e) => { setIssued(null); setError(""); setMessage(""); setAppId(e.target.value); }}
       className="mt-1 h-11 w-full rounded-xl border border-border bg-background px-3 text-sm">
       <option value="">Choose an application</option>
       {applications.map((app) => <option key={app.id} value={app.id}>{app.name} · {app.environment} · {app.status}</option>)}
@@ -115,11 +121,13 @@ export default function TenantCredentials({ merchantId, role, applications }: Pr
             <input value={name} onChange={(e) => setName(e.target.value)} required minLength={2} maxLength={120}
               className="mt-1 h-11 w-full rounded-xl border border-border bg-background px-3" />
           </label>
-          <label className="text-sm font-semibold">Read-only scope
+          <label className="text-sm font-semibold">Credential scope
             <select value={scope} onChange={(e) => setScope(e.target.value as typeof scope)}
               className="mt-1 h-11 w-full rounded-xl border border-border bg-background px-3">
               <option value="events:read">Events: read</option>
               <option value="webhooks:read">Webhooks: read</option>
+              <option value="payments:disbursements:test">PayFac status &amp; events (test)</option>
+              <option value="payments:disbursements:submit:test">PayFac proposal only (test)</option>
             </select>
           </label>
           <label className="text-sm font-semibold">Expires after
@@ -132,6 +140,7 @@ export default function TenantCredentials({ merchantId, role, applications }: Pr
             Generate inactive test credential
           </button>
         </form>}
+      {selected.environment === "test" && selected.status === "active" && <p className="mt-3 text-sm">For an active PayFac test company, ask a platform administrator to issue or rotate a dedicated test credential from the PayFac companies dashboard.</p>}
       {selected.environment !== "test" && <p className="mt-3 text-sm">Live credential issuance is not enabled.</p>}
       {issued && <div role="status" className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-950">
         <p className="font-bold">One-time secret — copy into a secure server-side vault now</p>

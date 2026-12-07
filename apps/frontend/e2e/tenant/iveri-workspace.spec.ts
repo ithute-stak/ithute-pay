@@ -1031,3 +1031,85 @@ test("PayFac disbursement dashboard rehearses scoped beneficiary and loan readin
   await expect(page.getByText(account,{exact:false})).toHaveCount(0);
   expect(proposals).toBe(2);
 });
+
+
+test("PayFac developer credential tab issues distinct test scopes and hides secrets on scope changes",async({page})=>{
+  const master="11111111-1111-4111-8111-111111111111",alpha="22222222-2222-4222-8222-222222222222",beta="33333333-3333-4333-8333-333333333333";
+  const ma="44444444-4444-4444-8444-444444444444",aa="55555555-5555-4555-8555-555555555555",ba="66666666-6666-4666-8666-666666666666";
+  const path="/admin/iveri/payfac/merchants/"+alpha+"/applications/"+aa;
+  const credentials=path+"/developer-credentials";
+  const flags={source:"sandbox_rehearsal",bank_accounts_verified:false,provider_certified:false,dispatch_enabled:false,posting_enabled:false,execution_authorized:false,live_enabled:false};
+  const profile={...flags,application_id:aa,master_application_id:ma,master_profile_version:1,sub_id:"TEST-ALPHA",name:"Synthetic Alpha",city:"Maseru",region:"Maseru",postal_code:"100",address:"Synthetic Street",category_code:"5311",settlement_reference:"77777777-7777-4777-8777-777777777777",funding_reference:"88888888-8888-4888-8888-888888888888",settlement_model:"provider_direct",state:"reviewed"};
+  const envelope={merchant_id:alpha,application_id:aa,environment:"test",source:"sandbox_rehearsal",dispatch_enabled:false,live_enabled:false};
+  const read="payments:disbursements:test",submit="payments:disbursements:submit:test";
+  const secrets=["ipb_test_"+"a".repeat(43),"ipb_test_"+"b".repeat(43),"ipb_test_"+"c".repeat(43)];
+  type Key={id:string; name:string; prefix:string; last4:string; scopes:string[]; revoked:boolean; expires_at:string; created_at:string; last_used_at:null};
+  const rows:Key[]=[];
+  let invalid=false, suspended=false, mutations=0;
+  const add=(name:string,scope:string)=>{
+    const index=rows.length,secret=secrets[index];
+    const key={id:["99999999-9999-4999-8999-999999999991","99999999-9999-4999-8999-999999999992","99999999-9999-4999-8999-999999999993"][index],
+      name,prefix:secret.slice(0,16),last4:secret.slice(-4),scopes:[scope],revoked:false,expires_at:"2099-01-01T00:00:00Z",created_at:"2026-01-01T00:00:00Z",last_used_at:null};
+    rows.push(key);return {key,secret};
+  };
+  await page.route("**/api/v1/**",async route=>{
+    const p=new URL(route.request().url()).pathname,method=route.request().method();
+    if(p.endsWith("/auth/me"))return route.fulfill({json:{id:"admin",role:"platform_super_admin",full_name:"Administrator",email:"admin@example.invalid"}});
+    if(p.endsWith("/admin/merchant-network/master"))return route.fulfill({json:{merchant_id:master,active:true}});
+    if(p.endsWith("/admin/merchants"))return route.fulfill({json:[{id:master,name:"Master",status:"active"},{id:alpha,name:"Alpha",status:"active"},{id:beta,name:"Beta",status:"active"}]});
+    if(p.endsWith("/admin/applications"))return route.fulfill({json:[{id:ma,merchant_id:master,name:"Master Test",environment:"test",status:"active"},{id:aa,merchant_id:alpha,name:"Alpha Test",environment:"test",status:"active"},{id:ba,merchant_id:beta,name:"Beta Test",environment:"test",status:"active"}]});
+    if(p.endsWith(path))return route.fulfill({json:{...profile,state:suspended?"suspended":"reviewed"}});
+    if(p.endsWith(credentials)&&method==="GET")return route.fulfill({json:{...envelope,application_id:invalid?ba:aa,credentials:rows}});
+    if(p.endsWith(credentials)&&method==="POST"){
+      const body=route.request().postDataJSON();
+      expect(body).toEqual({name:expect.any(String),scope:mutations===0?read:submit,validity_days:30});
+      const {key,secret}=add(body.name,body.scope);mutations++;
+      return route.fulfill({status:201,json:{...envelope,credential:key,secret,replaced_key_id:null}});
+    }
+    if(p.includes(credentials+"/")&&p.endsWith("/rotate")){
+      const old=rows.find(k=>p.includes(k.id))!;
+      old.revoked=true;const {key,secret}=add(old.name,old.scopes[0]);mutations++;
+      return route.fulfill({status:201,json:{...envelope,credential:key,secret,replaced_key_id:old.id}});
+    }
+    if(p.includes(credentials+"/")&&p.endsWith("/revoke")){
+      const key=rows.find(k=>p.includes(k.id))!;key.revoked=true;mutations++;
+      return route.fulfill({json:{...envelope,credential:key}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/dashboard/providers/iveri/payfac");
+  await page.getByRole("tab",{name:"Developer integration"}).click();
+  await page.getByLabel("Lending company",{exact:true}).selectOption(alpha);
+  await page.getByLabel("Company test application").selectOption(aa);
+  await page.getByRole("button",{name:"Load company profile"}).click();
+  const panel=page.getByRole("region",{name:"PayFac developer credentials"});
+  const load=panel.getByRole("button",{name:"Load developer credentials"}),issue=panel.getByRole("button",{name:"Issue PayFac test credential"});
+  await expect(issue).toBeDisabled();
+  invalid=true;await load.click();
+  await expect(panel.getByRole("alert")).toBeVisible();
+  await expect(issue).toBeDisabled();
+  invalid=false;await load.click();await expect(issue).toBeEnabled();
+  await issue.click();await expect(panel.getByText(secrets[0],{exact:true})).toBeVisible();
+  await panel.getByRole("button",{name:"Hide developer secret"}).click();
+  await expect(panel.getByText(secrets[0],{exact:true})).toHaveCount(0);
+  await panel.getByLabel("Developer permission").selectOption(submit);
+  await panel.getByLabel("Developer key label").fill("LoanHub proposal rehearsal");
+  await issue.click();await expect(panel.getByText(secrets[1],{exact:true})).toBeVisible();
+  await page.getByRole("tab",{name:"Company onboarding"}).click();
+  await expect(page.getByText(secrets[1],{exact:true})).toHaveCount(0);
+  await page.getByRole("tab",{name:"Developer integration"}).click();await load.click();
+  await expect(panel.getByText(secrets[1],{exact:true})).toHaveCount(0);
+  page.once("dialog",d=>d.accept());
+  await panel.getByRole("button",{name:"Rotate LoanHub status rehearsal",exact:true}).click();
+  await expect(panel.getByText(secrets[2],{exact:true})).toBeVisible();
+  suspended=true;await page.getByRole("button",{name:"Load company profile"}).click();
+  await expect(panel.getByText(secrets[2],{exact:true})).toHaveCount(0);
+  await load.click();
+  await expect(panel.getByRole("button",{name:"Rotate LoanHub status rehearsal",exact:true})).toBeDisabled();
+  await expect(issue).toHaveCount(0);
+  page.once("dialog",d=>d.accept());await panel.getByRole("button",{name:"Revoke LoanHub proposal rehearsal",exact:true}).click();
+  await expect(panel.getByText("Credential revoked.",{exact:true})).toBeVisible();
+  await page.getByLabel("Lending company",{exact:true}).selectOption(beta);
+  await expect(panel).toHaveCount(0);
+  expect(mutations).toBe(4);
+});

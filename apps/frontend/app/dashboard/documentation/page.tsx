@@ -131,6 +131,16 @@ function ConsumerGuide() {
 
   return (
     <div className="space-y-6">
+      <Card>
+        <CardHeader><CardTitle>PayFac / LoanHub developer rehearsal</CardTitle></CardHeader>
+        <CardContent className="space-y-3 text-sm leading-6 text-muted-foreground">
+          <p>For an active, reviewed test lending company, open <Link className="font-semibold underline" href="/dashboard/providers/iveri/payfac">PayFac companies → Developer integration</Link>. Issue separate keys: <code>payments:disbursements:test</code> for status, readiness and events; <code>payments:disbursements:submit:test</code> for proposals only. Store keys server-side. Rotation revokes the predecessor immediately.</p>
+          <p>All UUIDs and amounts must be synthetic. A proposal returns pending, never a payout. Independent platform-admin review is required. Poll the current readiness endpoint after review; matching readiness is not bank authorisation.</p>
+          <CodeBlock code={"GET /api/v1/payments/payfac/events?limit=50\nGET /api/v1/payments/payfac/events/{event_id}/webhook-preview\nGET /api/v1/payments/payfac/disbursements/{loan_reference}/readiness\nPOST /api/v1/payments/payfac/beneficiaries/{borrower_reference}\nPOST /api/v1/payments/payfac/disbursements/{loan_reference}"} />
+          <p>Use the repository smoke utility <code>apps/backend/scripts/payfac_developer_smoke.py</code> against an explicitly selected sandbox origin. It signs requests, checks the inert response contract and verifies offline webhook signatures. It is read-only by default; opt in to synthetic proposals with <code>--submit-synthetic-fixtures</code>.</p>
+          <p className="font-semibold">Webhook previews are offline fixtures only. Never configure a production receiver to trust the public fixture key. Outbound delivery, bank verification, and live financial execution remain disabled.</p>
+        </CardContent>
+      </Card>
       <div className="grid gap-4 lg:grid-cols-4">
         {[
           [KeyRound, "API key", "Send the test/live application key as a Bearer token."],

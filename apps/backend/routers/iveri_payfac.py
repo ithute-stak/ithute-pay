@@ -1,5 +1,5 @@
 """Sandbox PayFac administration and scoped developer rehearsals; no money movement."""
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 from functools import wraps
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -13,7 +13,7 @@ from database.models.iveri_payfac import IVeriPayfacProfile, IVeriPayfacRecurrin
 from database.session import get_db
 from providers.iveri.contracts import test_envelope
 from providers.iveri.payfac import attach_submerchant, FIELDS
-from services import payfac_routing as routing, payfac_events
+from services import payfac_routing as routing, payfac_events, payfac_developer_credentials
 from core.access_control import MerchantContext, merchant_context
 from routers.collections import CollectionRoute
 from routers.merchant_network_admin import _network_admin
@@ -702,3 +702,55 @@ def developer_payfac_webhook_preview(event_id: str, db: Session = Depends(get_db
     if event is None:
         raise _developer_unavailable()
     return _response(payfac_events.webhook_preview(event))
+
+
+class PayfacCredentialInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=2, max_length=120)
+    scope: Literal["payments:disbursements:test", "payments:disbursements:submit:test"]
+    validity_days: Annotated[int, Field(strict=True, ge=1, le=90)] = 30
+
+
+def _credential_action(db, user, merchant_id, application_id, operation, **extra):
+    try:
+        result = operation(db, merchant_id=str(merchant_id), application_id=str(application_id),
+                           **({"user_id": str(user.id)} if operation != payfac_developer_credentials.list_keys else {}),
+                           **extra)
+        db.commit()
+        return _response(result, 201 if operation in (
+            payfac_developer_credentials.issue, payfac_developer_credentials.rotate) else 200)
+    except routing.PayfacRouteError as exc:
+        db.rollback()
+        raise HTTPException(exc.status_code, str(exc), headers={"Cache-Control": "no-store"}) from None
+    except (ValueError, IntegrityError):
+        db.rollback()
+        raise HTTPException(409, "Scoped PayFac credential operation unavailable",
+                            headers={"Cache-Control": "no-store"}) from None
+
+
+@router.get(PATH + "/developer-credentials")
+def list_payfac_developer_credentials(merchant_id: UUID, application_id: UUID,
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    return _credential_action(db, user, merchant_id, application_id,
+                              payfac_developer_credentials.list_keys)
+
+
+@router.post(PATH + "/developer-credentials", status_code=201)
+def issue_payfac_developer_credential(merchant_id: UUID, application_id: UUID, data: PayfacCredentialInput,
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    return _credential_action(db, user, merchant_id, application_id, payfac_developer_credentials.issue,
+                              name=data.name, scope=data.scope, days=data.validity_days)
+
+
+@router.post(PATH + "/developer-credentials/{key_id}/rotate", status_code=201)
+def rotate_payfac_developer_credential(merchant_id: UUID, application_id: UUID, key_id: UUID,
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    return _credential_action(db, user, merchant_id, application_id,
+                              payfac_developer_credentials.rotate, key_id=str(key_id))
+
+
+@router.post(PATH + "/developer-credentials/{key_id}/revoke")
+def revoke_payfac_developer_credential(merchant_id: UUID, application_id: UUID, key_id: UUID,
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    return _credential_action(db, user, merchant_id, application_id,
+                              payfac_developer_credentials.revoke, key_id=str(key_id))
