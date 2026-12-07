@@ -1202,6 +1202,9 @@ test("PayFac certification readiness stays read only, scoped and fail closed",as
   await expect(panel.getByRole("region",{name:"Historical sandbox evidence"}).getByText("123",{exact:true})).toBeVisible();
   await expect(panel.getByRole("region",{name:"Outstanding external requirements"}).getByRole("listitem")).toHaveCount(8);
   await expect(panel.getByText("Not recorded",{exact:true})).toBeVisible();
+  const roadmap=panel.getByRole("region",{name:"Operational setup sequence"});
+  await expect(roadmap.getByRole("listitem")).toHaveCount(6);
+  await expect(roadmap.getByText("Recommended next check: Commercial agreement")).toBeVisible();
   const alphaReport=await downloadReport(123);
   expect(alphaReport.checks.company_profile).toBe("local_reviewed");
   expect(alphaReport.unexpired_test_credentials["payments:collections:test"]).toBe(2);
@@ -1210,6 +1213,7 @@ test("PayFac certification readiness stays read only, scoped and fail closed",as
     await expect(panel.getByRole("alert")).toBeVisible();
     await expect(panel.getByRole("region",{name:"Historical sandbox evidence"})).toHaveCount(0);
     await expect(exportButton).toHaveCount(0);
+    await expect(roadmap).toHaveCount(0);
     await expect(panel.getByText("NO GO · Production locked",{exact:true})).toBeVisible();
     fault="none";await load.click();
     await expect(panel.getByText("123",{exact:true})).toBeVisible();
@@ -1224,10 +1228,15 @@ test("PayFac certification readiness stays read only, scoped and fail closed",as
   await expect(panel.getByText("456",{exact:true})).toBeVisible();
   await expect(panel.getByText("Suspended",{exact:true})).toBeVisible();
   await expect(panel.getByText("Blocked",{exact:true})).toBeVisible();
+  await expect(roadmap.getByText("Recommended next check: Company profile")).toBeVisible();
+  await expect(roadmap.getByText(/renewal cannot reactivate this company/)).toBeVisible();
+  await expect(roadmap.getByRole("button",{name:"Open Company onboarding"})).toHaveCount(0);
   const betaReport=await downloadReport(456);
   expect(betaReport.checks.company_profile).toBe("suspended");
   expect(betaReport.unexpired_test_credentials["payments:collections:test"]).toBe(0);
-  await page.getByRole("tab",{name:"Company onboarding"}).click();
+  await roadmap.getByRole("button",{name:"Open Recurring collections"}).click();
+  await expect(page.getByRole("tab",{name:"Recurring collections"})).toHaveAttribute("aria-selected","true");
+  await expect(page.getByLabel("Company test application")).toHaveValue(ba);
   await expect(panel).toHaveCount(0);
   await page.getByRole("tab",{name:"Certification readiness"}).click();
   await expect(panel.getByText("456",{exact:true})).toHaveCount(0);
