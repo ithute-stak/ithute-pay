@@ -273,3 +273,32 @@ is no transfer, executable authorization, settlement or payout scheduler.
 A later stage must provide independently verified beneficiary and funding
 account bindings, agreed fees, bank approval and a certified outbound
 interface before contemplating live operation. LoanHub is unchanged.
+
+## Beneficiary and disbursement readiness (Phase 5B)
+
+Migration 0065 adds an application-scoped synthetic borrower-to-beneficiary
+mapping. The borrower UUID is the one in the Phase 5A instruction, and the
+separate account UUID is globally unique across synthetic beneficiary
+mappings. Both must differ from the registered company funding/settlement
+and master commission account references. The current company route and
+master credential version are frozen by the service, not caller-supplied.
+
+Platform admins use the same merchant/application scope plus
+/beneficiaries/{borrower_reference} (GET or POST), /review and /suspend
+(POST). Proposal requires confirm_synthetic_only=true and account_reference.
+A different admin must review the current frozen route. Exact repeats of
+an active unchanged proposal are idempotent; conflicting or suspended
+records cannot be overwritten. Suspension is terminal, including for
+pending mappings, and remains possible after master/company suspension.
+
+GET /disbursements/{loan_reference}/readiness checks the reviewed loan,
+reviewed beneficiary in the exact application, the current company funding
+route, master version, distinct references and frozen amounts. The result
+includes rehearsal_ready, readiness_reason and, on a synthetic match only,
+beneficiary_account_reference. A historical Phase 5A instruction can
+remain reviewed without a beneficiary; readiness stays blocked until the
+matching registration is reviewed. Revocation, suspension or stale
+configuration blocks new readiness matches. This is not a real beneficiary
+verification, funding balance check, bank receipt or authorization.
+Every execution flag remains false; no provider, ledger or transfer is
+called. Actual account validation and outbound capabilities await the bank.

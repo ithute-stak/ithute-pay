@@ -28,13 +28,8 @@ def _amount(value, low, high):
     return value
 
 
-def _route(db, merchant_id, application_id, borrower_reference):
-    app, row = _owned(db, merchant_id, application_id)
-    master, _ = _master(db, row.master_application_id, app)
-    if (row.state != "reviewed" or not row.reviewed_by or row.proposed_by == row.reviewed_by
-            or master.version != row.master_profile_version or not row.sub_id.startswith("TEST-")):
-        raise ValueError("Current reviewed sandbox company required")
-    _uuid(row.funding_reference)
+def _validate_destination_reference(db, borrower_reference):
+    _uuid(borrower_reference)
     if db.scalar(select(IVeriPayfacProfile.application_id).where(or_(
             IVeriPayfacProfile.funding_reference == borrower_reference,
             IVeriPayfacProfile.settlement_reference == borrower_reference)).limit(1)) is not None:
@@ -42,6 +37,16 @@ def _route(db, merchant_id, application_id, borrower_reference):
     if db.scalar(select(IVeriPayfacCommissionDestination.master_application_id).where(
             IVeriPayfacCommissionDestination.account_reference == borrower_reference).limit(1)) is not None:
         raise ValueError("Synthetic borrower must not be the platform account")
+
+
+def _route(db, merchant_id, application_id, borrower_reference):
+    app, row = _owned(db, merchant_id, application_id)
+    master, _ = _master(db, row.master_application_id, app)
+    if (row.state != "reviewed" or not row.reviewed_by or row.proposed_by == row.reviewed_by
+            or master.version != row.master_profile_version or not row.sub_id.startswith("TEST-")):
+        raise ValueError("Current reviewed sandbox company required")
+    _uuid(row.funding_reference)
+    _validate_destination_reference(db, borrower_reference)
     return dict(application_id=application_id, master_application_id=row.master_application_id,
         master_profile_version=master.version, sub_id=row.sub_id, funding_reference=row.funding_reference)
 

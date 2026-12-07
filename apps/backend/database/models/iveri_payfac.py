@@ -186,3 +186,33 @@ class IVeriPayfacDisbursement(Base, TimestampMixin):
                         "(state = 'reviewed' AND reviewed_by IS NOT NULL AND proposed_by <> reviewed_by)",
                         name="ck_payfac_disbursement_review"),
     )
+
+
+class IVeriPayfacBeneficiary(Base, TimestampMixin):
+    """Reviewed synthetic beneficiary mapping; not proof of bank account ownership."""
+    __tablename__ = "iveri_payfac_beneficiaries"
+    application_id: Mapped[str] = mapped_column(String(36),
+        ForeignKey("iveri_payfac_profiles.application_id", ondelete="RESTRICT"), primary_key=True)
+    borrower_reference: Mapped[str] = mapped_column(String(36), primary_key=True)
+    account_reference: Mapped[str] = mapped_column(String(36), nullable=False)
+    master_application_id: Mapped[str] = mapped_column(String(36),
+        ForeignKey("applications.id", ondelete="RESTRICT"), nullable=False)
+    master_profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    sub_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    funding_reference: Mapped[str] = mapped_column(String(36), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    proposed_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    reviewed_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    suspended_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    __table_args__ = (
+        UniqueConstraint("account_reference", name="uq_payfac_beneficiary_account"),
+        CheckConstraint("application_id <> master_application_id AND master_profile_version > 0 "
+                        "AND sub_id LIKE 'TEST-%' AND borrower_reference <> account_reference "
+                        "AND funding_reference <> account_reference AND funding_reference <> borrower_reference",
+                        name="ck_payfac_beneficiary_route"),
+        CheckConstraint("(state = 'pending' AND reviewed_by IS NULL AND suspended_by IS NULL) OR "
+                        "(state = 'reviewed' AND reviewed_by IS NOT NULL AND proposed_by <> reviewed_by "
+                        "AND suspended_by IS NULL) OR (state = 'suspended' AND suspended_by IS NOT NULL "
+                        "AND (reviewed_by IS NULL OR proposed_by <> reviewed_by))",
+                        name="ck_payfac_beneficiary_review"),
+    )

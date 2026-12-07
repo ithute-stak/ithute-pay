@@ -197,6 +197,73 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
         assert response.status_code == 200,response.text
         assert response.json() == {**frozen,"state":"reviewed"}
         assert client.post(ad+"/review").status_code == 409
+        # Phase 5B: reviewed instructions alone cannot produce a positive rehearsal match.
+        borrower = instruction["borrower_reference"]
+        ab, bb = alpha+"/beneficiaries/"+borrower, beta+"/beneficiaries/"+borrower
+        ready_url = ad+"/readiness"
+        account = str(uuid4())
+        beneficiary_input = dict(confirm_synthetic_only=True,account_reference=account)
+        assert client.get(ready_url).json()["readiness_reason"] == "beneficiary_missing"
+        assert client.get(bd+"/readiness").json()["readiness_reason"] == "instruction_not_reviewed"
+        actor.role = "merchant_admin"
+        assert client.get(ready_url).status_code == 403
+        assert client.post(ab,json=beneficiary_input).status_code == 403
+        assert client.post(ab+"/review").status_code == 403
+        assert client.post(ab+"/suspend").status_code == 403
+        assert client.get(ab).status_code == 403
+        actor.role = "platform_admin"
+        for changes in ({"confirm_synthetic_only":False}, {"confirm_synthetic_only":1},
+                        {"bank_account":"not-accepted"}, {"funding_reference":a["funding_reference"]},
+                        {"account_reference":"00000000-0000-0000-0000-000000000000"}):
+            assert client.post(ab,json={**beneficiary_input,**changes}).status_code == 422
+        for invalid_ref in (borrower,a["funding_reference"],b["settlement_reference"],ref):
+            assert client.post(ab,json={**beneficiary_input,"account_reference":invalid_ref}).status_code == 409
+        assert client.post(path(mids[1],live_id)+"/beneficiaries/"+borrower,json=beneficiary_input).status_code == 404
+        response=client.post(ab,json=beneficiary_input)
+        assert response.status_code == 201,response.text
+        assert response.json()["state"] == "pending"
+        assert response.json()["funding_reference"] == a["funding_reference"]
+        assert response.json()["beneficiary_verified"] is False
+        assert client.post(ab,json=beneficiary_input).status_code == 200
+        assert client.post(ab,json={**beneficiary_input,"account_reference":str(uuid4())}).status_code == 409
+        assert client.get(bb).status_code == 404
+        assert client.get(path(mids[2],aids[1])+"/beneficiaries/"+borrower).status_code == 404
+        assert client.post(bb,json=beneficiary_input).status_code == 409
+        beta_account=str(uuid4())
+        assert client.post(bb,json={**beneficiary_input,"account_reference":beta_account}).status_code == 201
+        assert client.post(ab+"/review").status_code == 409
+        assert client.get(ready_url).json()["readiness_reason"] == "beneficiary_not_reviewed"
+        actor.id=str(uuid4())
+        assert client.post(ab+"/review").status_code == 200
+        assert client.post(bb+"/review").status_code == 200
+        assert client.post(ab+"/review").status_code == 409
+        response=client.get(ready_url)
+        assert response.status_code == 200,response.text
+        result=response.json()
+        assert result["rehearsal_ready"] is True and result["readiness_reason"] == "synthetic_match"
+        assert result["beneficiary_account_reference"] == account
+        assert result["funding_reference"] == a["funding_reference"]
+        assert result["borrower_credit_minor"] == 100025
+        assert all(result[flag] is False for flag in ("execution_authorized","posting_enabled",
+            "dispatch_enabled","live_enabled","bank_disbursement_approved","bank_accounts_verified",
+            "funds_verified","provider_certified","beneficiary_verified"))
+        assert response.headers["cache-control"] == "no-store"
+        assert "CertificateID" not in response.text and "synthetic-private-secret" not in response.text
+        # A suspended beneficiary blocks even an independently reviewed loan.
+        beta_ready=beta+"/disbursements/"+str(uuid4())
+        assert client.post(beta_ready,json=instruction).status_code == 201
+        actor.id=str(uuid4())
+        assert client.post(beta_ready+"/review").status_code == 200
+        assert client.get(beta_ready+"/readiness").json()["beneficiary_account_reference"] == beta_account
+        assert client.post(bb+"/suspend").status_code == 200
+        blocked=client.get(beta_ready+"/readiness").json()
+        assert blocked["rehearsal_ready"] is False
+        assert blocked["readiness_reason"] == "beneficiary_not_reviewed"
+        assert blocked["beneficiary_account_reference"] is None
+        assert client.get(bb).json()["state"] == "suspended"
+        assert client.post(bb+"/review").status_code == 409
+        assert client.post(bb,json={**beneficiary_input,"account_reference":beta_account}).status_code == 409
+        assert client.get(ready_url).json()["rehearsal_ready"] is True
         pending=alpha+"/disbursements/"+str(uuid4())
         assert client.post(pending,json=instruction).status_code == 201
         actor.id=str(uuid4())
@@ -274,6 +341,12 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
                 resolve_recurring_route(db, merchant_id=mids[1], application_id=live_id)
         assert client.post(alpha+"/suspend").status_code == 200
         assert client.get(ad).json()["state"] == "reviewed"
+        blocked=client.get(ready_url).json()
+        assert blocked["rehearsal_ready"] is False and blocked["readiness_reason"] == "route_unavailable"
+        assert blocked["beneficiary_account_reference"] is None
+        assert client.get(ab).json()["state"] == "reviewed"
+        assert client.post(ab+"/suspend").status_code == 200
+        assert client.get(ab).json()["state"] == "suspended"
         assert client.post(pending+"/review").status_code == 409
         assert client.post(ad,json=instruction).status_code == 409
         assert client.get(am+"/route-preview").status_code == 409
@@ -296,8 +369,9 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
         assert client.post(bd+"/review").status_code == 409
         assert client.get(bd).json()["state"] == "pending"
     with Session(engine) as db:
-        from database.models.iveri_payfac import IVeriPayfacDisbursement
-        assert db.scalar(select(func.count()).select_from(IVeriPayfacDisbursement)) == 3
+        from database.models.iveri_payfac import IVeriPayfacDisbursement, IVeriPayfacBeneficiary
+        assert db.scalar(select(func.count()).select_from(IVeriPayfacBeneficiary)) == 2
+        assert db.scalar(select(func.count()).select_from(IVeriPayfacDisbursement)) == 4
         assert db.scalar(select(func.count()).select_from(IVeriPayfacProfile)) == 2
         assert db.scalar(select(func.count()).select_from(IVeriPayfacRecurringMapping)) == 2
         assert db.scalar(select(func.count()).select_from(JournalEntry)) == 0
