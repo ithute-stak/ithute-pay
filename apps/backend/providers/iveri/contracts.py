@@ -7,6 +7,16 @@ TRANSACTION_PATH = "/api/transactions"
 NEDBANK_PORTAL = "https://portal.nedsecure.co.za"
 
 
+def unambiguous_fields(value: dict) -> set[str]:
+    """Validate an object before interpreting case-sensitive contract fields."""
+    if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
+        raise ValueError("Invalid contract fields")
+    normalized = {key.casefold() for key in value}
+    if len(normalized) != len(value):
+        raise ValueError("Ambiguous contract fields")
+    return normalized
+
+
 def _identifier(value: str) -> str:
     return "{" + str(UUID(value)).upper() + "}"
 

@@ -5,20 +5,11 @@ from uuid import UUID
 import re
 
 from .config import IVeriTestConfig
+from .contracts import unambiguous_fields
 
 FIELDS = ("MerchantCity", "MerchantName", "MerchantRegion", "MerchantPostalCode",
           "MerchantSubID", "MerchantAddress", "MerchantCategoryCode")
 COMMANDS = {"Debit", "Credit", "Authorisation", "AuthorisationReversal", "Void"}
-
-
-def _unambiguous_fields(value):
-    """Refuse ambiguous field names rather than relying on parser casing rules."""
-    if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
-        raise ValueError("Invalid request fields")
-    normalized = {key.casefold() for key in value}
-    if len(normalized) != len(value):
-        raise ValueError("Ambiguous request fields")
-    return normalized
 
 
 @dataclass(frozen=True)
@@ -53,12 +44,12 @@ def attach_submerchant(config: IVeriTestConfig, profile: SubmerchantFixture, *,
         raise ValueError("Submerchant unavailable")
     if UUID(profile.application_id) != UUID(config.test_application_id):
         raise ValueError("Application mismatch")
-    outer_fields = _unambiguous_fields(request)
+    outer_fields = unambiguous_fields(request)
     if (request.get("Direction") != "Request" or request.get("ProductType") != "Enterprise"
             or outer_fields & {"enquiry", "system", "security"}):
         raise ValueError("Invalid request")
     tx = request.get("Transaction")
-    transaction_fields = _unambiguous_fields(tx)
+    transaction_fields = unambiguous_fields(tx)
     try:
         bound = (UUID(tx["ApplicationID"]) == UUID(config.test_application_id)
                  and UUID(request["CertificateID"]) == UUID(config.certificate_id))
