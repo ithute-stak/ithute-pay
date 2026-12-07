@@ -5,7 +5,7 @@ No live credentials, provider calls, real funds or LoanHub code are involved.
 """
 import json
 import socket
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -180,6 +180,12 @@ def test_multi_company_payfac_loan_journey(isolated_payfac):
     for company in companies:
         mid, aid = company["mid"], company["aid"]
         base = admin_path(mid, aid)
+        readiness_path = base + "/certification-readiness"
+        expect(client.get(readiness_path), 401)
+        empty = expect(client.get(readiness_path, headers=reviewed_by))
+        assert empty["release_decision"] == "no_go" and empty["checks"]["company_profile"] == "not_recorded"
+        assert all(value == 0 for value in empty["historical_evidence"].values())
+        inert(empty)
         tenant = expect(client.post(NETWORK + "/tenants", headers=proposed_by,
                                     json={"merchant_id": mid}), 201)
         assert tenant["status"] == "pending"
@@ -195,6 +201,10 @@ def test_multi_company_payfac_loan_journey(isolated_payfac):
             "settlement_reference": company["settlement"], "funding_reference": company["funding"],
         }), 201)
         assert profile["state"] == "pending"
+        pending_cert = expect(client.get(readiness_path, headers=reviewed_by))
+        assert pending_cert["checks"]["company_profile"] == "pending_review"
+        assert pending_cert["checks"]["recurring_mapping"] == "not_recorded"
+        assert pending_cert["release_decision"] == "no_go"
         expect(client.post(base + "/review", headers=proposed_by), 409)
         assert expect(client.post(base + "/review", headers=reviewed_by))["state"] == "reviewed"
         mapping = base + "/recurring-mapping"
@@ -347,6 +357,38 @@ def test_multi_company_payfac_loan_journey(isolated_payfac):
                 assert secret not in json.dumps(preview)
         company["event_id"] = events[0]["id"]
 
+        certification_path = base + "/certification-readiness"
+        response = client.get(certification_path, headers=reviewed_by)
+        assert response.headers["cache-control"] == "no-store"
+        cert = expect(response)
+        assert cert["merchant_id"] == company["mid"] and cert["application_id"] == company["aid"]
+        assert cert["checks"] == {
+            "tenant_contract": "local_reviewed", "company_profile": "local_reviewed",
+            "initial_master_profile": "local_current", "recurring_mapping": "local_current",
+            "commission_destination": "local_reviewed", "commercial_agreement": "local_reviewed",
+        }
+        assert cert["unexpired_test_credentials"] == {
+            "payments:collections:test": 1, READ_SCOPE: 1, SUBMIT_SCOPE: 1,
+        }
+        assert cert["historical_evidence"] == {
+            "installment_routes": 1, "loan_bindings": 1, "fee_quotes": 1, "synthetic_split_reports": 1,
+            "disbursement_proposals": 1, "reviewed_disbursements": 1, "beneficiaries": 1,
+            "reviewed_beneficiaries": 1, "offline_events": 4,
+        }
+        assert cert["release_decision"] == "no_go" and len(cert["external_blockers"]) == 8
+        assert cert["settlement_model"] == "provider_direct"
+        assert not cert["payment_verified"] and not cert["settlement_verified"] and not cert["split_approved"]
+        inert(cert)
+        assert expect(client.get(certification_path, headers=reviewed_by)) == cert
+        for confidential in (company["funding"], company["settlement"], company["account"],
+                             company["borrower"], company["token"], company["installment"], shared_loan,
+                             commission_account, initial_id, recurring_id, read, submit):
+            assert confidential not in response.text
+        expect(client.get(certification_path, headers=signed_headers(read, "GET", certification_path)), 401)
+        wrong_scope = admin_path(company["mid"], other["aid"]) + "/certification-readiness"
+        expect(client.get(wrong_scope, headers=reviewed_by), 404)
+        company["certification"] = cert
+
     alpha, beta = companies
     for own, other in ((alpha, beta), (beta, alpha)):
         # Same UUID cannot leak, rebind, or replace another company's terms.
@@ -371,6 +413,33 @@ def test_multi_company_payfac_loan_journey(isolated_payfac):
                    "/payfac-recurring-route-preview")["merchant_sub_id"] == beta["sub"]
     expect(client.post(alpha_base + "/developer-credentials/" + alpha["read_id"] + "/revoke", headers=reviewed_by))
     machine(client, alpha["read"], "GET", events_url, status=401)
+    suspended = expect(client.get(alpha_base + "/certification-readiness", headers=reviewed_by))
+    assert suspended["checks"]["company_profile"] == "suspended"
+    assert suspended["checks"]["recurring_mapping"] == "blocked"
+    assert suspended["unexpired_test_credentials"][READ_SCOPE] == 0
+    assert suspended["historical_evidence"] == alpha["certification"]["historical_evidence"]
+    assert suspended["release_decision"] == "no_go"
+    assert expect(client.get(admin_path(beta["mid"], beta["aid"]) + "/certification-readiness",
+                             headers=reviewed_by)) == beta["certification"]
+
+    beta_cert_path = admin_path(beta["mid"], beta["aid"]) + "/certification-readiness"
+    with Session(engine) as db:
+        db.get(ApiKey, beta["submit_id"]).expires_at = datetime.now(timezone.utc) - timedelta(days=1)
+        db.commit()
+    expired = expect(client.get(beta_cert_path, headers=reviewed_by))
+    assert expired["unexpired_test_credentials"][SUBMIT_SCOPE] == 0
+    assert expired["historical_evidence"] == beta["certification"]["historical_evidence"]
+    expect(client.post(NETWORK + "/tenants/" + beta["mid"] + "/suspend", headers=reviewed_by))
+    assert expect(client.get(beta_cert_path, headers=reviewed_by))["checks"]["tenant_contract"] == "blocked"
+    master_profile = f"{API}/admin/iveri/merchants/{master_id}/applications/{initial_id}/environment-profiles/sandbox"
+    expect(client.post(master_profile + "/revoke", headers=reviewed_by, json={"expected_version": 1}))
+    stale = expect(client.get(beta_cert_path, headers=reviewed_by))
+    assert stale["checks"]["initial_master_profile"] == "blocked"
+    assert stale["checks"]["recurring_mapping"] == "blocked"
+    assert stale["checks"]["commission_destination"] == "blocked"
+    assert stale["historical_evidence"] == beta["certification"]["historical_evidence"]
+    assert stale["release_decision"] == "no_go"
+    inert(stale)
 
     # Persistent synthetic evidence exists exactly once, with no financial side effects.
     with Session(engine) as db:

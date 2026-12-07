@@ -754,3 +754,19 @@ def revoke_payfac_developer_credential(merchant_id: UUID, application_id: UUID, 
         db: Session = Depends(get_db), user: User = Depends(_network_admin)):
     return _credential_action(db, user, merchant_id, application_id,
                               payfac_developer_credentials.revoke, key_id=str(key_id))
+
+
+@router.get(PATH + "/certification-readiness")
+def payfac_certification_readiness(merchant_id: UUID, application_id: UUID,
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    """Current local settings and historical counts; never overrides release gates."""
+    from services.payfac_certification import inventory
+    try:
+        return _response(inventory(db, merchant_id=str(merchant_id), application_id=str(application_id)))
+    except routing.PayfacRouteError as exc:
+        raise HTTPException(exc.status_code, str(exc), headers={"Cache-Control": "no-store"}) from None
+    except ValueError:
+        raise HTTPException(409, "PayFac evidence inventory unavailable",
+                            headers={"Cache-Control": "no-store"}) from None
+    finally:
+        db.rollback()
