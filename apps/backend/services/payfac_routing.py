@@ -4,9 +4,10 @@ The caller owns authorization and the database transaction. No network calls,
 credentials returned to clients, or fallback to an unrelated company.
 """
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from uuid import UUID
 from sqlalchemy import select
-from database.models import Application, Merchant, PlatformMerchantSettings
+from database.models import Application, Merchant, PlatformMerchantSettings, TenantMerchantContract
 from database.models.iveri import IVeriEnvironmentProfile
 from database.models.iveri_payfac import IVeriPayfacProfile, IVeriPayfacRecurringMapping
 from providers.iveri.config import IVeriTestConfig
@@ -31,12 +32,40 @@ def _application(db, merchant_id, application_id):
     return result
 
 
+def _utc(value):
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def _require_current_tenant_contract(db, master, tenant_application):
+    """Honor an enrolled company's existing contract for every new route.
+
+    Older standalone test applications without a contract retain the existing
+    offline-only behavior. Historical reads use _owned/_application instead.
+    """
+    contract = db.scalar(select(TenantMerchantContract).where(
+        TenantMerchantContract.tenant_merchant_id == tenant_application.merchant_id
+    ).with_for_update().execution_options(populate_existing=True))
+    if contract is None:
+        return
+    now = datetime.now(timezone.utc)
+    if (
+        contract.master_merchant_id != master.merchant_id
+        or contract.status != "approved"
+        or contract.kyc_status != "verified"
+        or contract.custody_mode != "own_shortcode"
+        or (contract.effective_at is not None and _utc(contract.effective_at) > now)
+        or (contract.expires_at is not None and _utc(contract.expires_at) <= now)
+    ):
+        raise PayfacRouteError(409, "Current eligible tenant contract required")
+
+
 def _master(db, master_application_id, tenant_application, *, product="collections"):
     # A single registered platform master; serialize all PayFac registrations.
     master = db.scalar(select(PlatformMerchantSettings)
         .where(PlatformMerchantSettings.active.is_(True)).with_for_update())
     if master is None or master.merchant_id == tenant_application.merchant_id:
         raise PayfacRouteError(409, "Distinct registered platform master required")
+    _require_current_tenant_contract(db, master, tenant_application)
     app = _application(db, master.merchant_id, master_application_id)
     row = db.get(IVeriEnvironmentProfile, app.id, with_for_update=True, populate_existing=True)
     if row is None or row.environment != "sandbox" or row.state != "staged":
