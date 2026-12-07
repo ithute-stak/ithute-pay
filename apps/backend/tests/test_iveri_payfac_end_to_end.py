@@ -4,6 +4,7 @@ Only the database and local test card fixtures are provisioned directly.
 No live credentials, provider calls, real funds or LoanHub code are involved.
 """
 import json
+import os
 import socket
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -14,7 +15,10 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, func, select, text
+from sqlalchemy.engine import make_url
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -79,8 +83,39 @@ def isolated_payfac(monkeypatch):
     monkeypatch.setattr(socket, "create_connection", deny_network)
     monkeypatch.setattr(socket.socket, "connect", deny_network)
     monkeypatch.setattr(socket.socket, "connect_ex", deny_network)
-    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    Base.metadata.create_all(engine)
+    migrated_url = os.environ.get("PAYFAC_MIGRATED_DATABASE_URL")
+    require_postgres = os.environ.get("PAYFAC_REQUIRE_MIGRATED_POSTGRES") == "true"
+    if migrated_url or require_postgres:
+        if not migrated_url or not require_postgres:
+            pytest.fail("Migrated PostgreSQL acceptance requires both explicit settings")
+        url = make_url(migrated_url)
+        if (
+            url.drivername != "postgresql+psycopg"
+            or url.host != "127.0.0.1"
+            or url.port != 5432
+            or url.username != "payfac_ci"
+            or url.database != "ithute_payfac_acceptance_test"
+            or url.query
+            or settings.ENVIRONMENT != "test"
+        ):
+            pytest.fail("Refusing PayFac acceptance against a non-disposable local PostgreSQL database")
+        engine = create_engine(url, connect_args={"connect_timeout": 5})
+        # Do not create/drop any PostgreSQL tables here. The workflow runs the
+        # actual Alembic history first; an unmigrated or reused DB must fail.
+        try:
+            with engine.connect() as db:
+                assert db.scalar(text("SELECT current_database()")) == url.database
+                assert db.scalar(text("SELECT current_user")) == url.username
+                versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
+                assert sorted(versions) == sorted(ScriptDirectory.from_config(Config("alembic.ini")).get_heads())
+                assert db.scalar(select(func.count()).select_from(Merchant)) == 0, "Acceptance DB must be fresh"
+            assert engine.dialect.name == "postgresql"
+        except BaseException:
+            engine.dispose()
+            raise
+    else:
+        engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+        Base.metadata.create_all(engine)
     api = FastAPI()
     for module in (merchant_network_admin, iveri_admin, iveri_agreements, iveri_payfac, collections):
         api.include_router(module.router, prefix=API)
