@@ -37,8 +37,10 @@ with engine.connect() as db:
     assert "manual_retries" in columns, columns
     assert "attempts" in columns, columns
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0065_iveri_payfac_beneficiary"], versions
+    assert versions == ["0066_payfac_recurring_history"], versions
     draft = inspect(db)
+    assert draft.get_pk_constraint("iveri_payfac_recurring_mapping_history")["constrained_columns"] == ["application_id", "recurring_profile_version"]
+    assert {"ck_payfac_rec_history_scope", "ck_payfac_rec_history_version", "ck_payfac_rec_history_review"} <= {c["name"] for c in draft.get_check_constraints("iveri_payfac_recurring_mapping_history")}
     assert draft.get_pk_constraint("iveri_payfac_beneficiaries")["constrained_columns"] == ["application_id", "borrower_reference"]
     assert "uq_payfac_beneficiary_account" in {c["name"] for c in draft.get_unique_constraints("iveri_payfac_beneficiaries")}
     assert {"ck_payfac_beneficiary_route", "ck_payfac_beneficiary_review"} <= {c["name"] for c in draft.get_check_constraints("iveri_payfac_beneficiaries")}
@@ -90,7 +92,7 @@ with engine.connect() as db:
     unique=[c["column_names"] for c in inspector.get_unique_constraints("iveri_billing_previews")]
     assert ["application_id","starts_on","revision"] in unique and ["supersedes_id"] in unique
     assert ["application_id","starts_on"] not in unique
-    assert db.scalar(text("SELECT version_num FROM alembic_version"))=="0065_iveri_payfac_beneficiary"
+    assert db.scalar(text("SELECT version_num FROM alembic_version"))=="0066_payfac_recurring_history"
     assert "ck_iveri_application_isolation" in {c["name"] for c in inspector.get_check_constraints("provider_configurations")}
     assert "ck_iveri_gateway_isolation" in {c["name"] for c in inspector.get_check_constraints("gateway_provider_configurations")}
 

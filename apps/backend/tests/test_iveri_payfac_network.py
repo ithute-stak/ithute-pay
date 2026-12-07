@@ -359,6 +359,51 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
         assert client.get(bm+"/route-preview").status_code == 409
         with Session(engine) as db, pytest.raises(PayfacRouteError):
             resolve_recurring_route(db, merchant_id=mids[2], application_id=aids[2])
+        # A revoked role cannot be renewed until a newer staged version exists.
+        renewal = dict(expected_previous_version=1, expected_recurring_profile_version=3)
+        assert client.post(bm+"/renew", json=renewal).status_code == 409
+        with Session(engine) as db:
+            original = db.get(IVeriPayfacRecurringMapping, aids[2])
+            original_actors = (original.proposed_by, original.reviewed_by)
+            save_profile(db, merchant_id=mids[0], application_id=recurring_id, environment="sandbox",
+                data=ProfileInput(expected_version=2, certificate_id=uuid4(),
+                    provider_application_id=uuid4(), authentication="legacy", products=["recurring"]))
+            db.commit()
+        assert client.get(bm+"/route-preview").status_code == 409
+        actor.role = "merchant_admin"
+        assert client.post(bm+"/renew", json=renewal).status_code == 403
+        assert client.get(bm+"/history").status_code == 403
+        actor.role = "platform_admin"
+        assert client.post(am+"/renew", json=renewal).status_code == 409  # suspended company
+        assert client.post(bm+"/renew", json={**renewal, "expected_previous_version":2}).status_code == 409
+        assert client.post(bm+"/renew", json={**renewal, "expected_recurring_profile_version":1}).status_code == 409
+        assert client.post(bm+"/renew", json={**renewal, "recurring_application_id":other_id}).status_code == 422
+        response = client.post(bm+"/renew", json=renewal)
+        assert response.status_code == 201, response.text
+        assert response.json()["mapping_state"] == "pending"
+        assert response.json()["recurring_profile_version"] == 3
+        assert response.json()["recurring_application_id"] == recurring_id
+        assert client.post(bm+"/renew", json=renewal).status_code == 409
+        assert client.get(bm+"/route-preview").status_code == 409
+        assert client.post(bm+"/review", json={"expected_recurring_profile_version":3}).status_code == 409
+        actor.id = str(uuid4())
+        assert client.post(bm+"/review").status_code == 409
+        assert client.post(bm+"/review", json={"expected_recurring_profile_version":1}).status_code == 409
+        assert client.post(bm+"/review", json={"expected_recurring_profile_version":3}).status_code == 200
+        result = client.get(bm+"/route-preview").json()
+        assert result["recurring_profile_version"] == 3 and result["mapping_state"] == "reviewed"
+        assert result["merchant_fields"]["MerchantSubID"] == "TEST-BETA"
+        assert result["execution_authorized"] is False and result["settlement_model"] == "provider_direct"
+        history = client.get(bm+"/history")
+        assert history.status_code == 200 and history.headers["cache-control"] == "no-store"
+        prior = history.json()["history"]
+        assert len(prior) == 1
+        assert (prior[0]["proposed_by"], prior[0]["reviewed_by"]) == original_actors
+        assert prior[0]["recurring_profile_version"] == 1 and prior[0]["replacement_profile_version"] == 3
+        assert prior[0]["mapping_state"] == "reviewed"
+        assert client.get(bm+"/history?before_version=1").json()["history"] == []
+        assert client.get(am+"/history").json()["history"] == []
+        assert client.get(path(mids[1],aids[2])+"/recurring-mapping/history").status_code == 404
         assert client.get(alpha+"/route-preview").status_code == 409
         assert client.get(beta+"/route-preview").status_code == 200
         with Session(engine) as db:

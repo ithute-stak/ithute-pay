@@ -1,5 +1,6 @@
 """Isolated, non-executable PayFac onboarding rehearsal records."""
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Integer, String, UniqueConstraint
+from datetime import datetime
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from database.base import Base, TimestampMixin
 
@@ -52,6 +53,28 @@ class IVeriPayfacRecurringMapping(Base, TimestampMixin):
         CheckConstraint("recurring_profile_version > 0", name="ck_payfac_recurring_version"),
         CheckConstraint("reviewed_by IS NULL OR proposed_by <> reviewed_by",
                         name="ck_payfac_recurring_review"),
+    )
+
+
+class IVeriPayfacRecurringMappingHistory(Base, TimestampMixin):
+    """Superseded recurring role approvals: immutable, non-secret local evidence."""
+    __tablename__ = "iveri_payfac_recurring_mapping_history"
+    application_id: Mapped[str] = mapped_column(
+        ForeignKey("iveri_payfac_recurring_mappings.application_id", ondelete="RESTRICT"), primary_key=True)
+    recurring_profile_version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    recurring_application_id: Mapped[str] = mapped_column(
+        ForeignKey("applications.id", ondelete="RESTRICT"), nullable=False)
+    replacement_profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    proposed_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    reviewed_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    superseded_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    original_created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    original_updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    __table_args__ = (
+        CheckConstraint("application_id <> recurring_application_id", name="ck_payfac_rec_history_scope"),
+        CheckConstraint("recurring_profile_version > 0 AND replacement_profile_version > recurring_profile_version",
+                        name="ck_payfac_rec_history_version"),
+        CheckConstraint("reviewed_by IS NULL OR proposed_by <> reviewed_by", name="ck_payfac_rec_history_review"),
     )
 
 

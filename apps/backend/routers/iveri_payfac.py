@@ -8,8 +8,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from database.base import utcnow
 from database.models import User
-from database.models.iveri_payfac import IVeriPayfacProfile, IVeriPayfacRecurringMapping, IVeriPayfacCommissionDestination
+from database.models.iveri_payfac import IVeriPayfacProfile, IVeriPayfacRecurringMapping, IVeriPayfacRecurringMappingHistory, IVeriPayfacCommissionDestination
 from database.session import get_db
 from providers.iveri.contracts import test_envelope
 from providers.iveri.payfac import attach_submerchant, FIELDS
@@ -221,12 +222,88 @@ def retrieve_recurring_mapping(merchant_id: UUID, application_id: UUID, db: Sess
     return _response(_mapping_summary(profile, mapping))
 
 
+class RecurringRenewalInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_previous_version: int = Field(gt=0, strict=True)
+    expected_recurring_profile_version: int = Field(gt=0, strict=True)
+
+
+class RecurringReviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_recurring_profile_version: int = Field(gt=0, strict=True)
+
+
+@router.post(PATH + "/recurring-mapping/renew", status_code=201)
+def renew_recurring_mapping(merchant_id: UUID, application_id: UUID, data: RecurringRenewalInput,
+                            db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    """Restage only the SAME recurring role at a higher credential version."""
+    mid, aid = str(merchant_id), str(application_id)
+    app, profile, mapping = _owned_mapping(db, mid, aid)
+    old_version = mapping.recurring_profile_version
+    new_version = data.expected_recurring_profile_version
+    if old_version != data.expected_previous_version or new_version <= old_version:
+        raise HTTPException(409, "Current prior version and newer staged version required")
+    _validate_mapping(db, app, profile, mapping.recurring_application_id, new_version)
+    # The same master and tenant locks protect archive + replacement as one transaction.
+    # Never rewrite installments, mandates, fee quotes, or prior approvals.
+    history = IVeriPayfacRecurringMappingHistory(application_id=aid,
+        recurring_application_id=mapping.recurring_application_id,
+        recurring_profile_version=old_version, replacement_profile_version=new_version,
+        proposed_by=mapping.proposed_by, reviewed_by=mapping.reviewed_by,
+        superseded_by=str(user.id), original_created_at=mapping.created_at,
+        original_updated_at=mapping.updated_at)
+    try:
+        db.add(history)
+        mapping.recurring_profile_version = new_version
+        mapping.proposed_by, mapping.reviewed_by = str(user.id), None
+        mapping.created_at = utcnow()
+        db.flush()
+        _audit(db, user, mid, profile, "recurring_mapping_renewed")
+        result = _mapping_summary(profile, mapping)
+        db.commit()
+        return _response(result, 201)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Conflicting recurring mapping renewal") from None
+
+
+@router.get(PATH + "/recurring-mapping/history")
+def recurring_mapping_history(merchant_id: UUID, application_id: UUID,
+                              before_version: int | None = Query(default=None, gt=0),
+                              limit: int = Query(default=50, ge=1, le=100),
+                              db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    _, profile, mapping = _owned_mapping(db, str(merchant_id), str(application_id))
+    query = select(IVeriPayfacRecurringMappingHistory).where(
+        IVeriPayfacRecurringMappingHistory.application_id == profile.application_id)
+    if before_version is not None:
+        query = query.where(IVeriPayfacRecurringMappingHistory.recurring_profile_version < before_version)
+    rows = db.scalars(query.order_by(IVeriPayfacRecurringMappingHistory.recurring_profile_version.desc())
+                      .limit(limit + 1)).all()
+    return _response({"application_id": profile.application_id, "source": "sandbox_rehearsal",
+        "history": [dict(recurring_application_id=row.recurring_application_id,
+            recurring_profile_version=row.recurring_profile_version,
+            replacement_profile_version=row.replacement_profile_version,
+            mapping_state="reviewed" if row.reviewed_by else "pending",
+            proposed_by=row.proposed_by, reviewed_by=row.reviewed_by, superseded_by=row.superseded_by,
+            original_created_at=row.original_created_at.isoformat(),
+            original_updated_at=row.original_updated_at.isoformat()) for row in rows[:limit]],
+        "next_before_version": rows[limit - 1].recurring_profile_version if len(rows) > limit else None,
+        "execution_authorized": False, "dispatch_enabled": False, "posting_enabled": False,
+        "live_enabled": False})
+
+
 @router.post(PATH + "/recurring-mapping/review")
-def review_recurring_mapping(merchant_id: UUID, application_id: UUID, db: Session = Depends(get_db),
+def review_recurring_mapping(merchant_id: UUID, application_id: UUID, data: RecurringReviewInput | None = None,
+                             db: Session = Depends(get_db),
                              user: User = Depends(_network_admin)):
     mid, aid = str(merchant_id), str(application_id)
     app, profile, mapping = _owned_mapping(db, mid, aid)
     _validate_mapping(db, app, profile, mapping.recurring_application_id, mapping.recurring_profile_version)
+    renewed = db.scalar(select(IVeriPayfacRecurringMappingHistory.application_id).where(
+        IVeriPayfacRecurringMappingHistory.application_id == aid).limit(1))
+    if ((data is None and renewed is not None) or
+            (data is not None and data.expected_recurring_profile_version != mapping.recurring_profile_version)):
+        raise HTTPException(409, "Explicit current recurring version required for renewal review")
     if mapping.reviewed_by is not None or mapping.proposed_by == str(user.id):
         raise HTTPException(409, "Independent recurring mapping review required")
     mapping.reviewed_by = str(user.id)
