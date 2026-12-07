@@ -413,6 +413,56 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
         assert client.get(beta+"/route-preview").status_code == 409
         assert client.post(bd+"/review").status_code == 409
         assert client.get(bd).json()["state"] == "pending"
+        renewal = dict(expected_previous_version=1, expected_master_profile_version=3)
+        # A revoked master cannot be renewed until a new staged version exists.
+        assert client.post(beta+"/renew",json=renewal).status_code == 409
+        with Session(engine) as db:
+            original = db.get(IVeriPayfacProfile, aids[2])
+            original_actors = (original.proposed_by, original.reviewed_by)
+            save_profile(db, merchant_id=mids[0], application_id=aids[0], environment="sandbox",
+                data=ProfileInput(expected_version=2,certificate_id=uuid4(),provider_application_id=uuid4(),
+                    authentication="legacy",products=["collections"]))
+            db.commit()
+        actor.role = "merchant_admin"
+        assert client.post(beta+"/renew",json=renewal).status_code == 403
+        assert client.get(beta+"/history").status_code == 403
+        actor.role = "platform_admin"
+        assert client.post(alpha+"/renew",json=renewal).status_code == 409
+        assert client.post(beta+"/renew",json={**renewal,"expected_previous_version":2}).status_code == 409
+        assert client.post(beta+"/renew",json={**renewal,"expected_master_profile_version":1}).status_code == 409
+        for forbidden in ("master_application_id","sub_id","funding_reference","settlement_reference"):
+            assert client.post(beta+"/renew",json={**renewal,forbidden:str(uuid4())}).status_code == 422
+        assert client.get(beta+"/route-preview").status_code == 409
+        old = client.get(beta).json()
+        response = client.post(beta+"/renew",json=renewal)
+        assert response.status_code == 201,response.text
+        result = response.json()
+        assert result == {**old,"state":"pending","master_profile_version":3}
+        assert client.post(beta+"/renew",json=renewal).status_code == 409
+        assert client.get(beta+"/route-preview").status_code == 409
+        assert client.get(bm+"/route-preview").status_code == 409
+        assert client.post(beta+"/review",json={"expected_master_profile_version":3}).status_code == 409
+        actor.id = str(uuid4())
+        assert client.post(beta+"/review").status_code == 409
+        assert client.post(beta+"/review",json={"expected_master_profile_version":1}).status_code == 409
+        assert client.post(beta+"/review",json={"expected_master_profile_version":3}).status_code == 200
+        assert client.get(beta+"/route-preview").json()["master_profile_version"] == 3
+        assert client.get(bm+"/route-preview").status_code == 200
+        assert client.get(alpha+"/route-preview").status_code == 409
+        response = client.get(beta+"/history")
+        assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+        prior = response.json()["history"]
+        assert len(prior) == 1 and prior[0]["master_profile_version"] == 1
+        assert prior[0]["replacement_profile_version"] == 3
+        assert (prior[0]["proposed_by"],prior[0]["reviewed_by"]) == original_actors
+        assert prior[0]["funding_reference"] == b["funding_reference"]
+        assert prior[0]["state"] == "reviewed" and prior[0]["live_enabled"] is False
+        assert client.get(beta+"/history?before_version=1").json()["history"] == []
+        assert client.get(alpha+"/history").json()["history"] == []
+        assert client.get(path(mids[1],aids[2])+"/history").status_code == 404
+        assert client.post(bd+"/review").status_code == 409
+        assert client.post(bd,json=instruction).status_code == 409
+        assert client.get(bd).json()["master_profile_version"] == 1
     with Session(engine) as db:
         from database.models.iveri_payfac import IVeriPayfacDisbursement, IVeriPayfacBeneficiary
         assert db.scalar(select(func.count()).select_from(IVeriPayfacBeneficiary)) == 2
