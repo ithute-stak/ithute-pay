@@ -37,6 +37,9 @@ def safe_manifest():
             "GOLINK_RECONCILIATION_ENABLED": "false",
             "SANDBOX_TEST_LAB_ENABLED": "false",
             "AUTO_CREATE_PLATFORM_ADMIN": "false",
+            "IVERI_SANDBOX_READONLY_ENABLED": "false",
+            "IVERI_SANDBOX_TOKENIZATION_ENABLED": "false",
+            "IVERI_SANDBOX_DEBIT_TEST_ENABLED": "false",
         },
     }
 
@@ -126,3 +129,18 @@ def test_failure_does_not_reveal_unrecognized_key_or_nested_payload():
     assert errors
     assert "secret-field-name-internal" not in repr(errors)
     assert "secret-value-private" not in repr(errors)
+
+
+def test_iveri_sandbox_switches_must_be_explicitly_disabled():
+    for key in (
+        "IVERI_SANDBOX_READONLY_ENABLED",
+        "IVERI_SANDBOX_TOKENIZATION_ENABLED",
+        "IVERI_SANDBOX_DEBIT_TEST_ENABLED",
+    ):
+        for unsafe in ("true", "1", "", None, False):
+            manifest = safe_manifest()
+            manifest["switches"][key] = unsafe
+            assert any(key in err for err in validate_manifest(manifest))
+        manifest = safe_manifest()
+        del manifest["switches"][key]
+        assert any(key in err for err in validate_manifest(manifest))

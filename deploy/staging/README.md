@@ -73,6 +73,13 @@ Never run `down -v` until separately approved data destruction is intended.
 
 - CI validates Compose structure and interpolation, but does not deploy an
   image or prove a GHCR registry digest exists.
+- All three iVeri sandbox execution switches (`IVERI_SANDBOX_READONLY_ENABLED`,
+  `IVERI_SANDBOX_TOKENIZATION_ENABLED`, `IVERI_SANDBOX_DEBIT_TEST_ENABLED`)
+  are explicitly false in Compose, overriding the staging-only env file.
+  The non-secret release manifest must explicitly attest all three as false.
+  The PR rehearsal deliberately supplies true dummy values in its env file
+  and verifies false in the actual running container. This is offline safety,
+  not bank sandbox certification.
 - Staging is intentionally offline. External provider sandbox certification
   requires a **separate** approved environment, controlled credentials and
   recorded transaction/callback evidence.

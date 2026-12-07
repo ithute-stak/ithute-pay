@@ -137,7 +137,11 @@ The required disabled switches include `RUN_BACKGROUND_JOBS`,
 the original M-PESA, push, reconciliation and auto-migration controls. These
 attestations must match the actual staging Compose/runtime settings. The
 validator cannot itself prove those settings were applied in a running
-environment. Existing production settings remain unchanged.
+environment. The offline staging manifest must also explicitly include
+`IVERI_SANDBOX_READONLY_ENABLED`, `IVERI_SANDBOX_TOKENIZATION_ENABLED`
+and `IVERI_SANDBOX_DEBIT_TEST_ENABLED`, all as the string `"false"`.
+Older manifests lacking these switches must be updated before review.
+Existing production settings remain unchanged.
 
 
   The synthetic recovery smoke also compares per-tenant, per-status totals in
