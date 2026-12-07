@@ -541,12 +541,56 @@ def test_multi_company_payfac_loan_journey(isolated_payfac):
                        headers=reviewed_by, json={**CONFIRM, "provider_cost_minor": 30}), 409)
     assert expect(client.get(beta_cert_path, headers=reviewed_by))["historical_evidence"] == beta["certification"]["historical_evidence"]
 
+    # Rotate the initial master role. A separate company approval is required;
+    # its submerchant and synthetic destinations stay unchanged.
+    master_profile = f"{API}/admin/iveri/merchants/{master_id}/applications/{initial_id}/environment-profiles/sandbox"
+    expect(client.put(master_profile, headers=proposed_by, json={
+        "expected_version": 1, "certificate_id": str(uuid4()),
+        "provider_application_id": str(uuid4()), "authentication": "legacy",
+        "currency": "LSL", "products": ["collections"],
+    }))
+    company_renewal = {"expected_previous_version": 1, "expected_master_profile_version": 2}
+    expect(client.get(beta_base + "/route-preview", headers=reviewed_by), 409)
+    expect(client.post(alpha_base + "/renew", headers=proposed_by,json=company_renewal),409)
+    prior_profile = expect(client.get(beta_base,headers=reviewed_by))
+    prior_loan = expect(client.get(beta_loan,headers=reviewed_by))
+    prior_beneficiary = expect(client.get(beta_beneficiary,headers=reviewed_by))
+    proposal = expect(client.post(beta_base+"/renew",headers=proposed_by,json=company_renewal),201)
+    assert proposal == {**prior_profile,"master_profile_version":2,"state":"pending"}
+    expect(client.get(beta_base+"/recurring-mapping/route-preview",headers=reviewed_by),409)
+    expect(client.post(beta_base+"/review",headers=reviewed_by),409)
+    expect(client.post(beta_base+"/review",headers=proposed_by,json={"expected_master_profile_version":2}),409)
+    expect(client.post(beta_base+"/review",headers=reviewed_by,json={"expected_master_profile_version":1}),409)
+    approved = expect(client.post(beta_base+"/review",headers=reviewed_by,json={"expected_master_profile_version":2}))
+    assert approved["state"] == "reviewed"
+    inert(approved)
+    assert expect(client.get(beta_base+"/route-preview",headers=reviewed_by))["master_profile_version"] == 2
+    route = machine(client,beta["collection_key"],"GET",COLLECTIONS+"/payfac-recurring-route-preview")
+    assert route["merchant_sub_id"] == beta["sub"]
+    inert(route)
+    assert expect(client.get(beta_loan,headers=reviewed_by)) == prior_loan
+    assert expect(client.get(beta_beneficiary,headers=reviewed_by)) == prior_beneficiary
+    assert not expect(client.get(beta_loan+"/readiness",headers=reviewed_by))["rehearsal_ready"]
+    expect(client.post(beta_beneficiary,headers=reviewed_by,json={**CONFIRM,"account_reference":beta["account"]}),409)
+    past = expect(client.get(beta_base+"/history",headers=reviewed_by))["history"]
+    assert len(past) == 1 and past[0]["master_profile_version"] == 1
+    assert past[0]["replacement_profile_version"] == 2
+    assert past[0]["sub_id"] == beta["sub"] and past[0]["funding_reference"] == beta["funding"]
+    assert past[0]["proposed_by"] == proposer and past[0]["reviewed_by"] == reviewer
+    assert machine(client,beta["collection_key"],"GET",COLLECTIONS+"/payfac-loan-holds/"+shared_loan) == beta["hold"]
+    assert expect(client.get(beta_base+"/installments/"+beta["installment"]+"/split-reconciliation",headers=reviewed_by)) == historical
+    expect(client.post(beta_base+"/installments/"+beta["installment"]+"/settlement-preview",
+                       headers=reviewed_by,json={**CONFIRM,"provider_cost_minor":30}),409)
+    renewed_cert = expect(client.get(beta_cert_path,headers=reviewed_by))
+    assert renewed_cert["checks"]["commission_destination"] == "blocked"
+    assert renewed_cert["historical_evidence"] == beta["certification"]["historical_evidence"]
+
     expect(client.post(NETWORK + "/tenants/" + beta["mid"] + "/suspend", headers=reviewed_by))
     assert_contract_blocks_current_routes()
     machine(client, beta["collection_key"], "GET", COLLECTIONS + "/payfac-recurring-route-preview", status=403)
     machine(client, beta["read"], "GET", loan_url + "/readiness", status=403)
     master_profile = f"{API}/admin/iveri/merchants/{master_id}/applications/{initial_id}/environment-profiles/sandbox"
-    expect(client.post(master_profile + "/revoke", headers=reviewed_by, json={"expected_version": 1}))
+    expect(client.post(master_profile + "/revoke", headers=reviewed_by, json={"expected_version": 2}))
     stale = expect(client.get(beta_cert_path, headers=reviewed_by))
     assert stale["checks"]["initial_master_profile"] == "blocked"
     assert stale["checks"]["recurring_mapping"] == "blocked"
@@ -571,7 +615,7 @@ def test_multi_company_payfac_loan_journey(isolated_payfac):
             route = db.get(IVeriPayfacInstallmentRoute, company["installment"])
             assert route.application_id == company["aid"] and route.draft_id == company["draft"]
             assert route.settlement_model == "provider_direct"
-            assert route.recurring_profile_version == 1
+            assert route.recurring_profile_version == 1 and route.initial_profile_version == 1
         for model in (PaymentIntent, ProviderTransaction, ProviderOperation, Payout, Transfer,
                       Settlement, SettlementInstruction, JournalEntry, JournalLine, LedgerEntry,
                       FundingLedgerEntry, IVeriSyntheticInvoice, WebhookDelivery):

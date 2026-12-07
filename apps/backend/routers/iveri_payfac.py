@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from database.base import utcnow
 from database.models import User
-from database.models.iveri_payfac import IVeriPayfacProfile, IVeriPayfacRecurringMapping, IVeriPayfacRecurringMappingHistory, IVeriPayfacCommissionDestination
+from database.models.iveri_payfac import IVeriPayfacProfile, IVeriPayfacProfileHistory, IVeriPayfacRecurringMapping, IVeriPayfacRecurringMappingHistory, IVeriPayfacCommissionDestination
 from database.session import get_db
 from providers.iveri.contracts import test_envelope
 from providers.iveri.payfac import attach_submerchant, FIELDS
@@ -126,12 +126,88 @@ def propose(merchant_id: UUID, application_id: UUID, data: ProfileInput,
         raise HTTPException(409, "Conflicting PayFac profile") from None
 
 
+class ProfileRenewalInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_previous_version: int = Field(gt=0, strict=True)
+    expected_master_profile_version: int = Field(gt=0, strict=True)
+
+
+class ProfileReviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_master_profile_version: int = Field(gt=0, strict=True)
+
+
+@router.post(PATH + "/renew", status_code=201)
+def renew_profile(merchant_id: UUID, application_id: UUID, data: ProfileRenewalInput,
+                  db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    """Restage the same company identity on a newer version of its initial master role."""
+    mid, aid = str(merchant_id), str(application_id)
+    app, row = _owned(db, mid, aid)
+    master, config = _master(db, row.master_application_id, app)
+    old_version, new_version = row.master_profile_version, data.expected_master_profile_version
+    if (row.state not in ("pending", "reviewed") or old_version != data.expected_previous_version
+            or new_version <= old_version or master.version != new_version):
+        raise HTTPException(409, "Non-suspended company and newer current master version required")
+    try:
+        _fixture(row, mid, config)
+    except ValueError:
+        raise HTTPException(409, "Invalid synthetic company metadata") from None
+    history = IVeriPayfacProfileHistory(
+        application_id=aid, master_application_id=row.master_application_id,
+        master_profile_version=old_version, replacement_profile_version=new_version,
+        sub_id=row.sub_id, name=row.name, city=row.city, region=row.region,
+        postal_code=row.postal_code, address=row.address, category_code=row.category_code,
+        settlement_reference=row.settlement_reference, funding_reference=row.funding_reference,
+        state=row.state, proposed_by=row.proposed_by, reviewed_by=row.reviewed_by,
+        superseded_by=str(user.id), original_created_at=row.created_at, original_updated_at=row.updated_at)
+    try:
+        db.add(history)
+        row.master_profile_version = new_version
+        row.state, row.proposed_by, row.reviewed_by = "pending", str(user.id), None
+        row.created_at = utcnow()
+        db.flush()
+        _audit(db, user, mid, row, "profile_renewed")
+        result = _summary(row)
+        db.commit()
+        return _response(result, 201)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Conflicting company profile renewal") from None
+
+
+@router.get(PATH + "/history")
+def profile_history(merchant_id: UUID, application_id: UUID,
+                    before_version: int | None = Query(default=None, gt=0),
+                    limit: int = Query(default=50, ge=1, le=100),
+                    db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    _, profile = _owned(db, str(merchant_id), str(application_id))
+    query = select(IVeriPayfacProfileHistory).where(
+        IVeriPayfacProfileHistory.application_id == profile.application_id)
+    if before_version is not None:
+        query = query.where(IVeriPayfacProfileHistory.master_profile_version < before_version)
+    rows = db.scalars(query.order_by(IVeriPayfacProfileHistory.master_profile_version.desc()).limit(limit + 1)).all()
+    return _response({"application_id": profile.application_id, "source": "sandbox_rehearsal",
+        "history": [{**_summary(row), "replacement_profile_version": row.replacement_profile_version,
+            "proposed_by": row.proposed_by, "reviewed_by": row.reviewed_by, "superseded_by": row.superseded_by,
+            "original_created_at": row.original_created_at.isoformat(),
+            "original_updated_at": row.original_updated_at.isoformat()} for row in rows[:limit]],
+        "next_before_version": rows[limit - 1].master_profile_version if len(rows) > limit else None,
+        "execution_authorized": False, "dispatch_enabled": False, "posting_enabled": False,
+        "live_enabled": False})
+
+
 @router.post(PATH + "/review")
-def review(merchant_id: UUID, application_id: UUID, db: Session = Depends(get_db),
+def review(merchant_id: UUID, application_id: UUID, data: ProfileReviewInput | None = None,
+           db: Session = Depends(get_db),
            user: User = Depends(_network_admin)):
     mid, aid = str(merchant_id), str(application_id)
     app, row = _owned(db, mid, aid)
     master, _ = _master(db, row.master_application_id, app)
+    renewed = db.scalar(select(IVeriPayfacProfileHistory.application_id).where(
+        IVeriPayfacProfileHistory.application_id == aid).limit(1))
+    if ((data is None and renewed is not None) or
+            (data is not None and data.expected_master_profile_version != row.master_profile_version)):
+        raise HTTPException(409, "Explicit current master version required for renewal review")
     if row.state != "pending" or row.proposed_by == str(user.id) or row.master_profile_version != master.version:
         raise HTTPException(409, "Independent review of current master version required")
     row.state, row.reviewed_by = "reviewed", str(user.id)

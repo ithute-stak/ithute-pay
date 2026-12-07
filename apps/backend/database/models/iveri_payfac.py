@@ -38,6 +38,41 @@ class IVeriPayfacProfile(Base, TimestampMixin):
     )
 
 
+class IVeriPayfacProfileHistory(Base, TimestampMixin):
+    """Superseded company approval and immutable non-secret route descriptors."""
+    __tablename__ = "iveri_payfac_profile_history"
+    application_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("iveri_payfac_profiles.application_id", ondelete="RESTRICT"), primary_key=True)
+    master_profile_version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    master_application_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("applications.id", ondelete="RESTRICT"), nullable=False)
+    replacement_profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    sub_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    city: Mapped[str] = mapped_column(String(64), nullable=False)
+    region: Mapped[str] = mapped_column(String(64), nullable=False)
+    postal_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    address: Mapped[str] = mapped_column(String(64), nullable=False)
+    category_code: Mapped[str] = mapped_column(String(4), nullable=False)
+    settlement_reference: Mapped[str] = mapped_column(String(36), nullable=False)
+    funding_reference: Mapped[str] = mapped_column(String(36), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    proposed_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    reviewed_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    superseded_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    original_created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    original_updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    __table_args__ = (
+        CheckConstraint("application_id <> master_application_id AND settlement_reference <> funding_reference",
+                        name="ck_payfac_profile_history_scope"),
+        CheckConstraint("master_profile_version > 0 AND replacement_profile_version > master_profile_version",
+                        name="ck_payfac_profile_history_version"),
+        CheckConstraint("(state = 'pending' AND reviewed_by IS NULL) OR "
+                        "(state = 'reviewed' AND reviewed_by IS NOT NULL AND proposed_by <> reviewed_by)",
+                        name="ck_payfac_profile_history_review"),
+    )
+
+
 class IVeriPayfacRecurringMapping(Base, TimestampMixin):
     """Optional reviewed recurring role alongside the existing initial role."""
     __tablename__ = "iveri_payfac_recurring_mappings"

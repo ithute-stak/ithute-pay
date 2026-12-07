@@ -729,9 +729,9 @@ intact, on SQLite and migrated PostgreSQL.
 | Developer integration | Scoped test proposal/status/events and offline fixtures | Production scopes, verified results and authenticated delivery; LoanHub integration after certification |
 | Acceptance | Existing offline regression and migrated PostgreSQL journey | Bank-authorized sandbox/UAT, operational release approvals and deployment verification |
 
-Reviewed company and commission destination records intentionally cannot be
-overwritten after credential changes. Recurring mapping renewal is now supported
-for the same role (Phase 7G); company and commission renewal remain outstanding.
+Reviewed records must not be overwritten without preserving prior approval evidence.
+Recurring mapping and same-identity company renewal are now supported (Phases 7G–7H);
+commission destination and beneficiary renewal remain outstanding.
 All renewal workflows must: preserve historical
 route/fee/instruction evidence, require independent review of the next revision,
 and never reactivate an old frozen instruction or treat rotation as bank
@@ -760,6 +760,35 @@ returned. Prior installment, hold, fee and split records remain unchanged;
 existing immutably routed reservations cannot be reinterpreted as using the
 new credentials. Reviewed new routes remain sandbox-only. Suspended or expired
 company contracts, stale credentials and self-review fail closed. This covers
-recurring role version renewal only; initial master profile, company profile,
-beneficiary and commission destination renewal and bank authorization remain
-separate work.
+recurring role version renewal only; company renewal after initial master rotation
+is described in Phase 7H below. Beneficiary and commission destination renewal
+and bank authorization remain separate work.
+
+
+## Initial master credential and company profile renewal (Phase 7H)
+
+Stage a higher sandbox credential version on the **same** registered initial
+master application using the existing environment-profile API. Every company
+bound to the prior version fails closed until individually renewed and reviewed.
+A platform administrator can POST the company profile path + `/renew` with
+`expected_previous_version` and `expected_master_profile_version`. No changes
+to the master application, company descriptors, submerchant, settlement or
+funding references are permitted. A suspended company cannot be renewed by
+this endpoint, and existing tenant-contract eligibility remains mandatory
+for enrolled companies.
+
+Renewal atomically records the old approval and full non-secret descriptors
+in the company history table and returns the current profile to pending.
+A different platform administrator must POST `/review` with the exact new
+`expected_master_profile_version`. Initial first-time review still accepts
+the legacy no-body request. GET `/history` provides tenant-scoped administrator
+history (optional `before_version` and `limit` 1–100) with no provider secrets.
+
+After review, local initial routing can resume; recurring routing also requires
+its separately reviewed, current, distinct recurring role. Existing frozen
+installment routes, holds, commission quotes, split evidence, disbursements,
+and beneficiaries retain their prior versions. Stale evidence cannot be used
+as a new transaction or silently rebound to revised credentials. The commission
+destination remains blocked until its own renewal workflow; historic records
+remain readable. This is a sandbox-only same-identity credential lifecycle task,
+not bank account changes, verification, certification, or permission to move funds.
