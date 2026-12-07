@@ -363,3 +363,70 @@ historically, but cannot produce a current readiness match. No approval,
 proposal, bank transfer or other financial mutation is exposed by this
 scope. Existing collection APIs and Model A are unchanged. LoanHub itself
 is not modified; these endpoints are for future developer integration.
+
+
+## LoanHub developer proposal API (Phase 6B)
+
+Use a separate application-specific test key with the single scope
+`payments:disbursements:submit:test`. It is **proposal-only**: it cannot
+read status, approve, suspend, dispatch or access other payment APIs. The
+Phase 6A read scope remains unchanged. The existing admin credential
+issuance and inactive tenant test-credential issuance/rotation accept the
+new scope; neither mixed scopes nor wildcards nor live keys are accepted.
+Use a separate read key to poll status. The company must have an active
+test application and current reviewed PayFac/master configuration, with
+any existing tenant contract approved, verified, effective and unexpired.
+
+| Method | Path (relative to /api/v1) | Purpose |
+|---|---|---|
+| POST | /payments/payfac/beneficiaries/{borrower_reference} | Propose a synthetic beneficiary |
+| POST | /payments/payfac/disbursements/{loan_reference} | Propose a synthetic loan instruction |
+
+Example beneficiary body (generate distinct synthetic UUIDs):
+
+```json
+{
+  "confirm_synthetic_only": true,
+  "account_reference": "7e5ccab1-0740-4a1b-822c-893ed4b03652"
+}
+```
+
+Example disbursement body (borrower UUID is the path reference used above):
+
+```json
+{
+  "confirm_synthetic_only": true,
+  "borrower_reference": "f90ee526-89d4-4ab4-b5d2-e85bf0d4d7de",
+  "principal_minor": 100025,
+  "commission_bps": 200,
+  "provider_cost_minor": 35
+}
+```
+
+Use Authorization Bearer authentication and the existing request signature
+headers when required. References are opaque, nonzero UUIDs; never send
+actual account numbers, personal information, provider credentials or
+caller-selected company/master identifiers. Amounts are integer LSL minor
+units. The supplied commission basis points and estimated provider cost
+are explicit synthetic inputs, not a certified tariff; the server freezes
+the calculated borrower credit, commission and total lender debit.
+
+A new accepted proposal returns HTTP 201 and state pending. Exact retries
+with the same reference and frozen terms in the same current application
+return HTTP 200 with the existing state, even across key rotation. The
+loan reference is unique within a merchant (cannot be reused in another
+application under that merchant); a beneficiary is unique by application
+and borrower reference, with a globally unique synthetic account
+reference. Conflicting, stale or suspended proposals return a generic
+409; invalid data returns 422. There is no overwrite or duplicate audit
+entry on repeat. Creation and the audit event are atomic; the API key
+ID is recorded as proposer, not a client-supplied actor, and no secret is
+stored in audit metadata. Responses use the Phase 6A redacted fields.
+
+Use the existing platform-admin dashboard to independently review the
+pending records. A submission credential or ordinary developer user
+cannot approve them. Suspended beneficiaries cannot be reactivated by
+submission. Both records must be reviewed and current for a positive
+readiness rehearsal. This is still **not** a bank-verified beneficiary,
+funds reservation, payout, ledger posting or real transfer. All execution
+flags remain false and no new provider operation is introduced.

@@ -1,8 +1,9 @@
 """Offline disbursement preparation only. No bank commands or account balances.
 
-The caller provides authenticated platform actor and tenant scope and owns the
-transaction. Collection credentials establish the company relationship only,
-not a disbursement capability. All references and costs are synthetic.
+The caller provides an authenticated platform actor or a dedicated test API
+key ID and tenant scope, and owns the transaction. Review is platform-admin
+only at the router boundary. Collection credentials alone do not authorize
+submissions. All references and costs are synthetic.
 """
 from uuid import UUID
 from sqlalchemy import or_, select

@@ -24,13 +24,13 @@ router = APIRouter(prefix="/tenant-portal", tags=["Tenant POS Credentials"])
 
 # Do not issue payment/transfer/payout scopes before payment routing enforces
 # tenant KYC, shortcode activation and signed commercial agreement gates.
-SAFE_TEST_SCOPES = frozenset({"events:read", "webhooks:read", "payments:capabilities:read", "payments:collections:test", "payments:customers:test", "payments:batches:test", "payments:refunds:test", "payments:requests:test", "payments:pos:test", "payments:settlements:test", "payments:disbursements:test"})
+SAFE_TEST_SCOPES = frozenset({"events:read", "webhooks:read", "payments:capabilities:read", "payments:collections:test", "payments:customers:test", "payments:batches:test", "payments:refunds:test", "payments:requests:test", "payments:pos:test", "payments:settlements:test", "payments:disbursements:test", "payments:disbursements:submit:test"})
 
 
 def _safe_scopes(scopes):
     return bool(scopes) and scopes.issubset(SAFE_TEST_SCOPES) and (
-        not scopes.intersection({"payments:capabilities:read", "payments:collections:test", "payments:customers:test", "payments:batches:test", "payments:refunds:test", "payments:requests:test", "payments:pos:test", "payments:settlements:test", "payments:disbursements:test"})
-        or scopes in ({"payments:capabilities:read"}, {"payments:collections:test"}, {"payments:customers:test"}, {"payments:batches:test"}, {"payments:refunds:test"}, {"payments:requests:test"}, {"payments:pos:test"}, {"payments:settlements:test"}, {"payments:disbursements:test"}))
+        not scopes.intersection({"payments:capabilities:read", "payments:collections:test", "payments:customers:test", "payments:batches:test", "payments:refunds:test", "payments:requests:test", "payments:pos:test", "payments:settlements:test", "payments:disbursements:test", "payments:disbursements:submit:test"})
+        or scopes in ({"payments:capabilities:read"}, {"payments:collections:test"}, {"payments:customers:test"}, {"payments:batches:test"}, {"payments:refunds:test"}, {"payments:requests:test"}, {"payments:pos:test"}, {"payments:settlements:test"}, {"payments:disbursements:test"}, {"payments:disbursements:submit:test"}))
 
 
 class TestCredentialCreate(BaseModel):
