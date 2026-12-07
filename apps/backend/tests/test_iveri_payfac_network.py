@@ -426,7 +426,13 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
         actor.role = "merchant_admin"
         assert client.post(beta+"/renew",json=renewal).status_code == 403
         assert client.get(beta+"/history").status_code == 403
+        assert client.post(destination+"/renew",json=renewal).status_code == 403
+        assert client.get(destination+"/history").status_code == 403
         actor.role = "platform_admin"
+        assert client.post(destination+"/renew",json=renewal).status_code == 409
+        assert client.get(destination+"/history").json()["history"] == []
+        assert client.get(alpha+"/commission-destination/history").status_code == 404
+        assert client.post(destination+"/renew",json={**renewal,"account_reference":str(uuid4())}).status_code == 422
         assert client.post(alpha+"/renew",json=renewal).status_code == 409
         assert client.post(beta+"/renew",json={**renewal,"expected_previous_version":2}).status_code == 409
         assert client.post(beta+"/renew",json={**renewal,"expected_master_profile_version":1}).status_code == 409

@@ -730,8 +730,8 @@ intact, on SQLite and migrated PostgreSQL.
 | Acceptance | Existing offline regression and migrated PostgreSQL journey | Bank-authorized sandbox/UAT, operational release approvals and deployment verification |
 
 Reviewed records must not be overwritten without preserving prior approval evidence.
-Recurring mapping and same-identity company renewal are now supported (Phases 7G–7H);
-commission destination and beneficiary renewal remain outstanding.
+Recurring mapping, same-identity company and commission destination renewal are now
+supported (Phases 7G–7I); beneficiary renewal remains outstanding.
 All renewal workflows must: preserve historical
 route/fee/instruction evidence, require independent review of the next revision,
 and never reactivate an old frozen instruction or treat rotation as bank
@@ -761,8 +761,8 @@ existing immutably routed reservations cannot be reinterpreted as using the
 new credentials. Reviewed new routes remain sandbox-only. Suspended or expired
 company contracts, stale credentials and self-review fail closed. This covers
 recurring role version renewal only; company renewal after initial master rotation
-is described in Phase 7H below. Beneficiary and commission destination renewal
-and bank authorization remain separate work.
+is described in Phase 7H below; commission renewal is described in Phase 7I.
+Beneficiary renewal and bank authorization remain separate work.
 
 
 ## Initial master credential and company profile renewal (Phase 7H)
@@ -792,3 +792,29 @@ as a new transaction or silently rebound to revised credentials. The commission
 destination remains blocked until its own renewal workflow; historic records
 remain readable. This is a sandbox-only same-identity credential lifecycle task,
 not bank account changes, verification, certification, or permission to move funds.
+
+## Master commission destination renewal (Phase 7I)
+
+After staging a higher sandbox collection credential version on the same
+registered master application, each company must renew its own approval
+(Phase 7H). The platform commission destination also fails closed until
+separately renewed and reviewed. A platform administrator can POST the
+master PayFac path + `/commission-destination/renew` with
+`expected_previous_version` and `expected_master_profile_version`.
+Only the exact current higher staged version can be used; changing account
+references or master identity is not supported, and suspended destinations
+cannot be renewed.
+
+Migration 0068 preserves each prior approval, synthetic reference, actors and
+original timestamps in a separate history table. The new approval is pending
+until an independent platform administrator POSTs `/commission-destination/review`
+with the exact new `expected_master_profile_version`. First-time review remains
+compatible with no-body requests. GET `/commission-destination/history` provides
+master-scoped administrator history with optional `before_version` and `limit`
+(1–100). It contains no real bank details or credentials.
+
+The existing Model A direct settlement engine is unchanged. Historical
+installment routes, commission calculations, and matched split evidence
+remain readable and cannot be repriced or rebound to new credentials.
+Local review is not bank verification or certification, and actual financial
+execution remains disabled.

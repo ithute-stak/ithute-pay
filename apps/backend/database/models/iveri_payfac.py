@@ -179,6 +179,30 @@ class IVeriPayfacCommissionDestination(Base, TimestampMixin):
     )
 
 
+class IVeriPayfacCommissionDestinationHistory(Base, TimestampMixin):
+    """Superseded synthetic commission destination approvals, never bank evidence."""
+    __tablename__ = "iveri_payfac_commission_history"
+    master_application_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("iveri_payfac_commission_destinations.master_application_id", ondelete="RESTRICT"),
+        primary_key=True)
+    master_profile_version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    replacement_profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    account_reference: Mapped[str] = mapped_column(String(36), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    proposed_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    reviewed_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    superseded_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    original_created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    original_updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    __table_args__ = (
+        CheckConstraint("master_profile_version > 0 AND replacement_profile_version > master_profile_version",
+                        name="ck_payfac_comm_history_version"),
+        CheckConstraint("(state = 'pending' AND reviewed_by IS NULL) OR "
+                        "(state = 'reviewed' AND reviewed_by IS NOT NULL AND proposed_by <> reviewed_by)",
+                        name="ck_payfac_comm_history_review"),
+    )
+
+
 class IVeriPayfacSplitEvidence(Base, TimestampMixin):
     """One matched synthetic report per installment; never a bank receipt or posting."""
     __tablename__ = "iveri_payfac_split_evidence"
