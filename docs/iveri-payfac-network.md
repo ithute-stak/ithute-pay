@@ -845,3 +845,14 @@ again merely because a beneficiary was renewed. Only a separately reviewed
 new instruction on the current route can produce a local synthetic match.
 No bank verification, money movement, financial posting or production activation
 is performed. Model A and the existing M-Pesa integration remain unchanged.
+
+## Phase 7K–7M — operator configuration and readiness
+
+Phase 7K added the **Credential renewals** tab for company, recurring mapping,
+commission and borrower beneficiary versions, independent review and archived
+approval history. Phase 7L added **Recurring collections** for initial recurring
+mapping, version validation, independent review and local descriptor previews.
+Phase 7M adds ordered setup guidance to the read-only certification readiness
+panel. See the [operator runbook](iveri-payfac-operator-runbook.md) for the
+current configuration sequence, evidence requirements, failure handling and
+the explicit boundary between internal rehearsal and bank-approved execution.

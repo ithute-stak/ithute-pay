@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { AlertTriangle, CheckCircle2, ClipboardCheck, Download, Lock, RefreshCw } from "lucide-react";
 
 const API = process.env.NEXT_PUBLIC_API_BASE ?? "/api/v1";
@@ -148,6 +149,48 @@ function handoffReport(inventory: Inventory, loadedAt: Date) {
 function localComplete(state: CheckState) {
   return state === "local_reviewed" || state === "local_current";
 }
+type SetupTab = "companies" | "recurring" | "settlement" | "renewals";
+type SetupAction = {description: string; tab?: SetupTab; href?: string; label?: string};
+const setupOrder: (keyof typeof checks)[] = ["tenant_contract", "initial_master_profile", "company_profile", "recurring_mapping", "commission_destination", "commercial_agreement"];
+// Instructions only; the API remains the authoritative source of state.
+function setupAction(key: keyof typeof checks, state: CheckState): SetupAction {
+  if (localComplete(state)) return {description: "Local evidence recorded. Revalidate after any scope or credential change."};
+  switch (key) {
+    case "tenant_contract":
+      return {description: "Verify the registered master, company contract, local KYC review, custody policy and effective dates in Merchant network. Independent review is required.", href: "/dashboard/merchant-network", label: "Open Merchant network"};
+    case "initial_master_profile":
+      if (state === "stale_or_unbound") return {description: "The bound initial version is stale. Verify the newer staged sandbox credential, then renew the same company identity and obtain independent review.", tab: "renewals", label: "Open Credential renewals"};
+      if (state === "not_recorded") return {description: "Stage the registered master's initial sandbox application with LSL and collections, then bind it through Company onboarding.", href: "/dashboard/providers/iveri/environment-profiles", label: "Open Environment profiles"};
+      return {description: "Inspect the initial sandbox profile, registered master, eligible contract, and local credential validation. Do not change the company identity to bypass a block.", href: "/dashboard/providers/iveri/environment-profiles", label: "Open Environment profiles"};
+    case "company_profile":
+      if (state === "suspended") return {description: "Stop new company operations. Investigate suspension and escalate to the authorized administrator; renewal cannot reactivate this company."};
+      return {description: state === "pending_review" ? "A different administrator must review the existing synthetic company profile at its current bound version." : "Load the company profile and, if absent, propose a synthetic profile with distinct funding and settlement references. Obtain independent review.", tab: "companies", label: "Open Company onboarding"};
+    case "recurring_mapping":
+      return {description: state === "blocked" || state === "stale_or_unbound" ? "Check the reviewed company and both master credentials. If the same recurring role has a newer staged version, renew it in Credential renewals before independent review." : "Select the distinct recurring sandbox role, verify the staged version, propose the mapping and obtain independent review. Preview routing locally.", tab: "recurring", label: "Open Recurring collections"};
+    case "commission_destination":
+      return {description: "Load the master commission destination. Propose or independently review if appropriate; use Credential renewals for a newer version of the same identity. Never enter real bank details.", tab: "settlement", label: "Open Settlement and commission"};
+    case "commercial_agreement":
+      return {description: "Use the existing iVeri commercial agreement workflow for the selected merchant. Verify the proposed terms, Model A and independent approval before preparing fee evidence."};
+  }
+}
+function SetupRoadmap({inventory, disabled, onNavigate}: {inventory: Inventory; disabled: boolean; onNavigate: (tab: SetupTab) => void}) {
+  const first = setupOrder.find(key => !localComplete(inventory.checks[key]));
+  return <section aria-label="Operational setup sequence" className="rounded-2xl border border-border bg-card p-5 space-y-3">
+    <h3 className="font-bold">Operational setup sequence</h3>
+    <p className="text-sm text-muted-foreground">Resolve prerequisites in order. This is local sandbox guidance only; no action here grants approval or enables execution.</p>
+    <p className="rounded-xl border border-border p-3 text-sm font-semibold">{first ? "Recommended next check: " + checks[first] : "All six local checks are recorded. Continue with controlled offline evidence and external handoff; production remains NO GO."}</p>
+    <ol className="space-y-2">{setupOrder.map((key, index) => {
+      const state = inventory.checks[key], action = setupAction(key, state);
+      return <li key={key} className="rounded-xl border border-border p-3 space-y-2 text-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2"><p className="font-semibold">{index + 1}. {checks[key]}</p><span className="text-xs text-muted-foreground">Status: {states[state]}</span></div>
+        <p className="text-muted-foreground">{action.description}</p>
+        {action.tab && <button type="button" disabled={disabled} onClick={()=>onNavigate(action.tab!)} className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold disabled:opacity-50">{action.label}</button>}
+        {action.href && !disabled && <Link href={action.href} className="inline-block text-xs font-semibold underline">{action.label}</Link>}
+      </li>;
+    })}</ol>
+    <p className="text-xs text-muted-foreground">Reload readiness after changes. Historical counts and redacted handoff files are not proof of current routing or bank approval.</p>
+  </section>;
+}
 function CountGrid({labels, values}: {labels: Record<string, string>; values: Record<string, number>}) {
   return <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
     {Object.entries(labels).map(([key, label]) => <div key={key} className="min-w-0 rounded-xl border border-border p-4">
@@ -156,8 +199,8 @@ function CountGrid({labels, values}: {labels: Record<string, string>; values: Re
     </div>)}
   </dl>;
 }
-export function CompanyCertificationPanel({merchant, application, disabled}: {
-  merchant: string; application: string; disabled: boolean;
+export function CompanyCertificationPanel({merchant, application, disabled, onNavigate}: {
+  merchant: string; application: string; disabled: boolean; onNavigate: (tab: SetupTab) => void;
 }) {
   const [inventory, setInventory] = useState<Inventory | null>(null);
   const [busy, setBusy] = useState(false);
@@ -245,6 +288,7 @@ export function CompanyCertificationPanel({merchant, application, disabled}: {
           })}
         </dl>
       </section>
+      <SetupRoadmap inventory={inventory} disabled={disabled||busy} onNavigate={onNavigate}/>
       <section aria-label="Unexpired test API credentials" className="rounded-2xl border border-border bg-card p-5 space-y-3">
         <h3 className="font-bold">Unexpired test API credentials</h3>
         <p className="text-sm text-muted-foreground">Counts only; not a grant of current access or transaction authorization.</p>

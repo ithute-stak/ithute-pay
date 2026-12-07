@@ -207,7 +207,7 @@ export default function PayFacCompaniesPage() {
         onChanged={()=>{reset();setRevision(r=>r+1);}}/>
     </div>}
     {view==="certification"&&<div role="tabpanel" id="payfac-certification-panel" aria-labelledby="payfac-certification-tab">
-      {scoped?<CompanyCertificationPanel key={merchant+":"+application+":"+revision} merchant={merchant} application={application} disabled={busy}/>:
+      {scoped?<CompanyCertificationPanel key={merchant+":"+application+":"+revision} merchant={merchant} application={application} disabled={busy} onNavigate={tab=>setView(tab)}/>:
         <section className="rounded-2xl border border-border bg-card p-5"><h2 className="font-bold">Company certification readiness</h2><p className="text-sm text-muted-foreground">Select an active lending company and its test application above. Production remains locked.</p></section>}
     </div>}
     {view==="disbursements"&&<div role="tabpanel" id="payfac-disbursements-panel" aria-labelledby="payfac-disbursements-tab" className="space-y-5">
