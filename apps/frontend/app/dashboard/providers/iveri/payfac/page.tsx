@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { CredentialRenewalPanel } from "./renewal-panel";
 import { CompanyCertificationPanel } from "./certification-panel";
 import { DeveloperCredentialsPanel } from "./developer-credentials-panel";
 import { CompanyDisbursementPanel } from "./disbursement-panel";
@@ -50,7 +51,7 @@ export default function PayFacCompaniesPage() {
   const allowed=user?.role==="platform_admin"||user?.role==="platform_super_admin";
   const {data:merchants=[],isError:merchantError}=useAdminMerchantsQuery(undefined,{skip:!allowed});
   const {data:applications=[],isError:appError}=useAdminApplicationsQuery(undefined,{skip:!allowed});
-  const [view,setView]=useState<"companies"|"settlement"|"disbursements"|"developer"|"certification">("companies");
+  const [view,setView]=useState<"companies"|"settlement"|"disbursements"|"developer"|"certification"|"renewals">("companies");
   const [master,setMaster]=useState("");
   const [revision,setRevision]=useState(0);
   const [masterError,setMasterError]=useState("");
@@ -95,6 +96,7 @@ export default function PayFacCompaniesPage() {
         if(!missing||!masterApps.some(a=>a.id===masterApp))throw new Error();
         body=JSON.stringify({...form,master_application_id:masterApp,settlement_reference:crypto.randomUUID(),funding_reference:crypto.randomUUID()});
       }
+      if(action==="review"&&profile)body=JSON.stringify({expected_master_profile_version:profile.master_profile_version});
       const res=await fetch(path+(action==="preview"?"/route-preview":action==="review"?"/review":action==="suspend"?"/suspend":""),{
         method,credentials:"include",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},body
       });
@@ -134,6 +136,7 @@ export default function PayFacCompaniesPage() {
       <button type="button" role="tab" id="payfac-settlement-tab" aria-controls="payfac-settlement-panel" aria-selected={view==="settlement"} className={button+(view==="settlement"?" bg-muted":"")} onClick={()=>setView("settlement")}>Settlement and commission</button>
       <button type="button" role="tab" id="payfac-disbursements-tab" aria-controls="payfac-disbursements-panel" aria-selected={view==="disbursements"} className={button+(view==="disbursements"?" bg-muted":"")} onClick={()=>setView("disbursements")}>Loan disbursements</button>
       <button type="button" role="tab" id="payfac-developer-tab" aria-controls="payfac-developer-panel" aria-selected={view==="developer"} className={button+(view==="developer"?" bg-muted":"")} onClick={()=>setView("developer")}>Developer integration</button>
+      <button type="button" role="tab" id="payfac-renewals-tab" aria-controls="payfac-renewals-panel" aria-selected={view==="renewals"} className={button+(view==="renewals"?" bg-muted":"")} onClick={()=>setView("renewals")}>Credential renewals</button>
       <button type="button" role="tab" id="payfac-certification-tab" aria-controls="payfac-certification-panel" aria-selected={view==="certification"} className={button+(view==="certification"?" bg-muted":"")} onClick={()=>setView("certification")}>Certification readiness</button>
     </div>
     <section aria-label="Company scope" className="rounded-2xl border border-border bg-card p-5 space-y-4">
@@ -146,7 +149,7 @@ export default function PayFacCompaniesPage() {
           <option value="">Choose test application</option>{lenderApps.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
         </select></label>
       </div>
-      {view!=="certification"&&<><button className={button} disabled={!scoped||busy} onClick={()=>void request("load")}>Load company profile</button>
+      {view!=="certification"&&view!=="renewals"&&<><button className={button} disabled={!scoped||busy} onClick={()=>void request("load")}>Load company profile</button>
       {message&&<p role="status" className="text-sm">{message}</p>}</>}
     </section>
     {view==="companies"&&<div role="tabpanel" id="payfac-companies-panel" aria-labelledby="payfac-companies-tab" className="space-y-5">
@@ -190,6 +193,11 @@ export default function PayFacCompaniesPage() {
     {view==="developer"&&<div role="tabpanel" id="payfac-developer-panel" aria-labelledby="payfac-developer-tab">
       {profile&&scoped?<DeveloperCredentialsPanel key={merchant+":"+application+":"+profile.state+":"+revision} merchant={merchant} application={application} reviewed={profile.state==="reviewed"} disabled={busy}/>:
         <section className="rounded-2xl border border-border bg-card p-5"><h2 className="font-bold">PayFac developer integration</h2><p className="text-sm text-muted-foreground">Select and load the company profile to manage its sandbox credentials.</p></section>}
+    </div>}
+    {view==="renewals"&&<div role="tabpanel" id="payfac-renewals-panel" aria-labelledby="payfac-renewals-tab">
+      <CredentialRenewalPanel key={master+":"+merchant+":"+application} master={master} masterApps={masterApps}
+        merchant={scoped?merchant:""} application={scoped?application:""} disabled={busy}
+        onChanged={()=>{reset();setRevision(r=>r+1);}}/>
     </div>}
     {view==="certification"&&<div role="tabpanel" id="payfac-certification-panel" aria-labelledby="payfac-certification-tab">
       {scoped?<CompanyCertificationPanel key={merchant+":"+application+":"+revision} merchant={merchant} application={application} disabled={busy}/>:

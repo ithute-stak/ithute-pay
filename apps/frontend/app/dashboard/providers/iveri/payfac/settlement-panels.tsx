@@ -67,7 +67,7 @@ function DestinationActions({merchant,application,disabled,onRefresh}:{merchant:
       if(action==="propose"&&(!missing||!confirmed))throw new Error();
       const res=await request(path(merchant,application)+"/commission-destination"+
         (action==="review"?"/review":action==="suspend"?"/suspend":""),action==="load"?"GET":"POST",
-        reference?{account_reference:reference,confirm_synthetic_only:true}:undefined);
+        reference?{account_reference:reference,confirm_synthetic_only:true}:action==="review"&&destination?{expected_master_profile_version:destination.master_profile_version}:undefined);
       if(action==="load"&&res.status===404){setDestination(null);setMissing(true);setMessage("No destination available for this application. The server must validate any new proposal.");return;}
       if(!res.ok)throw new Error();
       const data:unknown=await res.json();

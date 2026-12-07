@@ -106,7 +106,7 @@ export function CompanyDisbursementPanel({merchant,profile,disabled=false}:{merc
     setBusy(true);setReadiness(null);setConfirmBeneficiary(false);setBeneficiaryMessage("");
     try{
       const res=await request(base+"/beneficiaries/"+borrower+(action==="review"?"/review":action==="suspend"?"/suspend":""),
-        action==="load"?"GET":"POST",action==="propose"?{account_reference:account,confirm_synthetic_only:true}:undefined);
+        action==="load"?"GET":"POST",action==="propose"?{account_reference:account,confirm_synthetic_only:true}:action==="review"&&beneficiary?{expected_master_profile_version:beneficiary.master_profile_version}:undefined);
       if(action==="load"&&res.status===404){
         setBeneficiary(null);setMissingBeneficiary(true);setAccount(crypto.randomUUID());
         setBeneficiaryMessage("No synthetic beneficiary found.");return;
