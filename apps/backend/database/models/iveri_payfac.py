@@ -60,10 +60,10 @@ class IVeriPayfacRecurringMappingHistory(Base, TimestampMixin):
     """Superseded recurring role approvals: immutable, non-secret local evidence."""
     __tablename__ = "iveri_payfac_recurring_mapping_history"
     application_id: Mapped[str] = mapped_column(
-        ForeignKey("iveri_payfac_recurring_mappings.application_id", ondelete="RESTRICT"), primary_key=True)
+        String(36), ForeignKey("iveri_payfac_recurring_mappings.application_id", ondelete="RESTRICT"), primary_key=True)
     recurring_profile_version: Mapped[int] = mapped_column(Integer, primary_key=True)
     recurring_application_id: Mapped[str] = mapped_column(
-        ForeignKey("applications.id", ondelete="RESTRICT"), nullable=False)
+        String(36), ForeignKey("applications.id", ondelete="RESTRICT"), nullable=False)
     replacement_profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
     proposed_by: Mapped[str] = mapped_column(String(36), nullable=False)
     reviewed_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
