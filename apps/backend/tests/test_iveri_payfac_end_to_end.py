@@ -555,6 +555,7 @@ def test_multi_company_payfac_loan_journey(isolated_payfac):
     prior_profile = expect(client.get(beta_base,headers=reviewed_by))
     prior_loan = expect(client.get(beta_loan,headers=reviewed_by))
     prior_beneficiary = expect(client.get(beta_beneficiary,headers=reviewed_by))
+    expect(client.post(beta_beneficiary+"/renew",headers=proposed_by,json=company_renewal),409)
     proposal = expect(client.post(beta_base+"/renew",headers=proposed_by,json=company_renewal),201)
     assert proposal == {**prior_profile,"master_profile_version":2,"state":"pending"}
     expect(client.get(beta_base+"/recurring-mapping/route-preview",headers=reviewed_by),409)
@@ -620,6 +621,62 @@ def test_multi_company_payfac_loan_journey(isolated_payfac):
     expect(client.post(beta_base+"/installments/"+beta["installment"]+"/settlement-preview",
         headers=reviewed_by, json={**CONFIRM,"provider_cost_minor":30}),409)
 
+    # A renewed beneficiary is independently approved on the same account;
+    # only new instructions at the current version can match it.
+    expect(client.post(beta_beneficiary+"/renew",headers=proposed_by,
+        json={**company_renewal,"account_reference":str(uuid4())}),422)
+    expect(client.post(beta_beneficiary+"/renew",headers=proposed_by,
+        json={**company_renewal,"expected_previous_version":2}),409)
+    expect(client.post(beta_beneficiary+"/renew",headers=proposed_by,
+        json={**company_renewal,"expected_master_profile_version":3}),409)
+    wrong_beneficiary = alpha_base + "/beneficiaries/" + beta["borrower"]
+    expect(client.post(wrong_beneficiary+"/renew",headers=proposed_by,json=company_renewal),404)
+    expect(client.get(wrong_beneficiary+"/history",headers=reviewed_by),404)
+    expect(client.post(alpha_base+"/beneficiaries/"+alpha["borrower"]+"/renew",
+        headers=proposed_by,json=company_renewal),409)
+    renewed_ben = expect(client.post(beta_beneficiary+"/renew",headers=proposed_by,json=company_renewal),201)
+    assert renewed_ben == {**prior_beneficiary,"master_profile_version":2,"state":"pending"}
+    inert(renewed_ben)
+    expect(client.post(beta_beneficiary+"/renew",headers=proposed_by,json=company_renewal),409)
+    expect(client.post(beta_beneficiary+"/review",headers=reviewed_by),409)
+    expect(client.post(beta_beneficiary+"/review",headers=proposed_by,json={"expected_master_profile_version":2}),409)
+    expect(client.post(beta_beneficiary+"/review",headers=reviewed_by,json={"expected_master_profile_version":1}),409)
+    new_loan = beta_base + "/disbursements/" + str(uuid4())
+    new_terms = {**CONFIRM,"borrower_reference":beta["borrower"],"principal_minor":beta["principal"],
+                 "commission_bps":200,"provider_cost_minor":35}
+    expect(client.post(beta_loan,headers=proposed_by,json=new_terms),409)
+    expect(client.post(new_loan,headers=proposed_by,json=new_terms),201)
+    expect(client.post(new_loan+"/review",headers=reviewed_by))
+    assert expect(client.get(new_loan+"/readiness",headers=reviewed_by))["readiness_reason"] == "beneficiary_not_reviewed"
+    approved_ben = expect(client.post(beta_beneficiary+"/review",headers=reviewed_by,
+        json={"expected_master_profile_version":2}))
+    assert approved_ben == {**renewed_ben,"state":"reviewed"}
+    past = expect(client.get(beta_beneficiary+"/history",headers=reviewed_by))["history"]
+    assert len(past) == 1 and past[0]["master_profile_version"] == 1
+    assert past[0]["replacement_profile_version"] == 2 and past[0]["account_reference"] == beta["account"]
+    assert past[0]["funding_reference"] == beta["funding"] and past[0]["sub_id"] == beta["sub"]
+    assert past[0]["state"] == "reviewed" and past[0]["proposed_by"] == beta["submit_id"]
+    assert past[0]["reviewed_by"] == reviewer and past[0]["superseded_by"] == proposer
+    inert(past[0])
+    assert expect(client.get(beta_beneficiary+"/history?before_version=1",headers=reviewed_by))["history"] == []
+    assert expect(client.get(beta_loan,headers=reviewed_by)) == prior_loan
+    assert not expect(client.get(beta_loan+"/readiness",headers=reviewed_by))["rehearsal_ready"]
+    ready = expect(client.get(new_loan+"/readiness",headers=reviewed_by))
+    assert ready["rehearsal_ready"] and ready["beneficiary_account_reference"] == beta["account"]
+    inert(ready)
+    events = machine(client,beta["read"],"GET",events_url)["items"]
+    renewed_events = [e for e in events if e["type"] == "payfac.rehearsal.beneficiary.renewed"]
+    assert len(renewed_events) == 1 and renewed_events[0]["data"]["master_profile_version"] == 2
+    assert renewed_events[0]["data"]["state"] == "pending"
+    assert beta["account"] not in json.dumps(renewed_events)
+    assert beta["funding"] not in json.dumps(renewed_events)
+    history_counts = {**beta["certification"]["historical_evidence"],
+        "disbursement_proposals":2,"reviewed_disbursements":2,"offline_events":8}
+    assert expect(client.get(beta_cert_path,headers=reviewed_by))["historical_evidence"] == history_counts
+    # All earlier counts are preserved except the four new offline lifecycle events
+    # and the explicitly proposed and reviewed new loan.
+    beta["certification"]["historical_evidence"] = history_counts
+
     expect(client.post(NETWORK + "/tenants/" + beta["mid"] + "/suspend", headers=reviewed_by))
     assert_contract_blocks_current_routes()
     machine(client, beta["collection_key"], "GET", COLLECTIONS + "/payfac-recurring-route-preview", status=403)
@@ -636,13 +693,14 @@ def test_multi_company_payfac_loan_journey(isolated_payfac):
 
     # Persistent synthetic evidence exists exactly once, with no financial side effects.
     with Session(engine) as db:
-        for model in (IVeriPayfacProfile, IVeriPayfacDisbursement, IVeriPayfacBeneficiary,
+        for model in (IVeriPayfacProfile, IVeriPayfacBeneficiary,
                       CollectionDraft, CardInstallment, LenderRepaymentSnapshot, LoanRepaymentHold,
                       IVeriPayfacLoanBinding, IVeriPayfacInstallmentRoute,
                       CardInstallmentFeeSnapshot, IVeriPayfacSplitEvidence):
             assert db.scalar(select(func.count()).select_from(model)) == 2, model.__name__
+        assert db.scalar(select(func.count()).select_from(IVeriPayfacDisbursement)) == 3
         assert db.scalar(select(func.count()).select_from(Event).where(
-            Event.event_type.like("payfac.rehearsal.%"))) == 8
+            Event.event_type.like("payfac.rehearsal.%"))) == 12
         assert not db.scalar(select(PlatformMerchantSettings)).shared_custody_enabled
         for company in companies:
             token = db.get(PaymentToken, company["token_id"])

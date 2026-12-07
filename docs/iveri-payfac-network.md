@@ -460,6 +460,7 @@ Event types (schema version 1):
 - `payfac.rehearsal.beneficiary.proposed`
 - `payfac.rehearsal.beneficiary.reviewed`
 - `payfac.rehearsal.beneficiary.suspended`
+- `payfac.rehearsal.beneficiary.renewed` (new pending credential version; no external delivery)
 
 A transition by an authenticated API key or platform administrator records
 one event atomically with the state change and audit record. Replays,
@@ -731,7 +732,7 @@ intact, on SQLite and migrated PostgreSQL.
 
 Reviewed records must not be overwritten without preserving prior approval evidence.
 Recurring mapping, same-identity company and commission destination renewal are now
-supported (Phases 7G–7I); beneficiary renewal remains outstanding.
+supported (Phases 7G–7I); same-identity beneficiary renewal is supported in Phase 7J.
 All renewal workflows must: preserve historical
 route/fee/instruction evidence, require independent review of the next revision,
 and never reactivate an old frozen instruction or treat rotation as bank
@@ -762,7 +763,7 @@ new credentials. Reviewed new routes remain sandbox-only. Suspended or expired
 company contracts, stale credentials and self-review fail closed. This covers
 recurring role version renewal only; company renewal after initial master rotation
 is described in Phase 7H below; commission renewal is described in Phase 7I.
-Beneficiary renewal and bank authorization remain separate work.
+Beneficiary renewal is described in Phase 7J; bank authorization remains separate work.
 
 
 ## Initial master credential and company profile renewal (Phase 7H)
@@ -818,3 +819,29 @@ installment routes, commission calculations, and matched split evidence
 remain readable and cannot be repriced or rebound to new credentials.
 Local review is not bank verification or certification, and actual financial
 execution remains disabled.
+
+## Borrower beneficiary renewal (Phase 7J)
+
+After master collection credentials rotate and the same company profile is
+independently reviewed at the new version, a platform administrator may POST
+the company's `/beneficiaries/{borrower_reference}/renew` with
+`expected_previous_version` and `expected_master_profile_version`. The borrower,
+synthetic account, company, master application, submerchant and funding
+reference cannot change. Suspended beneficiaries and stale or suspended
+company routes cannot renew.
+
+Migration 0069 preserves the prior exact version, descriptors, approval actors
+and timestamps. The current beneficiary returns to pending. An independent
+administrator must POST `/review` with the exact new
+`expected_master_profile_version`; initial review retains no-body compatibility.
+GET `/history` returns paginated administrator-only, application- and borrower-
+scoped approval history (optional `before_version` and `limit` 1–100). Developer
+credentials cannot renew, review or access this administrative history.
+
+The existing offline event feed records a redacted `beneficiary.renewed` event
+with the new master profile version and no real bank details; delivery stays
+disabled. Old disbursement instructions remain frozen and cannot become ready
+again merely because a beneficiary was renewed. Only a separately reviewed
+new instruction on the current route can produce a local synthetic match.
+No bank verification, money movement, financial posting or production activation
+is performed. Model A and the existing M-Pesa integration remain unchanged.

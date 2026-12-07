@@ -1,6 +1,6 @@
 """Isolated, non-executable PayFac onboarding rehearsal records."""
 from datetime import datetime
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from database.base import Base, TimestampMixin
 
@@ -297,4 +297,37 @@ class IVeriPayfacBeneficiary(Base, TimestampMixin):
                         "AND suspended_by IS NULL) OR (state = 'suspended' AND suspended_by IS NOT NULL "
                         "AND (reviewed_by IS NULL OR proposed_by <> reviewed_by))",
                         name="ck_payfac_beneficiary_review"),
+    )
+
+
+class IVeriPayfacBeneficiaryHistory(Base, TimestampMixin):
+    """Archived synthetic beneficiary approvals; never a bank ownership assertion."""
+    __tablename__ = "iveri_payfac_beneficiary_history"
+    application_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    borrower_reference: Mapped[str] = mapped_column(String(36), primary_key=True)
+    master_profile_version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    replacement_profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    account_reference: Mapped[str] = mapped_column(String(36), nullable=False)
+    master_application_id: Mapped[str] = mapped_column(String(36),
+        ForeignKey("applications.id", ondelete="RESTRICT"), nullable=False)
+    sub_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    funding_reference: Mapped[str] = mapped_column(String(36), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    proposed_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    reviewed_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    superseded_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    original_created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    original_updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    __table_args__ = (
+        ForeignKeyConstraint(["application_id", "borrower_reference"],
+            ["iveri_payfac_beneficiaries.application_id", "iveri_payfac_beneficiaries.borrower_reference"],
+            ondelete="RESTRICT", name="fk_payfac_ben_history_beneficiary"),
+        CheckConstraint("application_id <> master_application_id AND sub_id LIKE 'TEST-%' "
+                        "AND borrower_reference <> account_reference AND funding_reference <> account_reference "
+                        "AND funding_reference <> borrower_reference", name="ck_payfac_ben_history_scope"),
+        CheckConstraint("master_profile_version > 0 AND replacement_profile_version > master_profile_version",
+                        name="ck_payfac_ben_history_version"),
+        CheckConstraint("(state = 'pending' AND reviewed_by IS NULL) OR "
+                        "(state = 'reviewed' AND reviewed_by IS NOT NULL AND proposed_by <> reviewed_by)",
+                        name="ck_payfac_ben_history_review"),
     )

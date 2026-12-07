@@ -26,8 +26,13 @@ EVENT_TYPES = {
 FIXTURE_SECRET = "payfac-offline-rehearsal-v1"
 
 
-def record(db, *, merchant_id, application_id, kind, row):
-    event_type = EVENT_TYPES[(kind, row.state)]
+RENEWAL_EVENT = PREFIX + "beneficiary.renewed"
+
+
+def record(db, *, merchant_id, application_id, kind, row, renewal=False):
+    if renewal and (kind != "beneficiary" or row.state != "pending"):
+        raise ValueError("Renewal event requires a pending beneficiary")
+    event_type = RENEWAL_EVENT if renewal else EVENT_TYPES[(kind, row.state)]
     data = {
         "schema_version": 1, "source": "sandbox_rehearsal",
         "application_id": application_id, "state": row.state,
@@ -36,6 +41,8 @@ def record(db, *, merchant_id, application_id, kind, row):
         "dispatch_enabled": False, "posting_enabled": False,
         "provider_certified": False, "bank_accounts_verified": False,
     }
+    if renewal:
+        data["master_profile_version"] = row.master_profile_version
     if kind == "disbursement":
         data["loan_reference"] = row.loan_reference
     event = Event(public_id=public_id("evt"), merchant_id=merchant_id,
@@ -49,7 +56,7 @@ def record(db, *, merchant_id, application_id, kind, row):
 def _scoped(merchant_id, application_id):
     return select(Event).where(
         Event.merchant_id == merchant_id, Event.application_id == application_id,
-        Event.event_type.in_(list(EVENT_TYPES.values())),
+        Event.event_type.in_([*EVENT_TYPES.values(), RENEWAL_EVENT]),
     )
 
 

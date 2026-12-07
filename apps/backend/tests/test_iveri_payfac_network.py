@@ -469,6 +469,14 @@ def test_payfac_network_isolated_reviewed_routes(monkeypatch):
         assert client.post(bd+"/review").status_code == 409
         assert client.post(bd,json=instruction).status_code == 409
         assert client.get(bd).json()["master_profile_version"] == 1
+        # Even after company reapproval the suspended beneficiary cannot reactivate.
+        assert client.post(bb+"/renew",json=renewal).status_code == 409
+        assert client.get(bb+"/history").json()["history"] == []
+        assert client.get(ab+"/history").json()["history"] == []
+        actor.role = "merchant_admin"
+        assert client.get(bb+"/history").status_code == 403
+        assert client.post(bb+"/renew",json=renewal).status_code == 403
+        actor.role = "platform_admin"
     with Session(engine) as db:
         from database.models.iveri_payfac import IVeriPayfacDisbursement, IVeriPayfacBeneficiary
         assert db.scalar(select(func.count()).select_from(IVeriPayfacBeneficiary)) == 2
