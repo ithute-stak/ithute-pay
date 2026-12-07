@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { CompanyDisbursementPanel } from "./disbursement-panel";
 import { CommissionDestinationPanel, CompanySettlementPanel } from "./settlement-panels";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { useMeQuery, useAdminMerchantsQuery, useAdminApplicationsQuery } from "@/store/gateway-api";
@@ -47,7 +48,7 @@ export default function PayFacCompaniesPage() {
   const allowed=user?.role==="platform_admin"||user?.role==="platform_super_admin";
   const {data:merchants=[],isError:merchantError}=useAdminMerchantsQuery(undefined,{skip:!allowed});
   const {data:applications=[],isError:appError}=useAdminApplicationsQuery(undefined,{skip:!allowed});
-  const [view,setView]=useState<"companies"|"settlement">("companies");
+  const [view,setView]=useState<"companies"|"settlement"|"disbursements">("companies");
   const [master,setMaster]=useState("");
   const [revision,setRevision]=useState(0);
   const [masterError,setMasterError]=useState("");
@@ -129,6 +130,7 @@ export default function PayFacCompaniesPage() {
     <div role="tablist" aria-label="PayFac management" className="flex flex-wrap gap-2 border-b border-border pb-2">
       <button type="button" role="tab" id="payfac-companies-tab" aria-controls="payfac-companies-panel" aria-selected={view==="companies"} className={button+(view==="companies"?" bg-muted":"")} onClick={()=>setView("companies")}>Company onboarding</button>
       <button type="button" role="tab" id="payfac-settlement-tab" aria-controls="payfac-settlement-panel" aria-selected={view==="settlement"} className={button+(view==="settlement"?" bg-muted":"")} onClick={()=>setView("settlement")}>Settlement and commission</button>
+      <button type="button" role="tab" id="payfac-disbursements-tab" aria-controls="payfac-disbursements-panel" aria-selected={view==="disbursements"} className={button+(view==="disbursements"?" bg-muted":"")} onClick={()=>setView("disbursements")}>Loan disbursements</button>
     </div>
     <section aria-label="Company scope" className="rounded-2xl border border-border bg-card p-5 space-y-4">
       <h2 className="font-bold">Select a lending company</h2>
@@ -181,5 +183,13 @@ export default function PayFacCompaniesPage() {
         <p className="text-sm text-muted-foreground">Select and load a company profile above before previewing or inspecting its settlement records.</p>
       </section>}
     </div>}
+    {view==="disbursements"&&<div role="tabpanel" id="payfac-disbursements-panel" aria-labelledby="payfac-disbursements-tab" className="space-y-5">
+      {profile&&scoped?<CompanyDisbursementPanel key={merchant+":"+application+":"+profile.state+":"+revision}
+        merchant={merchant} profile={profile} disabled={busy}/>:<section className="rounded-2xl border border-border bg-card p-5">
+        <h2 className="font-bold">Company loan disbursements</h2>
+        <p className="text-sm text-muted-foreground">Select and load a company profile before managing its synthetic beneficiaries and loan instructions.</p>
+      </section>}
+    </div>}
   </div>;
 }
+

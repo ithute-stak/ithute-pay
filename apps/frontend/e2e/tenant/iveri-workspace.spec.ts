@@ -926,3 +926,108 @@ test("PayFac settlement tab uses scoped synthetic commission and report APIs", a
   await expect(page.getByText(reportId,{exact:false})).toHaveCount(0);
   expect(previews).toBe(2);expect(matches).toBe(1);
 });
+
+test("PayFac disbursement dashboard rehearses scoped beneficiary and loan readiness without execution", async ({page})=>{
+  const master="10000000-0000-4000-8000-000000000001",alpha="10000000-0000-4000-8000-000000000002",beta="10000000-0000-4000-8000-000000000003";
+  const ma="20000000-0000-4000-8000-000000000001",aa="20000000-0000-4000-8000-000000000002",ba="20000000-0000-4000-8000-000000000003";
+  const settlement="30000000-0000-4000-8000-000000000001",funding="30000000-0000-4000-8000-000000000002";
+  const borrower="40000000-0000-4000-8000-000000000001",loan="50000000-0000-4000-8000-000000000001";
+  const flags={source:"sandbox_rehearsal",bank_accounts_verified:false,provider_certified:false,dispatch_enabled:false,posting_enabled:false,execution_authorized:false,live_enabled:false};
+  const scope={application_id:aa,master_application_id:ma,master_profile_version:1,sub_id:"TEST-ALPHA",funding_reference:funding};
+  const profile={...flags,...scope,name:"Synthetic Alpha",city:"Maseru",region:"Maseru",postal_code:"100",address:"Synthetic Street",category_code:"5311",settlement_reference:settlement,settlement_model:"provider_direct"};
+  const path="/admin/iveri/payfac/merchants/"+alpha+"/applications/"+aa;
+  let beneficiaryState="",loanState="",account="",suspended=false,unsafe=false,proposals=0;
+  await page.route("**/api/v1/**",async route=>{
+    const pathname=new URL(route.request().url()).pathname,method=route.request().method();
+    if(pathname.endsWith("/auth/me"))return route.fulfill({json:{id:"admin",role:"platform_super_admin",full_name:"Administrator",email:"admin@example.invalid"}});
+    if(pathname.endsWith("/admin/merchant-network/master"))return route.fulfill({json:{merchant_id:master,active:true}});
+    if(pathname.endsWith("/admin/merchants"))return route.fulfill({json:[{id:master,name:"Master",status:"active"},{id:alpha,name:"Alpha",status:"active"},{id:beta,name:"Beta",status:"active"}]});
+    if(pathname.endsWith("/admin/applications"))return route.fulfill({json:[{id:ma,merchant_id:master,name:"Master Test",environment:"test",status:"active"},{id:aa,merchant_id:alpha,name:"Alpha Test",environment:"test",status:"active"},{id:ba,merchant_id:beta,name:"Beta Test",environment:"test",status:"active"}]});
+    if(pathname.endsWith(path))return route.fulfill({json:{...profile,state:suspended?"suspended":"reviewed"}});
+    if(pathname.includes("/beneficiaries/")){
+      expect(pathname).toContain(path+"/beneficiaries/"+borrower);
+      if(method==="GET"&&!beneficiaryState)return route.fulfill({status:404,json:{}});
+      if(pathname.endsWith("/review")){expect(method).toBe("POST");beneficiaryState="reviewed";}
+      else if(pathname.endsWith("/suspend")){expect(method).toBe("POST");beneficiaryState="suspended";}
+      else if(method==="POST"){
+        const body=route.request().postDataJSON();
+        expect(body).toEqual({account_reference:expect.stringMatching(/^[0-9a-f-]{36}$/i),confirm_synthetic_only:true});
+        account=body.account_reference;beneficiaryState="pending";proposals++;
+      }
+      return route.fulfill({json:{...flags,...scope,borrower_reference:borrower,account_reference:account,state:beneficiaryState,beneficiary_verified:false}});
+    }
+    if(pathname.includes("/disbursements/")){
+      expect(pathname).toContain(path+"/disbursements/"+loan);
+      if(method==="GET"&&!loanState)return route.fulfill({status:404,json:{}});
+      if(pathname.endsWith("/review")){expect(method).toBe("POST");loanState="reviewed";}
+      else if(method==="POST"){
+        expect(route.request().postDataJSON()).toEqual({borrower_reference:borrower,principal_minor:100025,commission_bps:200,provider_cost_minor:35,confirm_synthetic_only:true});
+        loanState="pending";proposals++;
+      }
+      const data={...flags,...scope,merchant_id:alpha,borrower_reference:borrower,loan_reference:loan,principal_minor:100025,borrower_credit_minor:100025,commission_bps:200,commission_minor:2001,provider_cost_minor:35,lender_debit_minor:102061,currency:"LSL",state:loanState,funds_flow:"company_direct_to_borrower",commission_model:"separate_charge_candidate",funds_verified:false,bank_disbursement_approved:false};
+      if(pathname.endsWith("/readiness")){
+        expect(method).toBe("GET");
+        const reason=loanState!=="reviewed"?"instruction_not_reviewed":suspended?"route_unavailable":beneficiaryState!=="reviewed"?"beneficiary_not_reviewed":"synthetic_match";
+        return route.fulfill({json:{...data,execution_authorized:unsafe,beneficiary_verified:false,rehearsal_ready:reason==="synthetic_match",readiness_reason:reason,beneficiary_account_reference:reason==="synthetic_match"?account:null}});
+      }
+      return route.fulfill({json:data});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/dashboard/providers/iveri/payfac");
+  await page.getByRole("tab",{name:"Loan disbursements"}).click();
+  await page.getByLabel("Lending company",{exact:true}).selectOption(alpha);
+  await page.getByLabel("Company test application").selectOption(aa);
+  await page.getByRole("button",{name:"Load company profile"}).click();
+  const scopePanel=page.getByRole("region",{name:"Synthetic borrower scope"});
+  const beneficiary=page.getByRole("region",{name:"Synthetic beneficiary"});
+  const instruction=page.getByRole("region",{name:"Loan disbursement rehearsal"});
+  await scopePanel.getByLabel("Synthetic borrower UUID").fill(borrower);
+  await beneficiary.getByRole("button",{name:"Load beneficiary"}).click();
+  const proposeBeneficiary=beneficiary.getByRole("button",{name:"Propose beneficiary"});
+  await expect(proposeBeneficiary).toBeDisabled();
+  await beneficiary.getByLabel("Confirm synthetic beneficiary only").check();
+  await proposeBeneficiary.click();
+  await expect(beneficiary.getByRole("heading",{name:"Beneficiary · pending"})).toBeVisible();
+  page.once("dialog",d=>d.accept());await beneficiary.getByRole("button",{name:"Review beneficiary"}).click();
+  await expect(beneficiary.getByRole("heading",{name:"Beneficiary · reviewed"})).toBeVisible();
+  await instruction.getByLabel("Synthetic loan UUID").fill(loan);
+  await instruction.getByRole("button",{name:"Load loan instruction"}).click();
+  await instruction.getByLabel("Principal (minor units)").fill("100025");
+  await instruction.getByLabel("Provider cost (minor units)").fill("35");
+  const proposeLoan=instruction.getByRole("button",{name:"Propose loan instruction"});
+  await expect(proposeLoan).toBeDisabled();
+  await instruction.getByLabel("Confirm synthetic loan instruction and fees only").check();
+  await proposeLoan.click();
+  await expect(instruction.getByRole("heading",{name:"Loan instruction · pending"})).toBeVisible();
+  for(const value of ["M1000.25","M20.01","M0.35","M1020.61"])await expect(instruction.getByText(value,{exact:true})).toBeVisible();
+  const check=instruction.getByRole("button",{name:"Check disbursement readiness"});
+  await check.click();
+  await expect(instruction.getByRole("heading",{name:"Rehearsal blocked"})).toBeVisible();
+  page.once("dialog",d=>d.accept());await instruction.getByRole("button",{name:"Review loan instruction"}).click();
+  await expect(instruction.getByRole("heading",{name:"Loan instruction · reviewed"})).toBeVisible();
+  unsafe=true;await check.click();
+  await expect(instruction.getByText("Disbursement request unavailable, mismatched or unsafe.",{exact:false})).toBeVisible();
+  await expect(instruction.getByRole("heading",{name:"Synthetic readiness match"})).toHaveCount(0);
+  unsafe=false;await instruction.getByRole("button",{name:"Load loan instruction"}).click();
+  await check.click();
+  await expect(instruction.getByRole("heading",{name:"Synthetic readiness match"})).toBeVisible();
+  await expect(instruction.getByText("Bank approval, verification and live execution disabled.")).toBeVisible();
+  page.once("dialog",d=>d.accept());await beneficiary.getByRole("button",{name:"Suspend beneficiary"}).click();
+  await expect(beneficiary.getByRole("heading",{name:"Beneficiary · suspended"})).toBeVisible();
+  await expect(instruction.getByRole("heading",{name:"Synthetic readiness match"})).toHaveCount(0);
+  await check.click();
+  await expect(instruction.getByRole("heading",{name:"Rehearsal blocked"})).toBeVisible();
+  suspended=true;await page.getByRole("button",{name:"Load company profile"}).click();
+  await scopePanel.getByLabel("Synthetic borrower UUID").fill(borrower);
+  await beneficiary.getByRole("button",{name:"Load beneficiary"}).click();
+  await expect(beneficiary.getByRole("heading",{name:"Beneficiary · suspended"})).toBeVisible();
+  await instruction.getByLabel("Synthetic loan UUID").fill(loan);
+  await instruction.getByRole("button",{name:"Load loan instruction"}).click();
+  await expect(instruction.getByRole("heading",{name:"Loan instruction · reviewed"})).toBeVisible();
+  await check.click();await expect(instruction.getByText("Current funding route or frozen terms unavailable.")).toBeVisible();
+  await page.getByLabel("Lending company",{exact:true}).selectOption(beta);
+  await expect(scopePanel).toHaveCount(0);
+  await expect(page.getByText(account,{exact:false})).toHaveCount(0);
+  expect(proposals).toBe(2);
+});

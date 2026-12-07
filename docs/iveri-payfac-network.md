@@ -302,3 +302,25 @@ configuration blocks new readiness matches. This is not a real beneficiary
 verification, funding balance check, bank receipt or authorization.
 Every execution flag remains false; no provider, ledger or transfer is
 called. Actual account validation and outbound capabilities await the bank.
+
+## Disbursement dashboard (Phase 5C)
+
+The iVeri PayFac workspace includes a Loan disbursements tab. Select the
+lending company and its test application, then load its synthetic profile.
+Use the same synthetic borrower UUID for beneficiary and loan instructions;
+the dashboard generates a separate opaque beneficiary account reference.
+Explicit confirmation is required before proposals. Independent review
+remains enforced by the existing backend. Beneficiary suspension clears
+the displayed readiness result and blocks subsequent positive matches.
+
+Loan instructions use integer LSL minor units and explicitly entered
+estimated provider cost. The editable 200 basis point default is
+illustrative, not an approved tariff; borrower principal is preserved and
+commission and cost appear separately as additional lender charges.
+Readiness is a read-only rehearsal check. Response validation rejects
+unexpected route, frozen amounts, account references or execution flags.
+Changing the selected company/application or reloading the profile clears
+local data. Historical records matching the selected frozen scope may
+be inspected after company suspension; new proposals and reviews are
+disabled. No real bank details, loan funds, settlement posting or
+provider transfer are accepted or executed by this tab.
