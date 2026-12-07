@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, ClipboardCheck, Lock, RefreshCw } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ClipboardCheck, Download, Lock, RefreshCw } from "lucide-react";
 
 const API = process.env.NEXT_PUBLIC_API_BASE ?? "/api/v1";
 const checks = {
@@ -38,6 +38,41 @@ const blockers = {
   bank_certification_and_controlled_uat: "Bank certification and controlled user acceptance testing",
   production_activation_approval: "Production activation approval",
 } as const;
+// Evidence requests, not proof of completion or approval.
+const handoff: Record<keyof typeof blockers, {owner: string; requestedEvidence: string}> = {
+  bank_approved_payfac_submerchant_onboarding: {
+    owner: "Nedbank / iVeri and IthutePay onboarding",
+    requestedEvidence: "Approved master and submerchant registration process, identifiers and application scope.",
+  },
+  verified_company_settlement_and_funding_accounts: {
+    owner: "Nedbank and lending company",
+    requestedEvidence: "Bank-confirmed ownership and approved collection and funding account roles.",
+  },
+  bank_approved_master_token_and_mandate_chain: {
+    owner: "Nedbank / iVeri and IthutePay engineering",
+    requestedEvidence: "Approved token scope, mandate and consent requirements, recurring and retry rules.",
+  },
+  authenticated_collection_outcomes_and_settlement_reports: {
+    owner: "Nedbank / iVeri and IthutePay reconciliation",
+    requestedEvidence: "Authenticated transaction, reversal and settlement evidence with reconciliation identifiers.",
+  },
+  bank_approved_commission_settlement_arrangement: {
+    owner: "Nedbank and IthutePay finance",
+    requestedEvidence: "Written approval of Model A separate commission or an explicitly approved alternative.",
+  },
+  bank_approved_disbursement_rail_and_beneficiary_verification: {
+    owner: "Nedbank and IthutePay risk / engineering",
+    requestedEvidence: "Approved transfer rail, funding controls, beneficiary verification and outcome evidence.",
+  },
+  bank_certification_and_controlled_uat: {
+    owner: "Nedbank / iVeri and IthutePay QA",
+    requestedEvidence: "Agreed test cases, authorized sandbox instruments and independent certification results.",
+  },
+  production_activation_approval: {
+    owner: "Nedbank and authorized IthutePay release owners",
+    requestedEvidence: "Explicit activation approval, release scope, rollback and operational sign-off.",
+  },
+};
 const flags = [
   "bank_accounts_verified", "provider_certified", "payment_verified", "settlement_verified",
   "split_approved", "bank_disbursement_approved", "execution_authorized", "dispatch_enabled",
@@ -91,6 +126,25 @@ function validInventory(value: unknown, merchant: string, application: string): 
   return history.reviewed_disbursements <= history.disbursement_proposals &&
     history.reviewed_beneficiaries <= history.beneficiaries;
 }
+// Reconstruct from a validated, current inventory. Never serialize the raw API response.
+function handoffReport(inventory: Inventory, loadedAt: Date) {
+  return {
+    schema_version: 1,
+    source: "ithutepay_internal_certification_handoff",
+    snapshot_loaded_at: loadedAt.toISOString(),
+    environment: "test",
+    settlement_model: "provider_direct",
+    release_decision: "no_go",
+    notice: "Internal sandbox inventory only. Not bank certification, payment evidence or execution authorization. Review before sharing; company and application identifiers intentionally omitted.",
+    checks: Object.fromEntries(Object.keys(checks).map(key => [key, inventory.checks[key as keyof typeof checks]])),
+    unexpired_test_credentials: Object.fromEntries(Object.keys(credentials).map(key => [key, inventory.unexpired_test_credentials[key as keyof typeof credentials]])),
+    historical_evidence: Object.fromEntries(Object.keys(evidence).map(key => [key, inventory.historical_evidence[key as keyof typeof evidence]])),
+    external_requirements: (Object.keys(blockers) as (keyof typeof blockers)[]).map(key => ({
+      id: key, status: "outstanding", owner: handoff[key].owner, requested_evidence: handoff[key].requestedEvidence,
+    })),
+    controls: Object.fromEntries(flags.map(key => [key, false])),
+  };
+}
 function localComplete(state: CheckState) {
   return state === "local_reviewed" || state === "local_current";
 }
@@ -109,6 +163,7 @@ export function CompanyCertificationPanel({merchant, application, disabled}: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [loadedAt, setLoadedAt] = useState<Date | null>(null);
+  const [exportError, setExportError] = useState(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
   async function load() {
@@ -116,7 +171,7 @@ export function CompanyCertificationPanel({merchant, application, disabled}: {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    setInventory(null); setLoadedAt(null); setError(false); setBusy(true);
+    setInventory(null); setLoadedAt(null); setError(false); setExportError(false); setBusy(true);
     try {
       const path = API + "/admin/iveri/payfac/merchants/" + encodeURIComponent(merchant) +
         "/applications/" + encodeURIComponent(application) + "/certification-readiness";
@@ -131,6 +186,27 @@ export function CompanyCertificationPanel({merchant, application, disabled}: {
       if (!controller.signal.aborted) setError(true);
     } finally {
       if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  function downloadHandoff() {
+    if (!inventory || !loadedAt || disabled || busy) return;
+    setExportError(false);
+    let url: string | undefined;
+    let link: HTMLAnchorElement | undefined;
+    try {
+      const report = handoffReport(inventory, loadedAt);
+      url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2) + "\n"], {type: "application/json"}));
+      link = document.createElement("a");
+      link.href = url;
+      link.download = "ithutepay-payfac-certification-handoff.json";
+      document.body.appendChild(link);
+      link.click();
+    } catch {
+      setExportError(true);
+    } finally {
+      link?.remove();
+      // Allow the browser to resolve the download before releasing the object URL.
+      if (url) setTimeout(() => URL.revokeObjectURL(url!), 1000);
     }
   }
   return <section aria-label="PayFac certification readiness" className="space-y-4">
@@ -179,15 +255,27 @@ export function CompanyCertificationPanel({merchant, application, disabled}: {
         <p className="text-sm text-muted-foreground">Synthetic records may be superseded or suspended. Counts are not completed payments, verified settlements or currently valid instructions.</p>
         <CountGrid labels={evidence} values={inventory.historical_evidence}/>
       </section>
+      <section aria-label="Certification handoff" className="rounded-2xl border border-border bg-card p-5 space-y-3">
+        <h3 className="font-bold">Certification handoff</h3>
+        <p className="text-sm text-muted-foreground">Prepare a redacted internal snapshot of the selected test scope for operator review. No company, application, borrower, bank account or API key identifiers are included. Review before sharing; the download does not contact the bank or record approval.</p>
+        <button type="button" onClick={downloadHandoff} disabled={disabled||busy||!loadedAt} className="inline-flex items-center gap-2 rounded-xl border border-border px-4 py-2 text-sm font-semibold disabled:opacity-50">
+          <Download className="h-4 w-4" aria-hidden/>Download redacted handoff JSON
+        </button>
+        {exportError&&<p role="alert" className="text-sm text-destructive">Could not prepare the handoff. Retry the download.</p>}
+        <p className="text-xs text-muted-foreground">Snapshot time records when the dashboard loaded the inventory, not the time of bank validation. Keep the company association in your controlled internal records.</p>
+      </section>
       <section aria-label="Outstanding external requirements" className="rounded-2xl border border-border bg-card p-5 space-y-3">
         <h3 className="font-bold">Outstanding external requirements</h3>
         <p className="text-sm text-muted-foreground">All eight gates require external evidence or explicit approval. This screen cannot change them.</p>
         <ul className="grid gap-2 sm:grid-cols-2">
-          {Object.entries(blockers).map(([key, label])=><li key={key} className="flex items-start gap-2 rounded-xl border border-border p-3 text-sm">
-            <Lock className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden/><span className="flex-1">{label}</span><span className="text-xs font-semibold text-muted-foreground">Outstanding</span>
+          {(Object.keys(blockers) as (keyof typeof blockers)[]).map(key=><li key={key} className="rounded-xl border border-border p-3 text-sm space-y-2">
+            <div className="flex items-start gap-2"><Lock className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden/><span className="flex-1 font-medium">{blockers[key]}</span><span className="text-xs font-semibold text-muted-foreground">Outstanding</span></div>
+            <p className="text-xs text-muted-foreground">Suggested owner: {handoff[key].owner}</p>
+            <p className="text-xs text-muted-foreground">Evidence requested: {handoff[key].requestedEvidence}</p>
           </li>)}
         </ul>
       </section>
     </>}
   </section>;
 }
+
