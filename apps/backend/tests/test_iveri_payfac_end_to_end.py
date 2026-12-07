@@ -585,6 +585,41 @@ def test_multi_company_payfac_loan_journey(isolated_payfac):
     assert renewed_cert["checks"]["commission_destination"] == "blocked"
     assert renewed_cert["historical_evidence"] == beta["certification"]["historical_evidence"]
 
+    # Commission renewal is independent of company renewal, preserves its
+    # synthetic reference, and cannot reprice an existing frozen route.
+    previous_destination = expect(client.get(destination, headers=reviewed_by))
+    renewed_destination = expect(client.post(destination + "/renew", headers=proposed_by,
+        json=company_renewal), 201)
+    assert renewed_destination == {**previous_destination, "master_profile_version": 2, "state": "pending"}
+    inert(renewed_destination)
+    expect(client.post(destination + "/renew", headers=proposed_by, json=company_renewal), 409)
+    assert expect(client.get(beta_cert_path, headers=reviewed_by))["checks"]["commission_destination"] == "blocked"
+    expect(client.post(destination + "/review", headers=reviewed_by), 409)
+    expect(client.post(destination + "/review", headers=proposed_by,
+        json={"expected_master_profile_version": 2}), 409)
+    expect(client.post(destination + "/review", headers=reviewed_by,
+        json={"expected_master_profile_version": 1}), 409)
+    approved_destination = expect(client.post(destination + "/review", headers=reviewed_by,
+        json={"expected_master_profile_version": 2}))
+    assert approved_destination == {**renewed_destination, "state": "reviewed"}
+    inert(approved_destination)
+    past = expect(client.get(destination + "/history", headers=reviewed_by))["history"]
+    assert len(past) == 1
+    assert past[0]["account_reference"] == commission_account
+    assert past[0]["master_profile_version"] == 1 and past[0]["replacement_profile_version"] == 2
+    assert past[0]["state"] == "reviewed" and past[0]["proposed_by"] == proposer
+    assert past[0]["reviewed_by"] == reviewer and past[0]["superseded_by"] == proposer
+    inert(past[0])
+    assert expect(client.get(destination + "/history?before_version=1", headers=reviewed_by))["history"] == []
+    updated_cert = expect(client.get(beta_cert_path, headers=reviewed_by))
+    assert updated_cert["checks"]["commission_destination"] == "local_reviewed"
+    assert updated_cert["historical_evidence"] == beta["certification"]["historical_evidence"]
+    assert updated_cert["release_decision"] == "no_go"
+    assert expect(client.get(beta_base+"/installments/"+beta["installment"]+"/split-reconciliation",
+        headers=reviewed_by)) == historical
+    expect(client.post(beta_base+"/installments/"+beta["installment"]+"/settlement-preview",
+        headers=reviewed_by, json={**CONFIRM,"provider_cost_minor":30}),409)
+
     expect(client.post(NETWORK + "/tenants/" + beta["mid"] + "/suspend", headers=reviewed_by))
     assert_contract_blocks_current_routes()
     machine(client, beta["collection_key"], "GET", COLLECTIONS + "/payfac-recurring-route-preview", status=403)

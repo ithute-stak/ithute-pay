@@ -76,7 +76,7 @@ def _response(data, status=200):
 def _audit(db, user, merchant_id, row, action):
     write_audit(db, actor_type="user", actor_id=str(user.id), merchant_id=merchant_id,
         action="iveri.payfac." + action, resource_type="iveri_payfac_profile",
-        resource_id=row.application_id, metadata={"state":row.state,"execution_authorized":False})
+        resource_id=row.application_id, metadata={"state":row.state,"master_profile_version":row.master_profile_version,"execution_authorized":False})
 
 
 @router.get(PATH)
@@ -434,10 +434,10 @@ def _destination_action(db, user, merchant_id, application_id, action, **kwargs)
         row = action(db, merchant_id=merchant_id, application_id=application_id, **kwargs)
         write_audit(db, actor_type="user", actor_id=str(user.id), merchant_id=merchant_id,
             action="iveri.payfac." + action.__name__, resource_type="iveri_payfac_commission_destination",
-            resource_id=application_id, metadata={"state":row.state,"execution_authorized":False})
+            resource_id=application_id, metadata={"state":row.state,"master_profile_version":row.master_profile_version,"execution_authorized":False})
         result = commission.destination_payload(row)
         db.commit()
-        return _response(result, 201 if action is commission.propose_destination else 200)
+        return _response(result, 201 if action in (commission.propose_destination, commission.renew_destination) else 200)
     except (ValueError, IntegrityError):
         db.rollback()
         raise HTTPException(409, "Scoped master commission destination unavailable") from None
@@ -464,11 +464,45 @@ def retrieve_commission_destination(merchant_id: UUID, application_id: UUID,
         raise HTTPException(404, "Scoped master commission destination unavailable") from None
 
 
+class CommissionRenewalInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_previous_version: int = Field(gt=0, strict=True)
+    expected_master_profile_version: int = Field(gt=0, strict=True)
+
+
+class CommissionReviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_master_profile_version: int = Field(gt=0, strict=True)
+
+
+@router.post(PATH + "/commission-destination/renew", status_code=201)
+def renew_commission_destination(merchant_id: UUID, application_id: UUID, data: CommissionRenewalInput,
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    from services.payfac_commission import renew_destination
+    return _destination_action(db, user, str(merchant_id), str(application_id), renew_destination,
+        actor_id=str(user.id), expected_previous_version=data.expected_previous_version,
+        expected_master_profile_version=data.expected_master_profile_version)
+
+
+@router.get(PATH + "/commission-destination/history")
+def commission_destination_history(merchant_id: UUID, application_id: UUID,
+        before_version: int | None = Query(default=None, gt=0),
+        limit: int = Query(default=50, ge=1, le=100),
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    from services.payfac_commission import destination_history
+    try:
+        return _response(destination_history(db, merchant_id=str(merchant_id), application_id=str(application_id),
+            before_version=before_version, limit=limit))
+    except ValueError:
+        raise HTTPException(404, "Scoped master commission destination unavailable") from None
+
+
 @router.post(PATH + "/commission-destination/review")
-def review_commission_destination(merchant_id: UUID, application_id: UUID,
+def review_commission_destination(merchant_id: UUID, application_id: UUID, data: CommissionReviewInput | None = None,
         db: Session = Depends(get_db), user: User = Depends(_network_admin)):
     from services.payfac_commission import review_destination
-    return _destination_action(db, user, str(merchant_id), str(application_id), review_destination, actor_id=str(user.id))
+    return _destination_action(db, user, str(merchant_id), str(application_id), review_destination,
+        actor_id=str(user.id), expected_master_profile_version=data.expected_master_profile_version if data else None)
 
 
 @router.post(PATH + "/commission-destination/suspend")
