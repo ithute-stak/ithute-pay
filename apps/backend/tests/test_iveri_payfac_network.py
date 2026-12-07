@@ -1134,3 +1134,79 @@ def test_payfac_admin_developer_credential_lifecycle(monkeypatch):
             assert db.scalar(select(func.count()).select_from(PaymentIntent))==0
             assert db.scalar(select(func.count()).select_from(JournalEntry))==0
     engine.dispose()
+
+
+def test_payfac_account_role_collisions_rejected_in_reverse_registration_order(monkeypatch):
+    monkeypatch.setattr(settings, "DATA_ENCRYPTION_KEY", "synthetic-test-encryption-key-only-12345")
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        merchants = [Merchant(name=n, slug=n.lower()) for n in ("Master", "Alpha", "Beta")]
+        db.add_all(merchants)
+        db.flush()
+        apps = [Application(merchant_id=m.id, name="Test", environment="test") for m in merchants]
+        db.add_all(apps)
+        db.flush()
+        mids, aids = [m.id for m in merchants], [a.id for a in apps]
+        db.add(PlatformMerchantSettings(merchant_id=mids[0], active=True))
+        save_profile(db, merchant_id=mids[0], application_id=aids[0], environment="sandbox",
+                     data=ProfileInput(expected_version=0, certificate_id=uuid4(),
+                         provider_application_id=uuid4(), authentication="digest",
+                         digest_secret="synthetic-private-secret", products=["collections"]))
+        db.commit()
+    api = FastAPI()
+    api.include_router(router)
+    def session():
+        with Session(engine) as db:
+            yield db
+    actor = SimpleNamespace(id=str(uuid4()), role="platform_admin")
+    api.dependency_overrides[get_db] = session
+    api.dependency_overrides[get_current_active_user] = lambda: actor
+    def path(i):
+        return f"/admin/iveri/payfac/merchants/{mids[i]}/applications/{aids[i]}"
+    def terms(sub):
+        return dict(master_application_id=aids[0], sub_id=sub, name="Synthetic lender",
+                    city="Maseru", region="Maseru", postal_code="100", address="Synthetic Street",
+                    category_code="5311", settlement_reference=str(uuid4()), funding_reference=str(uuid4()))
+    alpha, beta, master = path(1), path(2), path(0)
+    borrower, beneficiary_borrower, beneficiary_account = (str(uuid4()) for _ in range(3))
+    loan = alpha + "/disbursements/" + str(uuid4())
+    beneficiary = alpha + "/beneficiaries/" + beneficiary_borrower
+    commission = master + "/commission-destination"
+    confirmation = dict(confirm_synthetic_only=True)
+    with TestClient(api) as client:
+        assert client.post(alpha, json=terms("TEST-ALPHA")).status_code == 201
+        actor.id = str(uuid4())
+        assert client.post(alpha + "/review").status_code == 200
+        assert client.post(loan, json={**confirmation, "borrower_reference": borrower,
+            "principal_minor": 20000, "commission_bps": 200, "provider_cost_minor": 35}).status_code == 201
+        assert client.post(beneficiary, json={**confirmation,
+            "account_reference": beneficiary_account}).status_code == 201
+        # Pending beneficiary and disbursement references reserve their role.
+        original_loan = client.get(loan).json()
+        original_beneficiary = client.get(beneficiary).json()
+        beta_terms = terms("TEST-BETA")
+        for reserved in (borrower, beneficiary_borrower, beneficiary_account):
+            for field in ("settlement_reference", "funding_reference"):
+                rejected = client.post(beta, json={**beta_terms, field: reserved})
+                assert rejected.status_code == 409, rejected.text
+                assert reserved not in rejected.text
+                assert client.get(beta).status_code == 404
+            rejected = client.post(commission, json={**confirmation, "account_reference": reserved})
+            assert rejected.status_code == 409, rejected.text
+            assert reserved not in rejected.text
+            assert client.get(commission).status_code == 404
+        assert client.get(loan).json() == original_loan
+        assert client.get(beneficiary).json() == original_beneficiary
+        # Suspension does not release an identity for use as a company account.
+        assert client.post(beneficiary + "/suspend").status_code == 200
+        for reserved in (beneficiary_borrower, beneficiary_account):
+            assert client.post(beta, json={**beta_terms, "funding_reference": reserved}).status_code == 409
+            assert client.post(commission, json={**confirmation, "account_reference": reserved}).status_code == 409
+        assert client.post(beta, json=beta_terms).status_code == 201
+        assert client.post(commission, json={**confirmation, "account_reference": str(uuid4())}).status_code == 201
+        assert client.get(loan).json() == original_loan
+    with Session(engine) as db:
+        assert db.scalar(select(func.count()).select_from(JournalEntry)) == 0
+        assert db.scalar(select(func.count()).select_from(PaymentIntent)) == 0
+    engine.dispose()

@@ -267,6 +267,12 @@ requires the same current route and terms. Company suspension or master
 revocation blocks review and new proposals; historical GET retains the
 record within the exact active test application. The synthetic borrower
 reference must not equal any registered company or commission account.
+The reverse registration order is also guarded: a new company funding or
+settlement reference or master commission destination cannot reuse a borrower
+reference from an existing instruction, or a registered beneficiary borrower
+or account reference, including pending/suspended records. All checks are
+serialized by the existing platform master lock. This protects local synthetic
+identities only; it is not bank account ownership verification.
 
 No actual borrower identity, bank account or balance is verified, and there
 is no transfer, executable authorization, settlement or payout scheduler.

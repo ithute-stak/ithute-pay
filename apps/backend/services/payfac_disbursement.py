@@ -9,7 +9,7 @@ from uuid import UUID
 from sqlalchemy import or_, select
 
 from database.models.iveri_payfac import (
-    IVeriPayfacCommissionDestination, IVeriPayfacDisbursement, IVeriPayfacProfile,
+    IVeriPayfacBeneficiary, IVeriPayfacCommissionDestination, IVeriPayfacDisbursement, IVeriPayfacProfile,
 )
 from .payfac_routing import _application, _owned, _master, PayfacRouteError
 
@@ -38,6 +38,23 @@ def _validate_destination_reference(db, borrower_reference):
     if db.scalar(select(IVeriPayfacCommissionDestination.master_application_id).where(
             IVeriPayfacCommissionDestination.account_reference == borrower_reference).limit(1)) is not None:
         raise ValueError("Synthetic borrower must not be the platform account")
+
+
+def require_unused_company_references(db, references):
+    """Prevent account-role collisions in the reverse registration order.
+
+    Callers hold the registered platform master lock before running this
+    check, as do borrower/disbursement/beneficiary proposals. Include pending
+    and suspended records: their reserved identities must not be reassigned.
+    """
+    refs = tuple(references)
+    if db.scalar(select(IVeriPayfacDisbursement.application_id).where(
+            IVeriPayfacDisbursement.borrower_reference.in_(refs)).limit(1)) is not None:
+        raise ValueError("Synthetic account reference already reserved")
+    if db.scalar(select(IVeriPayfacBeneficiary.application_id).where(or_(
+            IVeriPayfacBeneficiary.borrower_reference.in_(refs),
+            IVeriPayfacBeneficiary.account_reference.in_(refs))).limit(1)) is not None:
+        raise ValueError("Synthetic account reference already reserved")
 
 
 def _route(db, merchant_id, application_id, borrower_reference):

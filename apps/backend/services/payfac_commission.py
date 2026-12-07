@@ -58,6 +58,8 @@ def propose_destination(db, *, merchant_id, application_id, account_reference, a
             IVeriPayfacProfile.settlement_reference == account_reference,
             IVeriPayfacProfile.funding_reference == account_reference)).limit(1)) is not None:
         raise ValueError("Reference already belongs to a company")
+    from .payfac_disbursement import require_unused_company_references
+    require_unused_company_references(db, (account_reference,))
     row = IVeriPayfacCommissionDestination(master_application_id=application_id,
         master_profile_version=profile.version, account_reference=account_reference,
         proposed_by=actor_id, state="pending")
