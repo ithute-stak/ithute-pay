@@ -126,3 +126,98 @@ def test_response_policy_requires_correlation_and_never_infers_balance():
         assert decision.result_code is None and decision.reconciliation_required
         assert not decision.retry_authorized
     assert interpret_debit_fixture(request,None).category=="unknown_outcome"
+
+
+def response_fixture(request):
+    return {"Version": "2.0", "Direction": "Response", "Transaction": {
+        **request["Transaction"], "RequestID": CERT, "TransactionIndex": NEXT,
+        "Result": {"Status": "0", "Code": "0"}}}
+
+
+def assert_unknown(request, response):
+    from providers.iveri.response_policy import interpret_debit_fixture
+    evidence = classify_debit(request, response)
+    assert evidence.outcome == "unknown"
+    assert evidence.result_code is None
+    assert evidence.request_id is None and evidence.next_transaction_index is None
+    decision = interpret_debit_fixture(request, response)
+    assert decision.category == "unknown_outcome"
+    assert decision.next_action == "reconcile_original"
+    assert decision.result_code is None and decision.reconciliation_required
+    assert not any((decision.retry_authorized, decision.execution_authorized,
+                    decision.posting_enabled, decision.balance_known, decision.provider_verified))
+
+
+@pytest.mark.parametrize("side,level,key,value", [
+    ("request", "root", "direction", "Response"),
+    ("request", "root", "transaction", {}),
+    ("request", "root", "security", {}),
+    ("request", "transaction", "mode", "Live"),
+    ("request", "transaction", "merchantreference", "other"),
+    ("response", "root", "version", "1.0"),
+    ("response", "root", "direction", "Request"),
+    ("response", "root", "transaction", {}),
+    ("response", "root", "Enquiry", {}),
+    ("response", "root", "SYSTEM", {}),
+    ("response", "root", "Security", {}),
+    ("response", "transaction", "applicationid", CERT),
+    ("response", "transaction", "mode", "Live"),
+    ("response", "transaction", "command", "Credit"),
+    ("response", "transaction", "amount", "1"),
+    ("response", "transaction", "merchanttrace", "other"),
+    ("response", "transaction", "currency", "ZAR"),
+    ("response", "transaction", "requestid", NEXT),
+    ("response", "transaction", "transactionindex", CERT),
+    ("response", "transaction", "result", {"Status": "-1", "Code": "4"}),
+    ("response", "result", "status", "-1"),
+    ("response", "result", "code", "4"),
+    ("response", "result", "STATUS", "0"),  # Identical values are ambiguous too.
+    ("response", "result", 1, "invalid key"),
+])
+def test_reject_ambiguous_debit_evidence(side, level, key, value):
+    request = fixture()
+    response = response_fixture(request)
+    target = request if side == "request" else response
+    if level != "root":
+        target = target["Transaction"]
+    if level == "result":
+        target = target["Result"]
+    target[key] = value
+    assert_unknown(request, response)
+    assert target[key] == value
+
+
+@pytest.mark.parametrize("sent,received,approved", [
+    ({}, {}, True),
+    ({"MerchantSubID": "sub-1"}, {}, True),  # No echo is not bank verification.
+    ({"MerchantSubID": "sub-1"}, {"MerchantSubID": "sub-1"}, True),
+    ({"MerchantSubID": "sub-1"}, {"MerchantSubID": "sub-2"}, False),
+    ({}, {"MerchantSubID": "sub-2"}, False),
+    ({"merchantsubid": "sub-1"}, {}, False),
+    ({"MerchantSubID": "sub-1"}, {"merchantsubid": "sub-1"}, False),
+    ({"MerchantSubID": "sub-1"}, {"MerchantSubID": "sub-1", "merchantsubid": "sub-2"}, False),
+    ({"MerchantSubID": ""}, {}, False),
+    ({"MerchantSubID": None}, {}, False),
+    ({"MerchantSubID": "sub-1"}, {"MerchantSubID": None}, False),
+])
+def test_submerchant_response_claims(sent, received, approved):
+    from providers.iveri.response_policy import interpret_debit_fixture
+    request = fixture()
+    response = response_fixture(request)
+    request["Transaction"].update(sent)
+    response["Transaction"].update(received)
+    if approved:
+        assert classify_debit(request, response).outcome == "reported_approved"
+        decision = interpret_debit_fixture(request, response)
+        assert decision.category == "reported_approval"
+        assert decision.reconciliation_required and not decision.provider_verified
+    else:
+        assert_unknown(request, response)
+
+
+@pytest.mark.parametrize("result", [None, [], "approved"])
+def test_malformed_result_requires_reconciliation(result):
+    request = fixture()
+    response = response_fixture(request)
+    response["Transaction"]["Result"] = result
+    assert_unknown(request, response)

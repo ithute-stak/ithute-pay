@@ -5,7 +5,7 @@ import re
 from uuid import UUID
 
 from .config import IVeriTestConfig
-from .contracts import test_envelope as _envelope
+from .contracts import test_envelope as _envelope, unambiguous_fields
 
 
 def minor_units(amount: Decimal) -> str:
@@ -75,8 +75,13 @@ class CardEvidence:
 def classify_debit(request: dict, response: dict) -> CardEvidence:
     """Correlate gateway evidence; never authorize accounting or settlement."""
     try:
+        if any(unambiguous_fields(envelope) & {"enquiry", "system", "security"}
+               for envelope in (request, response)):
+            return CardEvidence("unknown")
         sent = request["Transaction"]
         received = response["Transaction"]
+        sent_fields = unambiguous_fields(sent)
+        received_fields = unambiguous_fields(received)
         if (request["Direction"] != "Request" or sent["Mode"] != "Test"
                 or sent["Command"] != "Debit" or response["Version"] != "2.0"
                 or response["Direction"] != "Response"
@@ -86,7 +91,18 @@ def classify_debit(request: dict, response: dict) -> CardEvidence:
         for key in ("MerchantReference", "MerchantTrace", "Amount", "Currency"):
             if sent[key] != received[key]:
                 return CardEvidence("unknown")
+        # A shared application ID is not a submerchant identity. Reject a
+        # contradictory or noncanonical identity if one is supplied; absence
+        # of an echo does not establish provider-verified merchant attribution.
+        if "merchantsubid" in sent_fields:
+            if not isinstance(sent.get("MerchantSubID"), str) or not sent["MerchantSubID"].strip():
+                return CardEvidence("unknown")
+        if "merchantsubid" in received_fields:
+            if (not isinstance(received.get("MerchantSubID"), str)
+                    or received["MerchantSubID"] != sent.get("MerchantSubID")):
+                return CardEvidence("unknown")
         result = received["Result"]
+        unambiguous_fields(result)
         code = result["Code"]
         if not isinstance(code, str) or not re.fullmatch(r"[0-9]{1,3}", code) or result["Status"] not in ("-1","0","1"):
             return CardEvidence("unknown")
