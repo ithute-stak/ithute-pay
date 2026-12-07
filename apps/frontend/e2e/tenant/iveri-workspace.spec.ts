@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 
 test("iVeri is selectable in both provider controls without exposing payment activation", async ({page}) => {
   await page.setViewportSize({width:1440,height:1000});
@@ -1165,16 +1166,50 @@ test("PayFac certification readiness stays read only, scoped and fail closed",as
   await page.getByLabel("Company test application").selectOption(aa);
   const panel=page.getByRole("region",{name:"PayFac certification readiness"});
   const load=panel.getByRole("button",{name:"Load readiness inventory"});
+  const exportButton=panel.getByRole("button",{name:"Download redacted handoff JSON"});
+  await expect(exportButton).toHaveCount(0);
+  async function downloadReport(expectedRoutes:number) {
+    const pending=page.waitForEvent("download");
+    await exportButton.click();
+    const download=await pending;
+    expect(download.suggestedFilename()).toBe("ithutepay-payfac-certification-handoff.json");
+    const file=await download.path();
+    expect(file).not.toBeNull();
+    const raw=await readFile(file!,"utf8");
+    const report=JSON.parse(raw);
+    expect(Object.keys(report).sort()).toEqual([
+      "schema_version","source","snapshot_loaded_at","environment","settlement_model","release_decision","notice",
+      "checks","unexpired_test_credentials","historical_evidence","external_requirements","controls",
+    ].sort());
+    expect(report).toMatchObject({schema_version:1,source:"ithutepay_internal_certification_handoff",
+      environment:"test",settlement_model:"provider_direct",release_decision:"no_go",
+      controls:flags,historical_evidence:{installment_routes:expectedRoutes}});
+    expect(new Date(report.snapshot_loaded_at).toISOString()).toBe(report.snapshot_loaded_at);
+    expect(report.external_requirements.map((r:{id:string})=>r.id)).toEqual(gates);
+    for(const r of report.external_requirements) {
+      expect(r.status).toBe("outstanding");
+      expect(r.owner.length).toBeGreaterThan(0);
+      expect(r.requested_evidence.length).toBeGreaterThan(0);
+    }
+    for(const id of [master,alpha,beta,ma,aa,ba])expect(raw).not.toContain(id);
+    expect(raw).not.toContain("merchant_id");
+    expect(raw).not.toContain("application_id");
+    return report;
+  }
   await expect(panel.getByText("NO GO · Production locked",{exact:true})).toBeVisible();
   await expect(page.getByRole("button",{name:"Load company profile"})).toHaveCount(0);
   await load.click();
   await expect(panel.getByRole("region",{name:"Historical sandbox evidence"}).getByText("123",{exact:true})).toBeVisible();
   await expect(panel.getByRole("region",{name:"Outstanding external requirements"}).getByRole("listitem")).toHaveCount(8);
   await expect(panel.getByText("Not recorded",{exact:true})).toBeVisible();
+  const alphaReport=await downloadReport(123);
+  expect(alphaReport.checks.company_profile).toBe("local_reviewed");
+  expect(alphaReport.unexpired_test_credentials["payments:collections:test"]).toBe(2);
   for(const failure of ["wrong-scope","unsafe","missing-gate","malformed","unavailable"] as const){
     fault=failure;await load.click();
     await expect(panel.getByRole("alert")).toBeVisible();
     await expect(panel.getByRole("region",{name:"Historical sandbox evidence"})).toHaveCount(0);
+    await expect(exportButton).toHaveCount(0);
     await expect(panel.getByText("NO GO · Production locked",{exact:true})).toBeVisible();
     fault="none";await load.click();
     await expect(panel.getByText("123",{exact:true})).toBeVisible();
@@ -1184,14 +1219,20 @@ test("PayFac certification readiness stays read only, scoped and fail closed",as
   await expect(page.getByLabel("Company test application").locator("option")).toHaveText(["Choose test application","Beta Test"]);
   await page.getByLabel("Company test application").selectOption(ba);
   await expect(panel.getByText("123",{exact:true})).toHaveCount(0);
+  await expect(exportButton).toHaveCount(0);
   await load.click();
   await expect(panel.getByText("456",{exact:true})).toBeVisible();
   await expect(panel.getByText("Suspended",{exact:true})).toBeVisible();
   await expect(panel.getByText("Blocked",{exact:true})).toBeVisible();
+  const betaReport=await downloadReport(456);
+  expect(betaReport.checks.company_profile).toBe("suspended");
+  expect(betaReport.unexpired_test_credentials["payments:collections:test"]).toBe(0);
   await page.getByRole("tab",{name:"Company onboarding"}).click();
   await expect(panel).toHaveCount(0);
   await page.getByRole("tab",{name:"Certification readiness"}).click();
   await expect(panel.getByText("456",{exact:true})).toHaveCount(0);
+  await expect(exportButton).toHaveCount(0);
   await expect(panel.getByText("NO GO · Production locked",{exact:true})).toBeVisible();
   expect(requests.every(r=>r.startsWith("GET ")&&(r.endsWith(alphaPath)||r.endsWith(betaPath)))).toBe(true);
 });
+

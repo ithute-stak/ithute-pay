@@ -653,3 +653,27 @@ The panel discards prior evidence on scope changes, refresh, or tab exit;
 rejects wrong-scope, malformed, unknown-schema or execution-enabled responses;
 and makes no mutation requests. Refresh after configuration changes. Production
 remains NO GO, with Model A as default.
+
+
+## Phase 7D — certification handoff and external evidence checklist
+
+The certification readiness panel expands each outstanding gate into a suggested
+responsible party and the type of evidence to request. These are proposed
+handoff responsibilities, not a statement of Nedbank's actual approved process.
+Confirm them with the bank before undertaking controlled UAT.
+
+After loading a valid test inventory, an administrator can download
+`ithutepay-payfac-certification-handoff.json` for internal review. It is generated
+in the browser, without a new API request, from an explicit field allowlist.
+It contains local states, credential/evidence counts, the eight outstanding
+requirements and disabled controls. It excludes company/application IDs,
+bank account references, borrower and loan data, keys, and provider references.
+The timestamp is the browser's inventory-load time, not a bank certification
+timestamp. Associate the file with the company in controlled internal records,
+review before sharing, and reload the source inventory after configuration
+changes. This file is not a signed attestation or proof that any gate passed.
+
+No export is available after a missing/unsafe response, before load, or after
+a scope change or tab exit until a new valid snapshot is loaded. Downloading
+does not submit evidence to the bank, create records, change any approval
+state, or enable financial execution. Model A and NO GO remain unchanged.
