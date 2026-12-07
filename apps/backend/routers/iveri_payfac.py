@@ -2,7 +2,7 @@
 from typing import Annotated
 from uuid import UUID
 from functools import wraps
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, or_
@@ -13,7 +13,7 @@ from database.models.iveri_payfac import IVeriPayfacProfile, IVeriPayfacRecurrin
 from database.session import get_db
 from providers.iveri.contracts import test_envelope
 from providers.iveri.payfac import attach_submerchant, FIELDS
-from services import payfac_routing as routing
+from services import payfac_routing as routing, payfac_events
 from core.access_control import MerchantContext, merchant_context
 from routers.collections import CollectionRoute
 from routers.merchant_network_admin import _network_admin
@@ -401,6 +401,8 @@ def _disbursement_action(db, user, merchant_id, application_id, loan_reference, 
                 action="iveri.payfac.disbursement_" + ("proposed" if data is not None else "reviewed"),
                 resource_type="iveri_payfac_disbursement", resource_id=loan_reference,
                 metadata={"application_id":application_id,"state":row.state,"execution_authorized":False})
+            payfac_events.record(db, merchant_id=merchant_id, application_id=application_id,
+                                 kind="disbursement", row=row)
         result = disbursement.payload(row)
         db.commit()
         return _response(result, 201 if data is not None and changed else 200)
@@ -461,6 +463,8 @@ def _beneficiary_action(db, user, merchant_id, application_id, borrower_referenc
                 action="iveri.payfac.beneficiary_" + action, resource_type="iveri_payfac_beneficiary",
                 resource_id=borrower_reference, metadata={"application_id":application_id,
                     "state":row.state,"execution_authorized":False})
+            payfac_events.record(db, merchant_id=merchant_id, application_id=application_id,
+                                 kind="beneficiary", row=row)
         result = beneficiary.payload(row)
         db.commit()
         return _response(result, 201 if action == "propose" and changed else 200)
@@ -644,6 +648,7 @@ def submit_developer_disbursement(loan_reference: UUID, data: DisbursementInput,
         if changed:
             _developer_submission_audit(db, ctx, kind="disbursement",
                                         reference=reference, state=row.state)
+            payfac_events.record(db, **_developer_scope(ctx), kind="disbursement", row=row)
         result = _developer_disbursement(disbursement.payload(row))
         db.commit()
         return _response(result, 201 if changed else 200)
@@ -668,9 +673,32 @@ def submit_developer_beneficiary(borrower_reference: UUID, data: BeneficiaryInpu
         if changed:
             _developer_submission_audit(db, ctx, kind="beneficiary",
                                         reference=reference, state=row.state)
+            payfac_events.record(db, **_developer_scope(ctx), kind="beneficiary", row=row)
         result = _developer_beneficiary_payload(beneficiary.payload(row))
         db.commit()
         return _response(result, 201 if changed else 200)
     except (ValueError, IntegrityError):
         db.rollback()
         raise _developer_submission_conflict() from None
+
+
+# The existing read-only rehearsal permission can consume its own status
+# history; the submit credential cannot. No subscription or dispatch API.
+@router.get(DEVELOPER_PATH + "/events")
+def developer_payfac_events(db: Session = Depends(get_db),
+                            ctx: MerchantContext = Depends(_developer_context),
+                            limit: int = Query(50, ge=1, le=100),
+                            before: str | None = Query(None, pattern=r"^evt_[A-Za-z0-9]{1,22}$")):
+    result = payfac_events.history(db, **_developer_scope(ctx), limit=limit, before=before)
+    if result is None:
+        raise _developer_unavailable()
+    return _response(result)
+
+
+@router.get(DEVELOPER_PATH + "/events/{event_id}/webhook-preview")
+def developer_payfac_webhook_preview(event_id: str, db: Session = Depends(get_db),
+                                     ctx: MerchantContext = Depends(_developer_context)):
+    event = payfac_events.find(db, **_developer_scope(ctx), event_id=event_id)
+    if event is None:
+        raise _developer_unavailable()
+    return _response(payfac_events.webhook_preview(event))

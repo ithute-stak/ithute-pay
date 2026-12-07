@@ -557,7 +557,7 @@ def test_payfac_developer_submission_requires_independent_review(monkeypatch):
     from fastapi import Depends
     from core.access_control import merchant_context
     from core.security import create_access_token
-    from database.models import ApiKey, AuditLog, User
+    from database.models import ApiKey, AuditLog, User, Event, WebhookEndpoint, WebhookDelivery
     from database.models.tenancy import TenantMerchantContract
     from database.models.iveri_payfac import IVeriPayfacBeneficiary, IVeriPayfacDisbursement
     from routers.tenant_credentials import _safe_scopes
@@ -565,6 +565,12 @@ def test_payfac_developer_submission_requires_independent_review(monkeypatch):
     from sqlalchemy.exc import IntegrityError
     import routers.iveri_payfac as payfac_api
     import httpx
+    import hashlib
+    import hmac
+    import json
+    import time
+    from services import payfac_events
+    from services.webhooks import deliver_once
 
     submit_scope = "payments:disbursements:submit:test"
     read_scope = "payments:disbursements:test"
@@ -580,7 +586,8 @@ def test_payfac_developer_submission_requires_independent_review(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread":False})
     Base.metadata.create_all(engine)
     loan, borrower, account, proposer, reviewer = [str(uuid4()) for _ in range(5)]
-    test_tokens = ["ipb_test_" + c * 40 for c in "abcdefghijk"] + ["ipb_live_" + "l" * 40]
+    test_tokens = ["ipb_test_" + c * 40 for c in "abcdefghijk"] + ["ipb_live_" + "l" * 40,
+        "ipb_test_" + "m" * 40, "ipb_test_" + "n" * 40]
     with Session(engine) as db:
         master, alpha, beta = [Merchant(name=n, slug="submit-"+n.lower()) for n in ("Master","Alpha","Beta")]
         db.add_all([master,alpha,beta]);db.flush()
@@ -610,7 +617,8 @@ def test_payfac_developer_submission_requires_independent_review(monkeypatch):
         key_specs = [(app,[submit_scope]),(app,[read_scope]),(app,[submit_scope]),
             (other,[submit_scope]),(beta_app,[submit_scope]),(app,["payments:collections:test"]),
             (app,[]),(app,[submit_scope,"*"]),(live,[submit_scope]),(master_app,[submit_scope]),
-            (app,[submit_scope,read_scope]),(app,[submit_scope])]
+            (app,[submit_scope,read_scope]),(app,[submit_scope]),
+            (other,[read_scope]),(beta_app,[read_scope])]
         keys = [ApiKey(application_id=a.id,prefix=t[:16],secret_hash=sha256_text(t),last4=t[-4:],scopes=s)
                 for (a,s),t in zip(key_specs,test_tokens)]
         db.add_all(keys);db.flush()
@@ -624,6 +632,13 @@ def test_payfac_developer_submission_requires_independent_review(monkeypatch):
         ])
         mid, aid, bid, baid, master_aid, cid = alpha.id,app.id,beta.id,beta_app.id,master_app.id,contracts[0].id
         funding, settlement = profiles[0].funding_reference,profiles[0].settlement_reference
+        # Existing wildcard subscriber must not receive any rehearsal event.
+        endpoint = WebhookEndpoint(application_id=aid, merchant_id=mid, url="https://example.invalid/hook",
+            signing_secret_hash="unused", secret_ciphertext="unused", enabled=True, event_types=[])
+        unrelated = Event(public_id="evt_Unrelated", application_id=aid, merchant_id=mid,
+            event_type="payment.succeeded", data_json={"private": "not-payfac"})
+        db.add_all([endpoint, unrelated]); db.flush()
+        endpoint_id = endpoint.id
         db.commit()
 
     api = FastAPI()
@@ -648,6 +663,7 @@ def test_payfac_developer_submission_requires_independent_review(monkeypatch):
     base = "/api/v1/payments/payfac"
     loan_url = base+"/disbursements/"+loan
     ben_url = base+"/beneficiaries/"+borrower
+    events_url = base+"/events"
     admin_base = f"/api/v1/admin/iveri/payfac/merchants/{mid}/applications/{aid}"
     admin_loan = admin_base+"/disbursements/"+loan
     admin_ben = admin_base+"/beneficiaries/"+borrower
@@ -668,6 +684,13 @@ def test_payfac_developer_submission_requires_independent_review(monkeypatch):
         assert client.post("/api/v1/payment-intents",json={},headers=headers[0]).status_code==403
         assert client.post(loan_url+"/review",json={},headers=headers[0]).status_code==403
         assert client.get("/api/v1/developer/events",headers=headers[0]).status_code==403
+        assert client.get(events_url).status_code==401
+        for i in (0,5,6,7,8,9,10,11):
+            assert client.get(events_url,headers=headers[i]).status_code==403
+        assert client.get(events_url,headers=headers[1]).json()=={
+            "items":[], "next_before":None, "webhook_delivery_enabled":False}
+        for limit in (0,101):
+            assert client.get(events_url,params={"limit":limit},headers=headers[1]).status_code==422
 
         for invalid in ({"confirm_synthetic_only":False},{"principal_minor":True},{"principal_minor":0},
                         {"commission_bps":10001},{"provider_cost_minor":-1},{"merchant_id":bid},
@@ -695,6 +718,15 @@ def test_payfac_developer_submission_requires_independent_review(monkeypatch):
             assert client.post(ben_url,json=ben_request,headers=headers[0]).status_code==409
         assert client.get(loan_url,headers=headers[1]).status_code==404
         assert client.get(ben_url,headers=headers[1]).status_code==404
+        with monkeypatch.context() as patch:
+            def fail_event(*args,**kwargs):
+                raise IntegrityError("synthetic event failure",{},Exception("test"))
+            patch.setattr(payfac_events,"record",fail_event)
+            assert client.post(loan_url,json=request,headers=headers[0]).status_code==409
+            assert client.post(ben_url,json=ben_request,headers=headers[0]).status_code==409
+        assert client.get(loan_url,headers=headers[1]).status_code==404
+        assert client.get(ben_url,headers=headers[1]).status_code==404
+        assert client.get(events_url,headers=headers[1]).json()["items"]==[]
 
         for url,data in ((loan_url,request),(ben_url,ben_request)):
             created = client.post(url,json=data,headers=headers[0])
@@ -747,6 +779,77 @@ def test_payfac_developer_submission_requires_independent_review(monkeypatch):
         assert client.post(ben_url,json=ben_request,headers=headers[0]).status_code==409
         assert client.get(loan_url+"/readiness",headers=headers[1]).json()["rehearsal_ready"] is False
 
+        # All five transitions appear exactly once even after retries and reads.
+        response=client.get(events_url,headers=headers[1])
+        assert response.status_code==200 and response.headers["cache-control"]=="no-store"
+        history=response.json()
+        assert history["next_before"] is None and history["webhook_delivery_enabled"] is False
+        events=history["items"]
+        assert len(events)==5 and len({e["id"] for e in events})==5
+        assert {e["type"] for e in events}==set(payfac_events.EVENT_TYPES.values())
+        for event in events:
+            assert set(event)=={"id","type","created_at","data"}
+            data=event["data"]
+            assert data["application_id"]==aid and data["borrower_reference"]==borrower
+            assert data["schema_version"]==1 and data["source"]=="sandbox_rehearsal"
+            assert all(data[k] is False for k in flags)
+            assert data["state"] in ("pending","reviewed","suspended")
+            if ".disbursement." in event["type"]:
+                assert data["loan_reference"]==loan
+            else:
+                assert "loan_reference" not in data
+        for secret in (account,funding,settlement,master_aid,kid,reviewer,"TEST-ALPHA",
+                       "synthetic-submit-private-secret","funding_reference","account_reference",
+                       "master_application_id","not-payfac"):
+            assert secret not in response.text
+        # Bound and paginate without repeats, including equal timestamp tie-breaks.
+        with Session(engine) as db:
+            same_time=datetime.now(timezone.utc)
+            for event in db.scalars(select(Event).where(Event.event_type.like("payfac.rehearsal.%"))):
+                event.created_at=same_time
+            db.commit()
+        paginated=[]
+        before=None
+        for _ in range(3):
+            params={"limit":2}
+            if before:
+                params["before"]=before
+            page=client.get(events_url,params=params,headers=headers[1]).json()
+            paginated.extend(page["items"]);before=page["next_before"]
+        assert before is None and len(paginated)==5
+        assert {e["id"] for e in paginated}=={e["id"] for e in events}
+        assert client.get(events_url,headers=headers[12]).json()["items"]==[]
+        beta_events=client.get(events_url,headers=headers[13]).json()["items"]
+        assert len(beta_events)==1 and beta_events[0]["data"]["application_id"]==baid
+        assert client.get(events_url,params={"before":beta_events[0]["id"]},headers=headers[1]).status_code==404
+        assert client.get(events_url,params={"before":"evt_Unrelated"},headers=headers[1]).status_code==404
+        preview_url=events_url+"/"+paginated[0]["id"]+"/webhook-preview"
+        preview=client.get(preview_url,headers=headers[1])
+        assert preview.status_code==200 and preview.headers["cache-control"]=="no-store"
+        fixture=preview.json()
+        assert fixture["mode"]=="offline_fixture" and fixture["webhook_delivery_enabled"] is False
+        assert json.loads(fixture["body"])==paginated[0]
+        signature=fixture["headers"]["X-IPB-Signature"]
+        timestamp,digest=signature.split(",")
+        integer_timestamp=int(timestamp.removeprefix("t="))
+        assert abs(time.time()-integer_timestamp)<60
+        expected=hmac.new(b"payfac-offline-rehearsal-v1",
+            (str(integer_timestamp)+"."+fixture["body"]).encode(),hashlib.sha256).hexdigest()
+        assert hmac.compare_digest(digest,"v1="+expected)
+        assert fixture["headers"]["X-IPB-Event-ID"]==paginated[0]["id"]
+        for i in (12,13):
+            assert client.get(preview_url,headers=headers[i]).status_code==404
+        assert client.get(preview_url,headers=headers[0]).status_code==403
+        assert client.get(events_url+"/evt_Unrelated/webhook-preview",headers=headers[1]).status_code==404
+        with Session(engine) as db:
+            assert db.scalar(select(func.count()).select_from(WebhookDelivery))==0
+            # Defense in depth: even an incorrectly queued row cannot transmit.
+            row=db.scalar(select(Event).where(Event.public_id==paginated[0]["id"]))
+            delivery=WebhookDelivery(event_id=row.id,webhook_endpoint_id=endpoint_id,status="pending")
+            db.add(delivery);db.flush()
+            assert deliver_once(db,delivery).status=="cancelled"
+            assert delivery.attempt_count==0
+
         new_loan=base+"/disbursements/"+str(uuid4())
         new_ben=base+"/beneficiaries/"+str(uuid4())
         new_ben_request={**ben_request,"account_reference":str(uuid4())}
@@ -755,6 +858,7 @@ def test_payfac_developer_submission_requires_independent_review(monkeypatch):
             db.commit()
         assert client.post(new_loan,json=request,headers=headers[0]).status_code==403
         assert client.post(new_ben,json=new_ben_request,headers=headers[0]).status_code==403
+        assert client.get(events_url,headers=headers[1]).status_code==403
         with Session(engine) as db:
             db.get(TenantMerchantContract,cid).expires_at=None
             db.get(ApiKey,kid).expires_at=datetime.now(timezone.utc)-timedelta(days=1)
@@ -776,6 +880,8 @@ def test_payfac_developer_submission_requires_independent_review(monkeypatch):
     with Session(engine) as db:
         assert db.scalar(select(func.count()).select_from(IVeriPayfacDisbursement))==2
         assert db.scalar(select(func.count()).select_from(IVeriPayfacBeneficiary))==1
+        assert db.scalar(select(func.count()).select_from(Event).where(
+            Event.event_type.like("payfac.rehearsal.%")))==6
         assert db.scalar(select(func.count()).select_from(PaymentIntent))==0
         assert db.scalar(select(func.count()).select_from(JournalEntry))==0
         assert db.get(IVeriPayfacDisbursement,(mid,loan)).proposed_by==kid
