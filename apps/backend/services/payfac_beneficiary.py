@@ -5,7 +5,8 @@ The authenticated caller owns the transaction. A positive readiness result is
 only a rehearsal match, never an execution authorization.
 """
 from sqlalchemy import select
-from database.models.iveri_payfac import IVeriPayfacBeneficiary
+from database.base import utcnow
+from database.models.iveri_payfac import IVeriPayfacBeneficiary, IVeriPayfacBeneficiaryHistory
 from . import payfac_disbursement as disbursement
 from .payfac_routing import _application, PayfacRouteError
 
@@ -61,7 +62,53 @@ def propose(db, *, merchant_id, application_id, borrower_reference, account_refe
     return row, True
 
 
-def review(db, *, merchant_id, application_id, borrower_reference, actor_id):
+def renew(db, *, merchant_id, application_id, borrower_reference, actor_id,
+          expected_previous_version, expected_master_profile_version):
+    """Preserve the same borrower, account, company and funding route."""
+    disbursement._uuid(actor_id)
+    scope = dict(merchant_id=merchant_id, application_id=application_id, borrower_reference=borrower_reference)
+    snapshot = retrieve(db, **scope)
+    account = snapshot.account_reference
+    route = _route(db, **scope, account_reference=account)
+    row = retrieve(db, **scope, lock=True)
+    old, new = row.master_profile_version, expected_master_profile_version
+    if (row.state not in ("pending", "reviewed") or row.suspended_by is not None
+            or row.account_reference != account or old != expected_previous_version
+            or new <= old or route["master_profile_version"] != new
+            or not _matches(row, {**route, "master_profile_version": old})):
+        raise ValueError("Same active beneficiary and newer reviewed company version required")
+    db.add(IVeriPayfacBeneficiaryHistory(application_id=application_id, borrower_reference=borrower_reference,
+        master_profile_version=old, replacement_profile_version=new, account_reference=account,
+        master_application_id=row.master_application_id, sub_id=row.sub_id, funding_reference=row.funding_reference,
+        state=row.state, proposed_by=row.proposed_by, reviewed_by=row.reviewed_by, superseded_by=actor_id,
+        original_created_at=row.created_at, original_updated_at=row.updated_at))
+    row.master_profile_version = new
+    row.state, row.proposed_by, row.reviewed_by = "pending", actor_id, None
+    row.created_at = utcnow()
+    db.flush()
+    return row
+
+
+def history(db, *, merchant_id, application_id, borrower_reference, before_version, limit):
+    retrieve(db, merchant_id=merchant_id, application_id=application_id, borrower_reference=borrower_reference)
+    cls = IVeriPayfacBeneficiaryHistory
+    query = select(cls).where(cls.application_id == application_id, cls.borrower_reference == borrower_reference)
+    if before_version is not None:
+        query = query.where(cls.master_profile_version < before_version)
+    rows = db.scalars(query.order_by(cls.master_profile_version.desc()).limit(limit + 1)).all()
+    return {"application_id": application_id, "borrower_reference": borrower_reference,
+        "source": "sandbox_rehearsal",
+        "history": [{**payload(item), "replacement_profile_version": item.replacement_profile_version,
+            "proposed_by": item.proposed_by, "reviewed_by": item.reviewed_by,
+            "superseded_by": item.superseded_by, "original_created_at": item.original_created_at.isoformat(),
+            "original_updated_at": item.original_updated_at.isoformat()} for item in rows[:limit]],
+        "next_before_version": rows[limit - 1].master_profile_version if len(rows) > limit else None,
+        "bank_accounts_verified": False, "beneficiary_verified": False, "provider_certified": False,
+        "execution_authorized": False, "dispatch_enabled": False, "posting_enabled": False, "live_enabled": False}
+
+
+def review(db, *, merchant_id, application_id, borrower_reference, actor_id,
+           expected_master_profile_version=None):
     disbursement._uuid(actor_id)
     scope = dict(merchant_id=merchant_id, application_id=application_id, borrower_reference=borrower_reference)
     snapshot = retrieve(db, **scope)
@@ -71,6 +118,13 @@ def review(db, *, merchant_id, application_id, borrower_reference, actor_id):
     if (row.state != "pending" or row.proposed_by == actor_id
             or row.account_reference != account or not _matches(row, route)):
         raise ValueError("Independent review of current synthetic beneficiary required")
+    cls = IVeriPayfacBeneficiaryHistory
+    renewed = db.scalar(select(cls.application_id).where(cls.application_id == application_id,
+        cls.borrower_reference == borrower_reference).limit(1))
+    if ((expected_master_profile_version is None and renewed is not None)
+            or (expected_master_profile_version is not None
+                and expected_master_profile_version != row.master_profile_version)):
+        raise ValueError("Explicit current master version required for renewal review")
     row.state, row.reviewed_by = "reviewed", actor_id
     db.flush()
     return row

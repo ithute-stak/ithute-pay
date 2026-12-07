@@ -643,18 +643,18 @@ def _beneficiary_action(db, user, merchant_id, application_id, borrower_referenc
         if action == "propose":
             row, changed = beneficiary.propose(db, **scope, **extra)
         else:
-            operation = beneficiary.review if action == "review" else beneficiary.suspend
-            row, changed = operation(db, **scope), True
+            operation = {"review": beneficiary.review, "suspend": beneficiary.suspend, "renew": beneficiary.renew}[action]
+            row, changed = operation(db, **scope, **extra), True
         if changed:
             write_audit(db, actor_type="user", actor_id=str(user.id), merchant_id=merchant_id,
                 action="iveri.payfac.beneficiary_" + action, resource_type="iveri_payfac_beneficiary",
                 resource_id=borrower_reference, metadata={"application_id":application_id,
-                    "state":row.state,"execution_authorized":False})
+                    "state":row.state,"master_profile_version":row.master_profile_version,"execution_authorized":False})
             payfac_events.record(db, merchant_id=merchant_id, application_id=application_id,
-                                 kind="beneficiary", row=row)
+                                 kind="beneficiary", row=row, renewal=action == "renew")
         result = beneficiary.payload(row)
         db.commit()
-        return _response(result, 201 if action == "propose" and changed else 200)
+        return _response(result, 201 if action in ("propose", "renew") and changed else 200)
     except routing.PayfacRouteError as exc:
         db.rollback()
         raise HTTPException(exc.status_code, str(exc)) from None
@@ -683,10 +683,43 @@ def retrieve_beneficiary(merchant_id: UUID, application_id: UUID, borrower_refer
         raise HTTPException(404, "Scoped synthetic beneficiary unavailable") from None
 
 
+class BeneficiaryRenewalInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_previous_version: int = Field(gt=0, strict=True)
+    expected_master_profile_version: int = Field(gt=0, strict=True)
+
+
+class BeneficiaryReviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_master_profile_version: int = Field(gt=0, strict=True)
+
+
+@router.post(BENEFICIARY_PATH + "/renew", status_code=201)
+def renew_beneficiary(merchant_id: UUID, application_id: UUID, borrower_reference: UUID,
+        data: BeneficiaryRenewalInput, db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    return _beneficiary_action(db, user, str(merchant_id), str(application_id), str(borrower_reference),
+        "renew", **data.model_dump())
+
+
+@router.get(BENEFICIARY_PATH + "/history")
+def beneficiary_history(merchant_id: UUID, application_id: UUID, borrower_reference: UUID,
+        before_version: int | None = Query(default=None, gt=0),
+        limit: int = Query(default=50, ge=1, le=100),
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    from services import payfac_beneficiary as beneficiary
+    try:
+        return _response(beneficiary.history(db, merchant_id=str(merchant_id), application_id=str(application_id),
+            borrower_reference=str(borrower_reference), before_version=before_version, limit=limit))
+    except ValueError:
+        raise HTTPException(404, "Scoped synthetic beneficiary unavailable") from None
+
+
 @router.post(BENEFICIARY_PATH + "/review")
 def review_beneficiary(merchant_id: UUID, application_id: UUID, borrower_reference: UUID,
+        data: BeneficiaryReviewInput | None = None,
         db: Session = Depends(get_db), user: User = Depends(_network_admin)):
-    return _beneficiary_action(db, user, str(merchant_id), str(application_id), str(borrower_reference), "review")
+    return _beneficiary_action(db, user, str(merchant_id), str(application_id), str(borrower_reference), "review",
+        expected_master_profile_version=data.expected_master_profile_version if data else None)
 
 
 @router.post(BENEFICIARY_PATH + "/suspend")

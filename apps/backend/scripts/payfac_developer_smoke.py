@@ -66,7 +66,7 @@ def verify_preview(fixture):
             or event["type"] not in {
                 "payfac.rehearsal.disbursement.proposed", "payfac.rehearsal.disbursement.reviewed",
                 "payfac.rehearsal.beneficiary.proposed", "payfac.rehearsal.beneficiary.reviewed",
-                "payfac.rehearsal.beneficiary.suspended"}):
+                "payfac.rehearsal.beneficiary.suspended", "payfac.rehearsal.beneficiary.renewed"}):
         raise ValueError("Mismatched webhook fixture")
     assert_inert(event["data"])
     return event
