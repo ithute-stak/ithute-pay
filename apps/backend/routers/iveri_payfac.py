@@ -434,3 +434,81 @@ def retrieve_disbursement(merchant_id: UUID, application_id: UUID, loan_referenc
 def review_disbursement(merchant_id: UUID, application_id: UUID, loan_reference: UUID,
         db: Session = Depends(get_db), user: User = Depends(_network_admin)):
     return _disbursement_action(db, user, str(merchant_id), str(application_id), str(loan_reference))
+
+
+class BeneficiaryInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm_synthetic_only: bool = Field(strict=True)
+    account_reference: UUID
+
+
+BENEFICIARY_PATH = PATH + "/beneficiaries/{borrower_reference}"
+
+
+def _beneficiary_action(db, user, merchant_id, application_id, borrower_reference, action, **extra):
+    from services import payfac_beneficiary as beneficiary
+    scope = dict(merchant_id=merchant_id, application_id=application_id,
+                 borrower_reference=borrower_reference, actor_id=str(user.id))
+    try:
+        if action == "propose":
+            row, changed = beneficiary.propose(db, **scope, **extra)
+        else:
+            operation = beneficiary.review if action == "review" else beneficiary.suspend
+            row, changed = operation(db, **scope), True
+        if changed:
+            write_audit(db, actor_type="user", actor_id=str(user.id), merchant_id=merchant_id,
+                action="iveri.payfac.beneficiary_" + action, resource_type="iveri_payfac_beneficiary",
+                resource_id=borrower_reference, metadata={"application_id":application_id,
+                    "state":row.state,"execution_authorized":False})
+        result = beneficiary.payload(row)
+        db.commit()
+        return _response(result, 201 if action == "propose" and changed else 200)
+    except routing.PayfacRouteError as exc:
+        db.rollback()
+        raise HTTPException(exc.status_code, str(exc)) from None
+    except (ValueError, IntegrityError):
+        db.rollback()
+        raise HTTPException(409, "Scoped synthetic beneficiary unavailable or conflicting") from None
+
+
+@router.post(BENEFICIARY_PATH, status_code=201)
+def propose_beneficiary(merchant_id: UUID, application_id: UUID, borrower_reference: UUID,
+        data: BeneficiaryInput, db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    if not data.confirm_synthetic_only or not borrower_reference.int or not data.account_reference.int:
+        raise HTTPException(422, "Explicit nonzero synthetic borrower and beneficiary references required")
+    return _beneficiary_action(db, user, str(merchant_id), str(application_id), str(borrower_reference),
+        "propose", account_reference=str(data.account_reference))
+
+
+@router.get(BENEFICIARY_PATH)
+def retrieve_beneficiary(merchant_id: UUID, application_id: UUID, borrower_reference: UUID,
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    from services import payfac_beneficiary as beneficiary
+    try:
+        return _response(beneficiary.payload(beneficiary.retrieve(db, merchant_id=str(merchant_id),
+            application_id=str(application_id), borrower_reference=str(borrower_reference))))
+    except (ValueError, IntegrityError):
+        raise HTTPException(404, "Scoped synthetic beneficiary unavailable") from None
+
+
+@router.post(BENEFICIARY_PATH + "/review")
+def review_beneficiary(merchant_id: UUID, application_id: UUID, borrower_reference: UUID,
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    return _beneficiary_action(db, user, str(merchant_id), str(application_id), str(borrower_reference), "review")
+
+
+@router.post(BENEFICIARY_PATH + "/suspend")
+def suspend_beneficiary(merchant_id: UUID, application_id: UUID, borrower_reference: UUID,
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    return _beneficiary_action(db, user, str(merchant_id), str(application_id), str(borrower_reference), "suspend")
+
+
+@router.get(DISBURSEMENT_PATH + "/readiness")
+def disbursement_readiness(merchant_id: UUID, application_id: UUID, loan_reference: UUID,
+        db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    from services.payfac_beneficiary import readiness
+    try:
+        return _response(readiness(db, merchant_id=str(merchant_id),
+            application_id=str(application_id), loan_reference=str(loan_reference)))
+    except (ValueError, IntegrityError):
+        raise HTTPException(404, "Scoped synthetic loan instruction unavailable") from None
