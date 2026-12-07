@@ -217,7 +217,9 @@ async def get_merchant_context(
             raise HTTPException(status_code=403, detail='Settlement rehearsal requires a test application')
     disbursement_scope = 'payments:disbursements:test'
     disbursement_route = route[0] == 'GET' and (
-        re.fullmatch(r'/api/v1/payments/payfac/disbursements/[0-9a-f-]{36}(/readiness)?', route[1]) is not None
+        route[1] == '/api/v1/payments/payfac/events'
+        or re.fullmatch(r'/api/v1/payments/payfac/events/evt_[A-Za-z0-9]{1,22}/webhook-preview', route[1]) is not None
+        or re.fullmatch(r'/api/v1/payments/payfac/disbursements/[0-9a-f-]{36}(/readiness)?', route[1]) is not None
         or re.fullmatch(r'/api/v1/payments/payfac/beneficiaries/[0-9a-f-]{36}', route[1]) is not None)
     if disbursement_scope in scopes:
         if scopes != {disbursement_scope} or not disbursement_route:

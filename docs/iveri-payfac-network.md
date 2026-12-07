@@ -430,3 +430,98 @@ submission. Both records must be reviewed and current for a positive
 readiness rehearsal. This is still **not** a bank-verified beneficiary,
 funds reservation, payout, ledger posting or real transfer. All execution
 flags remain false and no new provider operation is introduced.
+
+
+## LoanHub developer event integration (Phase 6C1)
+
+The existing singleton `payments:disbursements:test` read key can now
+consume a scoped, durable history of PayFac status changes. The proposal
+key cannot read this history. These new events are **offline rehearsal
+events**, not actual payment results.
+
+| Method | Path (relative to /api/v1) | Purpose |
+|---|---|---|
+| GET | /payments/payfac/events?limit=50 | Latest status events, newest first |
+| GET | /payments/payfac/events?before=evt_...&limit=50 | Next older page |
+| GET | /payments/payfac/events/{event_id}/webhook-preview | Signed offline fixture |
+
+The response contains `items`, `next_before` (null at the end), and
+`webhook_delivery_enabled: false`. Limit is 1–100. Only events of the
+authenticated merchant AND application can be read, including cursor and
+preview lookup. Other-company, other-application, and unrelated event IDs
+return 404. No caller-selected scope. No-store responses. The same active
+test application, tenant-contract and key restrictions apply to the feed.
+Historical events are not backfilled from earlier proposals.
+
+Event types (schema version 1):
+
+- `payfac.rehearsal.disbursement.proposed`
+- `payfac.rehearsal.disbursement.reviewed`
+- `payfac.rehearsal.beneficiary.proposed`
+- `payfac.rehearsal.beneficiary.reviewed`
+- `payfac.rehearsal.beneficiary.suspended`
+
+A transition by an authenticated API key or platform administrator records
+one event atomically with the state change and audit record. Replays,
+rejected requests and status reads do not create events. The event uses the
+existing webhook envelope: stable `id`, `type`, `created_at` and `data`.
+Data includes only schema version, synthetic source, application ID,
+borrower UUID, loan UUID (disbursement only), state and false execution/
+posting/dispatch/certification/verification flags. No account references,
+bank credentials, actor IDs, provider routes or money amounts.
+
+Poll from the latest page and walk older pages as needed, deduplicating
+by event ID; cursors are for descending history, not a durable stream
+checkpoint. Overlap polling windows to cope with concurrent inserts.
+Use the status/readiness API to retrieve current state, never infer it
+from a historical notification alone. A reviewed instruction is not a
+successful payout.
+
+### Offline webhook receiver conformance
+
+The preview response contains `mode: offline_fixture`, exact JSON body
+as a string and the existing webhook-format headers
+(`X-IPB-Signature`, `X-IPB-Event`, `X-IPB-Event-ID`, etc.).
+Use the body bytes exactly as returned to test a receiver locally.
+No endpoint URL is accepted; no delivery is scheduled, and the existing
+webhook worker refuses to send this event namespace even if erroneously
+queued. The fixture uses the intentionally public secret
+`payfac-offline-rehearsal-v1`. It is not a real endpoint secret and must
+never be accepted by a production receiver.
+
+Example fixture verification (standard Python, offline test only):
+
+```python
+import hashlib
+import hmac
+import json
+import time
+
+def verify_offline_fixture(fixture):
+    if fixture["mode"] != "offline_fixture":
+        raise ValueError("Not a rehearsal fixture")
+    body = fixture["body"].encode("utf-8")
+    headers = fixture["headers"]
+    timestamp, signature = headers["X-IPB-Signature"].split(",")
+    ts = int(timestamp.removeprefix("t="))
+    if abs(time.time() - ts) > 300:
+        raise ValueError("Stale fixture")
+    expected = hmac.new(
+        b"payfac-offline-rehearsal-v1",
+        str(ts).encode() + b"." + body,
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest(signature, "v1=" + expected):
+        raise ValueError("Invalid fixture signature")
+    event = json.loads(body)
+    if (event["id"] != headers["X-IPB-Event-ID"]
+            or event["type"] != headers["X-IPB-Event"]
+            or event["data"]["execution_authorized"] is not False):
+        raise ValueError("Invalid rehearsal event")
+    return event
+```
+
+These events use the existing Events table; no migration, scheduled financial
+task, or bank communication is introduced. Real outbound notification
+delivery, approved endpoint configuration and bank certification remain
+separate future work. No LoanHub code is changed.
