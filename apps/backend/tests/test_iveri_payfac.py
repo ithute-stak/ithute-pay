@@ -46,6 +46,45 @@ def test_reject_override(changes):
         attach_submerchant(CONFIG, PROFILE, merchant_id="merchant-1", request=payload)
 
 
+@pytest.mark.parametrize("level,key,value", [
+    ("root", "certificateid", APP),
+    ("root", "direction", "Response"),
+    ("root", "producttype", "Other"),
+    ("root", "transaction", {"Mode": "Live"}),
+    ("root", "Enquiry", {}),
+    ("root", "security", {}),
+    ("root", "System", {}),
+    ("transaction", "mode", "Live"),
+    ("transaction", "applicationid", CERT),
+    ("transaction", "command", "Credit"),
+    ("transaction", "amount", "1"),
+    ("transaction", "merchantreference", "other"),
+    ("transaction", 1, "invalid key"),
+])
+def test_reject_ambiguous_wire_fields(level, key, value):
+    payload = request()
+    target = payload if level == "root" else payload["Transaction"]
+    target[key] = value
+    with pytest.raises(ValueError):
+        attach_submerchant(CONFIG, PROFILE, merchant_id="merchant-1", request=payload)
+    assert target[key] == value  # Rejection never rewrites caller data.
+
+
+@pytest.mark.parametrize("level,key,value", [
+    ("root", "Transaction", None),
+    ("root", "Transaction", []),
+    ("root", "CertificateID", None),
+    ("transaction", "ApplicationID", "invalid"),
+    ("transaction", "Command", []),
+])
+def test_malformed_contract_fails_closed(level, key, value):
+    payload = request()
+    target = payload if level == "root" else payload["Transaction"]
+    target[key] = value
+    with pytest.raises(ValueError):
+        attach_submerchant(CONFIG, PROFILE, merchant_id="merchant-1", request=payload)
+
+
 def test_incomplete_profile():
     with pytest.raises(ValueError):
         replace(PROFILE, postal_code="")

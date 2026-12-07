@@ -11,6 +11,16 @@ FIELDS = ("MerchantCity", "MerchantName", "MerchantRegion", "MerchantPostalCode"
 COMMANDS = {"Debit", "Credit", "Authorisation", "AuthorisationReversal", "Void"}
 
 
+def _unambiguous_fields(value):
+    """Refuse ambiguous field names rather than relying on parser casing rules."""
+    if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
+        raise ValueError("Invalid request fields")
+    normalized = {key.casefold() for key in value}
+    if len(normalized) != len(value):
+        raise ValueError("Ambiguous request fields")
+    return normalized
+
+
 @dataclass(frozen=True)
 class SubmerchantFixture:
     merchant_id: str
@@ -43,14 +53,21 @@ def attach_submerchant(config: IVeriTestConfig, profile: SubmerchantFixture, *,
         raise ValueError("Submerchant unavailable")
     if UUID(profile.application_id) != UUID(config.test_application_id):
         raise ValueError("Application mismatch")
-    if request.get("Direction") != "Request" or request.get("ProductType") != "Enterprise":
+    outer_fields = _unambiguous_fields(request)
+    if (request.get("Direction") != "Request" or request.get("ProductType") != "Enterprise"
+            or outer_fields & {"enquiry", "system", "security"}):
         raise ValueError("Invalid request")
-    tx = request["Transaction"]
-    if (tx.get("Mode") != "Test" or tx.get("Command") not in COMMANDS
-            or UUID(tx["ApplicationID"]) != UUID(config.test_application_id)
-            or UUID(request["CertificateID"]) != UUID(config.certificate_id)):
+    tx = request.get("Transaction")
+    transaction_fields = _unambiguous_fields(tx)
+    try:
+        bound = (UUID(tx["ApplicationID"]) == UUID(config.test_application_id)
+                 and UUID(request["CertificateID"]) == UUID(config.certificate_id))
+    except (KeyError, ValueError, TypeError, AttributeError):
+        raise ValueError("Unapproved test contract") from None
+    if (tx.get("Mode") != "Test" or not isinstance(tx.get("Command"), str)
+            or tx["Command"] not in COMMANDS or not bound):
         raise ValueError("Unapproved test contract")
-    if any(key.casefold() in {field.casefold() for field in FIELDS} for key in tx):
+    if transaction_fields & {field.casefold() for field in FIELDS}:
         raise ValueError("Caller-supplied submerchant metadata prohibited")
     result = deepcopy(request)
     result["Transaction"].update(dict(zip(FIELDS, (profile.city, profile.name, profile.region,
