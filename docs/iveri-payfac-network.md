@@ -617,3 +617,24 @@ disbursement rail, funding and beneficiary verification, signed webhook
 integration and controlled certification/UAT. Production deployment and live
 enablement remain separate explicit gates. Preserve Model A, existing payment
 providers, accounting controls and LoanHub unchanged.
+
+
+## Phase 7B — company certification evidence inventory
+
+Platform administrators can GET the scoped company path
+`/api/v1/admin/iveri/payfac/merchants/{merchant_id}/applications/{application_id}/certification-readiness`.
+This is read-only, sandbox/test only, and returns no bank, borrower, loan,
+credential or provider identifiers other than the selected internal company and
+application IDs. Current setup checks distinguish pending, suspended, stale,
+blocked, missing and locally reviewed/current settings. Unexpired dedicated
+credential counts and historical evidence counts are not operational approval.
+Historical counts remain after a company is suspended, and must never be used
+as current routing or settlement proof. Missing tenant contract or inactive
+scope does not count as reviewed configuration. Model A remains the default.
+
+The release decision is always `no_go`: eight explicit external gates cover
+bank onboarding, accounts, token/mandate chain, reports, commission settlement,
+disbursement rail, bank certification/UAT and production approval. Local
+evidence cannot change those flags. No new database migration, provider call,
+financial posting or actual certification is performed. The dashboard can
+consume this inventory without exposing underlying references or credentials.
