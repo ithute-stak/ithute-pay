@@ -580,3 +580,40 @@ and verifies pending readiness. Review remains manual and independent.
 The utility does not create real bank accounts or trigger financial
 execution. The offline fixture verifier uses only the public fixture
 secret; it is unsuitable for production webhook authentication.
+
+## Phase 7A — integrated offline acceptance
+
+Run from `apps/backend`:
+
+```sh
+python -m pytest -q tests/test_iveri_payfac_end_to_end.py
+```
+
+The offline CI workflow also runs this journey with the existing iVeri
+regression suite. It uses the actual administrator and collection/developer
+HTTP routers, two administrator JWTs and HMAC-signed test API requests, with
+an isolated in-memory database. Merchant/application rows and synthetic local
+card credentials, consent and installment are fixture setup; master registration,
+tenant and PayFac review, pricing agreement, developer credentials, proposals,
+lender snapshots, holds, settlement previews and split evidence use their APIs.
+Both companies reuse a lender-local loan UUID with different principal, fee
+rates, beneficiaries, token, funding and settlement references. The test checks
+exact replay, rejected cross-company references, candidate split conservation,
+Model A separate commission, redacted offline status events and webhook fixtures,
+company suspension, credential revocation and no financial side effects.
+
+This is **offline integration evidence only**, not a bank certification result,
+production deployment, real collection, disbursement, verified consent or bank
+account ownership check. No outbound network request is permitted. Local
+token enrollment is not evidence of an approved master-bound token chain.
+Redis nonce enforcement and PostgreSQL deployment startup are covered separately
+by infrastructure checks, not by this in-memory journey.
+
+Before any real execution, require bank-supported onboarding and settlement
+account verification, approved initial/recurring token and mandate capabilities,
+authenticated provider outcome and bank reconciliation reports, explicit approval
+for split settlement or the existing separate-commission model, approved
+disbursement rail, funding and beneficiary verification, signed webhook
+integration and controlled certification/UAT. Production deployment and live
+enablement remain separate explicit gates. Preserve Model A, existing payment
+providers, accounting controls and LoanHub unchanged.
