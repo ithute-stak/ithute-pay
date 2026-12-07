@@ -324,3 +324,42 @@ local data. Historical records matching the selected frozen scope may
 be inspected after company suspension; new proposals and reviews are
 disabled. No real bank details, loan funds, settlement posting or
 provider transfer are accepted or executed by this tab.
+
+
+## LoanHub developer status API (Phase 6A)
+
+Use an application-specific **test** API key with the single scope
+`payments:disbursements:test`. Existing admin API-key issuance and inactive
+tenant test-credential issuance/rotation support this scope. No wildcard,
+mixed scopes or live credential is accepted. The application and merchant
+must be active; any existing tenant contract must be approved, verified,
+effective and unexpired under the existing tenant authorization policy.
+Keep keys on the integrating server, never in the browser.
+
+| Method | Path (relative to /api/v1) | Purpose |
+|---|---|---|
+| GET | /payments/payfac/disbursements/{loan_reference} | Frozen synthetic loan and amount/status information |
+| GET | /payments/payfac/disbursements/{loan_reference}/readiness | Current synthetic readiness and blocked reason |
+| GET | /payments/payfac/beneficiaries/{borrower_reference} | Synthetic beneficiary state |
+
+Authenticate with `Authorization: Bearer <test-api-key>`. If request
+signatures are required by platform configuration, also supply the existing
+X-IPB-Timestamp, X-IPB-Nonce and X-IPB-Signature headers. Only canonical
+nonzero UUID references identify the synthetic records; company and
+application scope always come from the authenticated key, never caller
+parameters. An unavailable or other-company record returns 404. Successful
+responses are no-store. Expired/revoked keys and inactive applications
+return 401; wrong scopes, live access and ineligible contracts return 403.
+
+The status response returns the frozen principal, commission, estimated
+provider cost, total lender debit, borrower credit and state in integer LSL
+minor units. The readiness response adds rehearsal_ready and
+readiness_reason. A true value means only a reviewed synthetic match;
+all verification, certification, dispatch, posting and execution flags
+remain false. Master IDs, credentials, submerchant descriptors, funding,
+settlement and beneficiary account references, and reviewer identities
+are not returned. A suspended beneficiary/company may be inspected
+historically, but cannot produce a current readiness match. No approval,
+proposal, bank transfer or other financial mutation is exposed by this
+scope. Existing collection APIs and Model A are unchanged. LoanHub itself
+is not modified; these endpoints are for future developer integration.
