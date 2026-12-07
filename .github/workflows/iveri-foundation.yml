@@ -59,6 +59,9 @@ jobs:
         env:
           DATABASE_URL: postgresql+psycopg://payfac_ci:payfac_ci_disposable@127.0.0.1:5432/ithute_payfac_acceptance_test
         run: python -m alembic upgrade head
+      # The repository carries a stale SQLite test file; conftest uses its own
+      # isolated SQLite database even though the journey targets PostgreSQL.
+      - run: rm -f tests/paybridge_test.db tests/paybridge_test.db-wal tests/paybridge_test.db-shm
       - name: Run two-company journey on migrated PostgreSQL (no SQLite fallback)
         env:
           PAYFAC_REQUIRE_MIGRATED_POSTGRES: 'true'
