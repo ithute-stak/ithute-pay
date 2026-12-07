@@ -1,10 +1,12 @@
 """Pure iVeri Enterprise REST contract primitives; no network or live dispatch."""
 import hashlib
 import hmac
+import json
 from uuid import UUID
 
 TRANSACTION_PATH = "/api/transactions"
 NEDBANK_PORTAL = "https://portal.nedsecure.co.za"
+MAX_RESPONSE = 131072
 
 
 def unambiguous_fields(value: dict) -> set[str]:
@@ -15,6 +17,36 @@ def unambiguous_fields(value: dict) -> set[str]:
     if len(normalized) != len(value):
         raise ValueError("Ambiguous contract fields")
     return normalized
+
+
+def unique_json_fields(pairs):
+    """Reject duplicate fields before the JSON parser can overwrite evidence."""
+    result = {}
+    normalized = set()
+    for key, value in pairs:
+        folded = key.casefold()
+        if folded in normalized:
+            raise ValueError("Ambiguous contract fields")
+        normalized.add(folded)
+        result[key] = value
+    return result
+
+
+def _invalid_constant(value):
+    raise ValueError("Invalid JSON constant")
+
+
+def decode_response(raw: bytes | bytearray, *, operation: str) -> dict:
+    """Decode bounded, unambiguous UTF-8 evidence for one operation only."""
+    if len(raw) > MAX_RESPONSE:
+        raise ValueError("Response exceeds local bound")
+    payload = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_fields,
+                         parse_constant=_invalid_constant)
+    fields = unambiguous_fields(payload)
+    operations = {"transaction", "enquiry", "system", "security"}
+    if (fields & operations) != {operation.casefold()} or operation not in payload:
+        raise ValueError("Unexpected response operation")
+    return payload
 
 
 def _identifier(value: str) -> str:

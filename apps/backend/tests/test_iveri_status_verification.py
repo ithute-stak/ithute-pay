@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from decimal import Decimal
+import json
 import httpx
 import pytest
 from providers.iveri.authentication import DigestCredentials
@@ -63,3 +64,38 @@ def test_ambiguous_and_oversized_responses():
 def test_real_transport_rejected():
     with pytest.raises(ValueError):
         rehearse_status(CRED, **ARGS, transport=httpx.HTTPTransport())
+
+
+@pytest.mark.parametrize("level,key,value", [
+    ("root", "direction", "Request"),
+    ("root", "Transaction", {}),
+    ("root", "security", {}),
+    ("root", "SYSTEM", {}),
+    ("enquiry", "mode", "Live"),
+    ("enquiry", "transactionstatus", {}),
+    ("transaction", "amount", "1"),
+    ("transaction", "requestid", APP),
+    ("result", "status", "-1"),
+    ("result", "code", "4"),
+])
+def test_reject_ambiguous_status_evidence(level, key, value):
+    payload=response()
+    target=payload
+    if level != "root":
+        target=target["Enquiry"]
+    if level in ("transaction", "result"):
+        target=target["TransactionStatus"]
+    if level == "result":
+        target=target["Result"]
+    target[key]=value
+    evidence=run(lambda r:httpx.Response(200,json=payload))
+    assert evidence.outcome=="unknown" and evidence.code is None
+    assert evidence.request_id is None and not evidence.posting_enabled
+
+
+def test_duplicate_nested_status_and_nonstandard_json():
+    raw=json.dumps(response())
+    for invalid in (raw.replace('"Status": "0"', '"Status": "-1", "Status": "0"'),
+                    raw.replace('"Status": "0"', '"Status": "0", "Extra": NaN')):
+        evidence=run(lambda r:httpx.Response(200,content=invalid.encode()))
+        assert evidence.outcome=="unknown" and evidence.request_id is None
