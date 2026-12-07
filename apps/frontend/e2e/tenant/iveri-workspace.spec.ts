@@ -1314,3 +1314,87 @@ test("PayFac credential renewals preserve scoped identities, use exact versions 
   await expect(panel.getByText("Archived credential versions")).toHaveCount(0);
   expect(posts).toHaveLength(8);
 });
+
+test("PayFac recurring mapping administration checks distinct master roles and fails closed",async({page})=>{
+  const id=(n:number)=>"20000000-0000-4000-8000-"+String(n).padStart(12,"0");
+  const master=id(1),alpha=id(2),beta=id(3),initial=id(4),recurring=id(5),aa=id(6),ba=id(7),live=id(8);
+  const flags={source:"sandbox_rehearsal",bank_accounts_verified:false,provider_certified:false,dispatch_enabled:false,posting_enabled:false,execution_authorized:false,live_enabled:false};
+  const profile={...flags,application_id:aa,master_application_id:initial,master_profile_version:1,sub_id:"TEST-ALPHA",name:"Synthetic Alpha",city:"Maseru",region:"Maseru",postal_code:"100",address:"Synthetic Street",category_code:"5311",settlement_reference:id(9),funding_reference:id(10),settlement_model:"provider_direct",state:"reviewed"};
+  const path="/admin/iveri/payfac/merchants/"+alpha+"/applications/"+aa;
+  const betaPath="/admin/iveri/payfac/merchants/"+beta+"/applications/"+ba;
+  const mappingPath=path+"/recurring-mapping";
+  let mappingState="",recurringVersion=2,reviewAllowed=false,unsafePreview=false;
+  const posts:string[]=[];
+  const mapping=()=>({...profile,initial_application_id:initial,initial_profile_version:1,recurring_application_id:recurring,recurring_profile_version:2,mapping_state:mappingState});
+  await page.route("**/api/v1/**",async route=>{
+    const p=new URL(route.request().url()).pathname.replace(/^\/api\/v1/,"");
+    if(p.endsWith("/auth/me"))return route.fulfill({json:{id:id(20),role:"platform_super_admin",full_name:"Administrator",email:"admin@example.invalid"}});
+    if(p.endsWith("/admin/merchant-network/master"))return route.fulfill({json:{merchant_id:master,active:true}});
+    if(p.endsWith("/admin/merchants"))return route.fulfill({json:[{id:master,name:"Master",status:"active"},{id:alpha,name:"Alpha",status:"active"},{id:beta,name:"Beta",status:"active"}]});
+    if(p.endsWith("/admin/applications"))return route.fulfill({json:[{id:initial,merchant_id:master,name:"Initial",environment:"test",status:"active"},{id:recurring,merchant_id:master,name:"Recurring",environment:"test",status:"active"},{id:live,merchant_id:master,name:"Live",environment:"live",status:"active"},{id:aa,merchant_id:alpha,name:"Alpha Test",environment:"test",status:"active"},{id:ba,merchant_id:beta,name:"Beta Test",environment:"test",status:"active"}]});
+    if(p.endsWith("/environment-profiles/sandbox")){
+      expect(p.includes("/merchants/"+master+"/applications/")).toBe(true);
+      const isInitial=p.includes("/applications/"+initial+"/");
+      expect(isInitial||p.includes("/applications/"+recurring+"/")).toBe(true);
+      return route.fulfill({json:{environment:"sandbox",provider_mode:"Test",state:"staged",configuration_valid:true,currency:"LSL",products:[isInitial?"collections":"recurring"],version:isInitial?1:recurringVersion,provider_certified:false,dispatch_enabled:false,posting_enabled:false,live_enabled:false}});
+    }
+    if(p===path)return route.fulfill({json:profile});
+    if(p===betaPath)return route.fulfill({json:{...profile,application_id:ba,sub_id:"TEST-BETA",name:"Synthetic Beta"}});
+    if(p===betaPath+"/recurring-mapping")return route.fulfill({status:404,json:{}});
+    if(p===mappingPath){
+      if(route.request().method()==="POST"){
+        expect(route.request().postDataJSON()).toEqual({recurring_application_id:recurring,expected_recurring_profile_version:2});
+        posts.push("propose");mappingState="pending";
+        return route.fulfill({status:201,json:mapping()});
+      }
+      return route.fulfill(mappingState?{json:mapping()}:{status:404,json:{}});
+    }
+    if(p===mappingPath+"/review"){
+      expect(route.request().method()).toBe("POST");expect(route.request().postDataJSON()).toEqual({expected_recurring_profile_version:2});
+      posts.push("review");
+      if(!reviewAllowed)return route.fulfill({status:409,json:{}});
+      mappingState="reviewed";return route.fulfill({json:mapping()});
+    }
+    if(p===mappingPath+"/route-preview"){
+      expect(route.request().method()).toBe("GET");
+      return route.fulfill({json:{...mapping(),provider_mode:"Test",merchant_fields:{MerchantSubID:unsafePreview?"TEST-BETA":"TEST-ALPHA",MerchantName:profile.name,MerchantCity:profile.city,MerchantRegion:profile.region,MerchantPostalCode:profile.postal_code,MerchantAddress:profile.address,MerchantCategoryCode:profile.category_code}}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/dashboard/providers/iveri/payfac");
+  await page.getByLabel("Lending company",{exact:true}).selectOption(alpha);
+  await page.getByLabel("Company test application").selectOption(aa);
+  await page.getByRole("tab",{name:"Recurring collections"}).click();
+  const panel=page.getByRole("region",{name:"Recurring collection administration"});
+  const load=panel.getByRole("button",{name:"Load recurring mapping"}),propose=panel.getByRole("button",{name:"Propose recurring mapping"}),review=panel.getByRole("button",{name:"Review recurring mapping"}),preview=panel.getByRole("button",{name:"Preview recurring route"});
+  await load.click();
+  const select=panel.getByLabel("Recurring master test application");
+  await expect(select.locator("option")).toHaveText(["Choose recurring test application","Recurring"]);
+  await select.selectOption(recurring);
+  await expect(propose).toBeDisabled();
+  await panel.getByRole("button",{name:"Check recurring credentials"}).click();
+  await expect(panel.getByText("Checked recurring credential version: 2")).toBeVisible();
+  await expect(propose).toBeDisabled();
+  await panel.getByRole("checkbox").check();await propose.click();
+  await expect(panel.getByRole("heading",{name:"Recurring mapping · pending"})).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  await panel.getByRole("checkbox").check();await review.click();
+  await expect(panel.getByText(/Request unavailable, changed or unsafe/)).toBeVisible();
+  reviewAllowed=true;await load.click();
+  await expect(review).toBeDisabled();await panel.getByRole("checkbox").check();await review.click();
+  await expect(panel.getByRole("heading",{name:"Recurring mapping · reviewed"})).toBeVisible();
+  await preview.click();
+  await expect(panel.getByRole("heading",{name:"Recurring test routing descriptors"})).toBeVisible();
+  unsafePreview=true;await preview.click();
+  await expect(panel.getByText(/Request unavailable, changed or unsafe/)).toBeVisible();
+  await expect(panel.getByRole("heading",{name:"Recurring test routing descriptors"})).toHaveCount(0);
+  recurringVersion=3;await load.click();
+  await expect(panel.getByText("Recurring bound version: 2 · Current staged version: 3")).toBeVisible();
+  await expect(preview).toBeDisabled();
+  await page.getByLabel("Lending company",{exact:true}).selectOption(beta);
+  await page.getByLabel("Company test application").selectOption(ba);
+  await expect(panel.getByText(/TEST-ALPHA/)).toHaveCount(0);
+  await load.click();
+  await expect(panel.getByText("Company: TEST-BETA · reviewed")).toBeVisible();
+  expect(posts).toEqual(["propose","review","review"]);
+});

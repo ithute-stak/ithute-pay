@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { RecurringMappingPanel } from "./recurring-panel";
 import { CredentialRenewalPanel } from "./renewal-panel";
 import { CompanyCertificationPanel } from "./certification-panel";
 import { DeveloperCredentialsPanel } from "./developer-credentials-panel";
@@ -51,7 +52,7 @@ export default function PayFacCompaniesPage() {
   const allowed=user?.role==="platform_admin"||user?.role==="platform_super_admin";
   const {data:merchants=[],isError:merchantError}=useAdminMerchantsQuery(undefined,{skip:!allowed});
   const {data:applications=[],isError:appError}=useAdminApplicationsQuery(undefined,{skip:!allowed});
-  const [view,setView]=useState<"companies"|"settlement"|"disbursements"|"developer"|"certification"|"renewals">("companies");
+  const [view,setView]=useState<"companies"|"settlement"|"disbursements"|"developer"|"certification"|"renewals"|"recurring">("companies");
   const [master,setMaster]=useState("");
   const [revision,setRevision]=useState(0);
   const [masterError,setMasterError]=useState("");
@@ -133,6 +134,7 @@ export default function PayFacCompaniesPage() {
     </div>
     <div role="tablist" aria-label="PayFac management" className="flex flex-wrap gap-2 border-b border-border pb-2">
       <button type="button" role="tab" id="payfac-companies-tab" aria-controls="payfac-companies-panel" aria-selected={view==="companies"} className={button+(view==="companies"?" bg-muted":"")} onClick={()=>setView("companies")}>Company onboarding</button>
+      <button type="button" role="tab" id="payfac-recurring-tab" aria-controls="payfac-recurring-panel" aria-selected={view==="recurring"} className={button+(view==="recurring"?" bg-muted":"")} onClick={()=>setView("recurring")}>Recurring collections</button>
       <button type="button" role="tab" id="payfac-settlement-tab" aria-controls="payfac-settlement-panel" aria-selected={view==="settlement"} className={button+(view==="settlement"?" bg-muted":"")} onClick={()=>setView("settlement")}>Settlement and commission</button>
       <button type="button" role="tab" id="payfac-disbursements-tab" aria-controls="payfac-disbursements-panel" aria-selected={view==="disbursements"} className={button+(view==="disbursements"?" bg-muted":"")} onClick={()=>setView("disbursements")}>Loan disbursements</button>
       <button type="button" role="tab" id="payfac-developer-tab" aria-controls="payfac-developer-panel" aria-selected={view==="developer"} className={button+(view==="developer"?" bg-muted":"")} onClick={()=>setView("developer")}>Developer integration</button>
@@ -149,7 +151,7 @@ export default function PayFacCompaniesPage() {
           <option value="">Choose test application</option>{lenderApps.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
         </select></label>
       </div>
-      {view!=="certification"&&view!=="renewals"&&<><button className={button} disabled={!scoped||busy} onClick={()=>void request("load")}>Load company profile</button>
+      {view!=="certification"&&view!=="renewals"&&view!=="recurring"&&<><button className={button} disabled={!scoped||busy} onClick={()=>void request("load")}>Load company profile</button>
       {message&&<p role="status" className="text-sm">{message}</p>}</>}
     </section>
     {view==="companies"&&<div role="tabpanel" id="payfac-companies-panel" aria-labelledby="payfac-companies-tab" className="space-y-5">
@@ -193,6 +195,11 @@ export default function PayFacCompaniesPage() {
     {view==="developer"&&<div role="tabpanel" id="payfac-developer-panel" aria-labelledby="payfac-developer-tab">
       {profile&&scoped?<DeveloperCredentialsPanel key={merchant+":"+application+":"+profile.state+":"+revision} merchant={merchant} application={application} reviewed={profile.state==="reviewed"} disabled={busy}/>:
         <section className="rounded-2xl border border-border bg-card p-5"><h2 className="font-bold">PayFac developer integration</h2><p className="text-sm text-muted-foreground">Select and load the company profile to manage its sandbox credentials.</p></section>}
+    </div>}
+    {view==="recurring"&&<div role="tabpanel" id="payfac-recurring-panel" aria-labelledby="payfac-recurring-tab">
+      {scoped?<RecurringMappingPanel key={master+":"+merchant+":"+application} merchant={merchant} application={application} master={master}
+        masterApps={masterApps} disabled={busy} onChanged={()=>{reset();setRevision(r=>r+1);}}/>:
+        <section className="rounded-2xl border border-border bg-card p-5"><h2 className="font-bold">Recurring collections</h2><p className="text-sm text-muted-foreground">Choose an active lending company and its test application above.</p></section>}
     </div>}
     {view==="renewals"&&<div role="tabpanel" id="payfac-renewals-panel" aria-labelledby="payfac-renewals-tab">
       <CredentialRenewalPanel key={master+":"+merchant+":"+application} master={master} masterApps={masterApps}
