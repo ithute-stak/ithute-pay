@@ -58,7 +58,17 @@ def run(command,scenario):
             got["OriginalRequestID" if command=="Void" else "TransactionIndex"]="66666666-6666-4666-8666-666666666666"
         if scenario=="declined":
             got["Result"]={"Status":"-1","Code":"4"}
-        return httpx.Response(200,json={"Version":"2.0","Direction":"Response","Transaction":got})
+        payload={"Version":"2.0","Direction":"Response","Transaction":got}
+        if scenario=="mixed_operation":
+            payload["enquiry"]={}
+        if scenario=="ambiguous_request_id":
+            got["requestid"]=REQ
+        if scenario=="ambiguous_result":
+            got["Result"]["status"]="-1"
+        if scenario=="duplicate_result":
+            raw=json.dumps(payload).replace('"Status": "0"', '"Status": "-1", "Status": "0"')
+            return httpx.Response(200,content=raw.encode())
+        return httpx.Response(200,json=payload)
     result=execute_fixture(CREDS,prepared,now=NOW,transport=httpx.MockTransport(handler),**args)
     assert len(seen)==1
     assert result.source=="offline_fixture"
@@ -71,6 +81,8 @@ def run(command,scenario):
 @pytest.mark.parametrize("scenario,outcome",[
     ("approved","reported_approved"),("declined","review_required"),
     ("timeout","unknown"),("redirect","unknown"),("duplicate","unknown"),("compressed","unknown"),
+    ("mixed_operation","unknown"),("ambiguous_request_id","unknown"),
+    ("ambiguous_result","unknown"),("duplicate_result","unknown"),
 ])
 def test_execution(command,scenario,outcome):
     assert run(command,scenario).outcome==outcome

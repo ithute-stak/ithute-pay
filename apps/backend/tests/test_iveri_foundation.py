@@ -102,6 +102,44 @@ def test_offline_enquiry_never_retries_uncertain_requests():
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("scenario", ["duplicate", "case_duplicate", "mixed", "invalid_status",
+                                      "oversized", "compressed", "nonstandard_json"])
+def test_offline_enquiry_rejects_ambiguous_wire_response(scenario):
+    import json
+    import httpx
+    from providers.iveri.config import IVeriTestConfig
+    from providers.iveri.client import IVeriOfflineClient
+    config=IVeriTestConfig("11111111-1111-4111-8111-111111111111",
+                           "22222222-2222-4222-8222-222222222222")
+    calls=[]
+    def handler(request):
+        calls.append(request)
+        enquiry=json.loads(request.content)["Enquiry"]
+        result={"Status":"0", "Code":"0"}
+        payload={"Version":"2.0", "Direction":"Response", "Enquiry":{
+            **enquiry, "TransactionStatus":{"MerchantReference":"order-1",
+                "ApplicationID":enquiry["ApplicationID"], "Result":result}}}
+        if scenario=="case_duplicate":
+            result["status"]="-1"
+        if scenario=="mixed":
+            payload["transaction"]={}
+        if scenario=="invalid_status":
+            result["Status"]="unexpected"
+        if scenario=="oversized":
+            return httpx.Response(200,content=b"x"*131073)
+        if scenario=="compressed":
+            return httpx.Response(200,headers={"content-encoding":"br"},stream=httpx.ByteStream(b"bad"))
+        raw=json.dumps(payload)
+        if scenario=="duplicate":
+            raw=raw.replace('"Status": "0"', '"Status": "-1", "Status": "0"')
+        if scenario=="nonstandard_json":
+            raw=raw.replace('"Status": "0"', '"Status": "0", "Extra": NaN')
+        return httpx.Response(200,content=raw.encode())
+    evidence=IVeriOfflineClient(config,httpx.MockTransport(handler)).query_by_reference("order-1")
+    assert evidence.outcome=="unknown" and evidence.result_code is None
+    assert len(calls)==1
+
+
 def test_iveri_config_blocks_live_and_external_transport():
     import httpx
     from providers.iveri.config import IVeriTestConfig

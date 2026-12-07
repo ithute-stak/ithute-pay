@@ -17,9 +17,9 @@ import httpx
 
 from .authentication import DigestCredentials
 from .cards import CardToken, build_tokenized_cit, classify_debit
-from .contracts import NEDBANK_PORTAL, TRANSACTION_PATH, digest_token
+from .contracts import (NEDBANK_PORTAL, TRANSACTION_PATH, MAX_RESPONSE, digest_token,
+                        decode_response, unique_json_fields)
 from .refunds import OriginalFixture, plan_refund, plan_authorisation_reversal, plan_void
-from .status_verification import MAX_RESPONSE, _unique
 
 
 @dataclass(frozen=True)
@@ -103,7 +103,7 @@ def _validated(credentials, prepared, now, terms):
                 hmac.compare_digest(prepared.digest,expected.digest),
                 hmac.compare_digest(prepared.body_sha256,expected.body_sha256))):
         raise ValueError("Command packet integrity mismatch")
-    return json.loads(prepared.body,object_pairs_hook=_unique)
+    return json.loads(prepared.body,object_pairs_hook=unique_json_fields)
 
 
 def _classify(request,response):
@@ -159,7 +159,7 @@ def execute_fixture(credentials, prepared, *, now, transport, **terms):
                     if len(raw)+len(chunk)>MAX_RESPONSE:
                         return CommandEvidence(prepared.command,"unknown")
                     raw.extend(chunk)
-        payload=json.loads(raw.decode("utf-8"),object_pairs_hook=_unique)
+        payload=decode_response(raw,operation="Transaction")
         return _classify(request,payload)
     except (httpx.HTTPError,ValueError,TypeError,KeyError,AttributeError,RecursionError):
         return CommandEvidence(prepared.command,"unknown")

@@ -2,17 +2,14 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-import json
 import re
 from uuid import UUID
 import httpx
 
 from .authentication import DigestCredentials, prepare_signed_enquiry
 from .cards import minor_units
+from .contracts import MAX_RESPONSE, decode_response, unique_json_fields as _unique
 from .outbound_guard import validate_test_enquiry
-
-MAX_RESPONSE = 131072
-
 
 @dataclass(frozen=True)
 class StatusEvidence:
@@ -20,15 +17,6 @@ class StatusEvidence:
     code: str | None = None
     request_id: str | None = field(default=None, repr=False)
     posting_enabled: bool = False
-
-
-def _unique(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("Duplicate response field")
-        result[key] = value
-    return result
 
 
 def rehearse_status(credentials: DigestCredentials, *, reference: str, trace: str,
@@ -60,7 +48,7 @@ def rehearse_status(credentials: DigestCredentials, *, reference: str, trace: st
                     if len(buffer) + len(chunk) > MAX_RESPONSE:
                         return StatusEvidence("unknown")
                     buffer.extend(chunk)
-        data = json.loads(buffer.decode("utf-8"), object_pairs_hook=_unique)
+        data = decode_response(buffer, operation="Enquiry")
         enquiry = data["Enquiry"]
         tx = enquiry["TransactionStatus"]
         if (data["Version"] != "2.0" or data["Direction"] != "Response"
