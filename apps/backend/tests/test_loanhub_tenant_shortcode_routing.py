@@ -73,11 +73,8 @@ def test_money_flows_reconstruct_shortcode_provider_for_query_and_reversal():
     assert 'status = "not_required"' in (ROOT / "services/settlements.py").read_text(encoding="utf-8")
 
 
-def test_gateway_factory_reuses_central_credentials_and_overrides_only_shortcode():
+def test_gateway_factory_has_no_shortcode_override():
     factory = (ROOT / "providers/mpesa/factory.py").read_text(encoding="utf-8")
-    assert "build_gateway_provider_for_shortcode" in factory
+    assert "build_gateway_provider_for_shortcode" not in factory
     assert "api_key=decrypted_api_key(config)" in factory
-    assert "public_key=config.public_key" in factory
-    assert "origin=config.origin" in factory
-    assert "service_provider_code=value" in factory
-    assert 'cache_suffix=f"shortcode:{value}"' in factory
+    assert "service_provider_code=config.service_provider_code" in factory
