@@ -112,6 +112,94 @@ function ProfileEditor({ merchantId, applicationId }: { merchantId: string; appl
   </Card>;
 }
 
+
+type PreviewParty = { merchant_id: string; merchant_name: string; role: "company" | "master"; shortcode: string | null };
+type B2BPreview = {
+  environment: "sandbox" | "production"; sender: PreviewParty; recipient: PreviewParty;
+  proposed_amount_minor: number; planned_recipient_amount_minor: number;
+  sender_credential_scope: string; agreement_version: number | null;
+  configuration_checks_passed: boolean; configuration_blockers: string[];
+  live_execution_authorized: false; money_moved: false; dispatch_blocker: string;
+};
+const BLOCKERS: Record<string, string> = {
+  company_profile_missing: "Company profile not configured",
+  master_profile_missing: "Ithute master profile not configured",
+  company_environment_mismatch: "Company profile is in the wrong environment",
+  master_environment_mismatch: "Master profile is in the wrong environment",
+  company_profile_not_active: "Company profile is not active",
+  master_profile_not_active: "Master profile is not active",
+  company_shortcode_invalid: "Company shortcode is invalid",
+  master_shortcode_invalid: "Master shortcode is invalid",
+  company_credentials_incomplete: "Company credentials are incomplete",
+  master_credentials_incomplete: "Master credentials are incomplete",
+  company_origin_invalid: "Company production Origin is invalid",
+  master_origin_invalid: "Master production Origin is invalid",
+  company_market_mismatch: "Company market or currency differs",
+  master_market_mismatch: "Master market or currency differs",
+  same_shortcode: "Company and master shortcodes must differ",
+  company_shortcode_ownership_mismatch: "Company profile must match its verified shortcode",
+  master_shortcode_ownership_mismatch: "Master profile must match its verified shortcode",
+  verified_account_or_commercial_approval_required: "Verified merchant accounts, KYC and an effective commercial agreement required",
+  sender_b2b_product_not_approved: "Sender's B2B product is not approved",
+};
+
+function DirectB2BPreview({ merchantId, applicationId }: { merchantId: string; applicationId: string }) {
+  const [purpose, setPurpose] = useState<"commission_payment" | "funding_transfer">("commission_payment");
+  const [direction, setDirection] = useState<"company_to_master" | "master_to_company">("company_to_master");
+  const [amount, setAmount] = useState("");
+  const [result, setResult] = useState<B2BPreview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function preview(e: FormEvent) {
+    e.preventDefault(); setError(""); setResult(null);
+    const match = /^(\d{1,10})(?:\.(\d{1,2}))?$/.exec(amount.trim());
+    const minor = match ? Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0")) : 0;
+    if (!Number.isSafeInteger(minor) || minor < 1 || minor > 100_000_000_000) {
+      setError("Enter a positive LSL amount with at most two decimal places."); return;
+    }
+    setBusy(true);
+    try {
+      setResult(await request<B2BPreview>(`/admin/merchant-network/tenants/${merchantId}/mpesa-profiles/${applicationId}/b2b-preview`, {
+        method: "POST", body: JSON.stringify({ purpose, direction, amount_minor: minor }),
+      }));
+    } catch (err) { setError(err instanceof Error ? err.message : "Unable to preview B2B transfer"); }
+    finally { setBusy(false); }
+  }
+  return <Card>
+    <CardHeader><CardTitle>Direct B2B merchant communication</CardTitle></CardHeader>
+    <CardContent className="space-y-4">
+      <p className="text-sm text-muted-foreground">Preview a proposed direct transfer using the sending merchant's own credentials. No shared custody, wallet check, fee approval, provider call or movement of funds.</p>
+      <form onSubmit={preview}>
+        <fieldset disabled={busy} className="space-y-3">
+          <div className="grid gap-3 md:grid-cols-3">
+            <label className="text-sm font-medium">Transfer purpose<select className={selectClass} value={purpose} onChange={e => { const next = e.target.value as typeof purpose; setPurpose(next); if (next === "commission_payment") setDirection("company_to_master"); setResult(null); }}>
+              <option value="commission_payment">Commission payment (company to Ithute)</option><option value="funding_transfer">Funding transfer</option>
+            </select></label>
+            <label className="text-sm font-medium">Transfer direction<select className={selectClass} value={direction} disabled={purpose === "commission_payment"} onChange={e => { setDirection(e.target.value as typeof direction); setResult(null); }}>
+              <option value="company_to_master">Company → Ithute</option><option value="master_to_company">Ithute → company</option>
+            </select></label>
+            <label className="text-sm font-medium">Proposed amount (LSL)<Input required inputMode="decimal" value={amount} onChange={e => { setAmount(e.target.value); setResult(null); }}/></label>
+          </div>
+          <Button variant="secondary" disabled={busy || !amount}>{busy ? "Checking…" : "Preview direct B2B route"}</Button>
+        </fieldset>
+      </form>
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {result && <div className="space-y-3 rounded-xl border p-4">
+        <div className="grid gap-3 md:grid-cols-2">
+          {[["Sender", result.sender], ["Recipient", result.recipient]].map(([label, raw]) => {
+            const party = raw as PreviewParty;
+            return <div key={String(label)} className="rounded-xl border p-3"><p className="text-xs text-muted-foreground">{String(label)}</p><p className="font-semibold">{party.merchant_name}</p><p className="text-sm">Shortcode: {party.shortcode ?? "Not available"}</p></div>;
+          })}
+        </div>
+        <p className="text-sm">Proposed recipient amount: <strong>M{(result.planned_recipient_amount_minor / 100).toFixed(2)}</strong> ({result.environment})</p>
+        <p className="text-sm">{result.configuration_checks_passed ? "Local configuration checks passed." : "Configuration requirements outstanding:"}</p>
+        {result.configuration_blockers.length > 0 && <ul className="list-disc space-y-1 pl-5 text-sm">{result.configuration_blockers.map(blocker => <li key={blocker}>{BLOCKERS[blocker] ?? blocker}</li>)}</ul>}
+        <p className="rounded-lg border border-amber-300 p-3 text-sm">Financial execution disabled. {result.dispatch_blocker}. Proposed amount is not evidence of a verified payable or available funds.</p>
+      </div>}
+    </CardContent>
+  </Card>;
+}
+
 export default function CompanyMpesaProfilesPage() {
   const { data: user, isLoading: userLoading } = useMeQuery();
   const allowed = user?.role === "platform_super_admin" || user?.role === "platform_admin";
@@ -155,6 +243,6 @@ export default function CompanyMpesaProfilesPage() {
         {merchantId && !apps.length && !applications.isFetching && <p className="text-sm text-muted-foreground">No active application for this environment. Create the corresponding company application first.</p>}
       </CardContent>
     </Card>
-    {merchantId && apps.some(app => app.id === applicationId) && <ProfileEditor key={merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/>}
+    {merchantId && apps.some(app => app.id === applicationId) && <><ProfileEditor key={merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><DirectB2BPreview key={"b2b:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/></>}
   </div>;
 }
