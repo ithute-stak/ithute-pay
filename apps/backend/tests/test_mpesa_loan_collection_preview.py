@@ -192,3 +192,98 @@ def test_mpesa_batch_scoped_read_only(monkeypatch):
             profile = db.get(ProviderConfiguration, profile_id); profile.enabled = False; db.commit()
         assert client.post(url,json=data,headers=headers[0]).status_code == 409
         assert client.get(schedule_url,headers=headers[0]).status_code == 409
+
+
+def test_human_collection_monitor_role_scope_and_no_store(client, admin_token):
+    from core.security import hash_password
+    from database.models import TenantUserMembership, User
+    from database.session import SessionLocal
+
+    today = datetime.now(ZoneInfo("Africa/Maseru")).date()
+    with SessionLocal() as db:
+        master = Merchant(name="Master", slug="human-monitor-master")
+        company = Merchant(name="Company", slug="human-monitor-company")
+        other = Merchant(name="Other", slug="human-monitor-other")
+        db.add_all([master, company, other]); db.flush()
+        db.add(PlatformMerchantSettings(merchant_id=master.id, active=True))
+        db.add(TenantMerchantContract(master_merchant_id=master.id, tenant_merchant_id=company.id,
+            custody_mode="own_shortcode", status="approved", kyc_status="verified"))
+        db.add(MerchantCommercialAgreement(merchant_id=company.id, status="approved", version=1))
+        for merchant, shortcode in ((master, "999999"), (company, "111111")):
+            db.add(TenantProviderAccount(merchant_id=merchant.id, provider="mpesa", environment="sandbox",
+                shortcode=shortcode, ownership_status="verified", enabled=True))
+        app = Application(merchant_id=company.id, name="Sandbox", environment="test")
+        live = Application(merchant_id=company.id, name="Live", environment="live")
+        foreign = Application(merchant_id=other.id, name="Other", environment="test")
+        db.add_all([app,live,foreign]); db.flush()
+        profile = ProviderConfiguration(merchant_id=company.id, application_id=app.id,
+            provider="mpesa", environment="sandbox", mode="live", enabled=True,
+            service_provider_code="111111", origin="https://company.example",
+            api_key_ciphertext="synthetic-private-key", public_key="synthetic-public",
+            metadata_json={"capabilities":{"direct_debit":True}})
+        db.add(profile)
+        key = ApiKey(application_id=app.id, prefix="ipb_test_fixture", secret_hash=sha256_text("fixture"),
+            last4="ture", scopes=["payments:collections:test"])
+        db.add(key); db.flush()
+        customer = register_customer(db, merchant_id=company.id, application_id=app.id,
+            key="human-customer", external_reference="human-fixture")
+        loan, installment = str(uuid4()), str(uuid4())
+        db.add(LenderRepaymentSnapshot(application_id=app.id, customer_id=customer.id,
+            submitted_by_key_id=key.id, loan_reference=loan, installment_reference=installment,
+            version=1, as_of=today, due_on=today, outstanding_minor=50000,
+            installment_remaining_minor=50000, currency="LSL", fingerprint="a"*64))
+        # Reload the persisted revision so SQLite and PostgreSQL serialize identically.
+        db.refresh(profile)
+        db.add(Mandate(public_id="human-monitor-fixture", application_id=app.id,
+            merchant_id=company.id, provider="mpesa", customer_phone="26650000000",
+            third_party_reference="human-fixture", provider_mandate_id="synthetic-private-id",
+            status="active", frequency="monthly", first_payment_date=today.isoformat(),
+            payment_day_from=1, payment_day_to=31, expiry_date=(today+timedelta(days=31)).isoformat(),
+            metadata_json={"synthetic_loan_collection":{"synthetic_only":True,
+                "customer_id":customer.id,"loan_reference":loan,"profile_id":profile.id,
+                "profile_revision":profile.updated_at.isoformat(),"shortcode":"111111",
+                "maximum_minor":50000,"remaining_minor":50000,"partial_amount_allowed":True}}))
+        for role in ("finance", "viewer", "outsider"):
+            user = User(email=f"{role}-monitor@example.com", full_name=role,
+                role="tenant_user", password_hash=hash_password("Password123!"))
+            db.add(user); db.flush()
+            if role != "outsider":
+                db.add(TenantUserMembership(user_id=user.id, merchant_id=company.id, role=role))
+        company_id, app_id, live_id, foreign_id = company.id, app.id, live.id, foreign.id
+        db.commit()
+
+    def login(role):
+        client.cookies.clear()
+        response = client.post("/api/v1/auth/login",
+            json={"email":f"{role}-monitor@example.com","password":"Password123!"})
+        assert response.status_code == 200, response.text
+        token = response.json()["access_token"]
+        client.cookies.clear()
+        return {"Authorization":"Bearer "+token}
+
+    finance, viewer, outsider = login("finance"), login("viewer"), login("outsider")
+    admin = {"Authorization":"Bearer "+admin_token}
+    tenant_url = f"/api/v1/tenant-portal/merchants/{company_id}/applications/{app_id}/mpesa/collection-schedule"
+    admin_url = f"/api/v1/admin/merchant-network/tenants/{company_id}/mpesa-profiles/{app_id}/collection-schedule"
+    assert client.get(tenant_url).status_code == 401
+    assert client.get(tenant_url,headers=viewer).status_code == 403
+    assert client.get(tenant_url,headers=outsider).status_code == 404
+    assert client.get(admin_url,headers=finance).status_code == 403
+    response = client.get(tenant_url,headers=finance)
+    assert response.status_code == 200,response.text
+    assert response.headers["cache-control"] == "no-store"
+    report = response.json()
+    assert report["due_today_count"] == 1 and report["items"][0]["loan_reference"] == loan
+    assert report["items"][0]["estimated_minor"] == 50000
+    assert report["execution_authorized"] is False and report["retry_authorized"] is False
+    assert "snapshot_fingerprint" not in response.text
+    assert "26650000000" not in response.text and "synthetic-private" not in response.text
+    assert client.get(admin_url,headers=admin).json() == report
+    for url, headers in ((tenant_url, finance),(admin_url,admin)):
+        assert client.get(url.replace(app_id,live_id),headers=headers).status_code == 404
+        assert client.get(url.replace(app_id,foreign_id),headers=headers).status_code == 404
+        assert client.get(url+"?limit=51",headers=headers).status_code == 422
+        assert client.post(url,headers=headers).status_code == 405
+    with SessionLocal() as db:
+        for model in (MandateCharge, PaymentIntent, ProviderTransaction, JournalEntry):
+            assert db.scalar(select(func.count()).select_from(model)) == 0

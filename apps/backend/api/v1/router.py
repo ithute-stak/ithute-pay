@@ -96,3 +96,6 @@ api_router.include_router(iveri_invoice_rehearsal_router)
 
 from routers.iveri_payfac import router as iveri_payfac_router
 api_router.include_router(iveri_payfac_router)
+
+from routers.mpesa_collection_monitor import router as mpesa_collection_monitor_router
+api_router.include_router(mpesa_collection_monitor_router)
