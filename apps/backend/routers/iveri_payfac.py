@@ -107,6 +107,11 @@ def propose(merchant_id: UUID, application_id: UUID, data: ProfileInput,
     if destination is not None and (destination.master_application_id != str(data.master_application_id)
             or destination.account_reference in refs):
         raise HTTPException(409, "Conflicting master commission destination")
+    from services.payfac_disbursement import require_unused_company_references
+    try:
+        require_unused_company_references(db, refs)
+    except ValueError:
+        raise HTTPException(409, "Synthetic account reference already reserved") from None
     fields = data.model_dump(mode="json")
     row = IVeriPayfacProfile(application_id=aid, master_profile_version=master.version,
         state="pending", proposed_by=str(user.id), **fields)
