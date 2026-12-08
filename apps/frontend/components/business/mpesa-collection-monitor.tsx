@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import MpesaMandateWorkspace from "@/components/business/mpesa-mandate-workspace";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -137,13 +138,21 @@ export function CollectionScheduleMonitor({ path }: { path: string }) {
 
 export default function TenantCollectionMonitor({ merchantId, applications }: { merchantId: string; applications: Application[] }) {
   const [application, setApplication] = useState("");
+  const [tab, setTab] = useState<"schedule" | "mandates">("schedule");
   const eligible = applications.filter(a => a.environment === "test" && a.status === "active");
   return <section className="md:col-span-2 space-y-3">
     <div className="rounded-2xl border border-border bg-card p-4">
       <h2 className="text-lg font-bold">M-PESA loan collections</h2>
-      <label className="mt-2 block text-sm font-medium">Collection test application<select className={selectClass} value={application} onChange={e=>setApplication(e.target.value)}><option value="">Select active test application</option>{eligible.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
+      <label className="mt-2 block text-sm font-medium">Collection test application<select className={selectClass} value={application} onChange={e=>{setApplication(e.target.value);setTab("schedule");}}><option value="">Select active test application</option>{eligible.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
       {!eligible.length && <p className="mt-2 text-sm text-muted-foreground">No active test applications available.</p>}
     </div>
-    {eligible.some(a=>a.id===application) && <CollectionScheduleMonitor key={merchantId+":"+application} path={`/tenant-portal/merchants/${encodeURIComponent(merchantId)}/applications/${encodeURIComponent(application)}/mpesa/collection-schedule`}/>}
+    {eligible.some(a=>a.id===application) && <>
+      <div role="tablist" aria-label="M-PESA collection workspace" className="flex flex-wrap gap-2">
+        <Button type="button" role="tab" aria-selected={tab==="schedule"} variant={tab==="schedule"?"default":"secondary"} onClick={()=>setTab("schedule")}>Schedule</Button>
+        <Button type="button" role="tab" aria-selected={tab==="mandates"} variant={tab==="mandates"?"default":"secondary"} onClick={()=>setTab("mandates")}>Mandates</Button>
+      </div>
+      {tab==="schedule" ? <CollectionScheduleMonitor key={merchantId+":"+application} path={`/tenant-portal/merchants/${encodeURIComponent(merchantId)}/applications/${encodeURIComponent(application)}/mpesa/collection-schedule`}/> :
+        <MpesaMandateWorkspace key={merchantId+":"+application} path={`/tenant-portal/merchants/${encodeURIComponent(merchantId)}/applications/${encodeURIComponent(application)}/mpesa/mandate-fixtures`}/>}
+    </>}
   </section>;
 }

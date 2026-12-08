@@ -145,3 +145,62 @@ test("M-PESA company schedule monitor isolates application scope and remains rea
   await expect(monitor).toHaveCount(0);
   expect(calls.every(c=>c.startsWith("GET /api/v1/tenant-portal/merchants/tenant-a/applications/a1/mpesa/collection-schedule"))).toBe(true);
 });
+
+test("M-PESA mandate workspace registers and cancels synthetic records only", async ({page})=>{
+  const loan="00000000-0000-4000-8000-000000000003";
+  const id="00000000-0000-4000-8000-000000000005";
+  const date="2026-12-08";
+  const flags={dispatch_enabled:false,execution_authorized:false};
+  const record={mandate_id:id,loan_reference:loan,status:"offline_fixture",frequency:"once",
+    starts_on:date,expires_on:date,day_from:null,day_to:null,maximum_minor:50000,total_limit_minor:75000,
+    partial_amount_allowed:false,source:"offline_mandate_fixture",currency:"LSL",
+    provider_certified:false,mandate_verified:false,posting_enabled:false,...flags};
+  let rows:typeof record[]=[];
+  const writes:string[]=[];
+  await mockPortal(page);
+  await page.route("**/api/v1/tenant-portal/merchants/*/applications",route=>route.fulfill({json:[
+    {id:"a1",name:"Active test",environment:"test",status:"active"}]}));
+  await page.route("**/api/v1/tenant-portal/merchants/tenant-a/applications/a1/mpesa/mandate-fixtures**",async route=>{
+    const req=route.request(), path=new URL(req.url()).pathname;
+    if(req.method()==="GET"&&path.endsWith("/snapshot/"+loan)){
+      return route.fulfill({json:{loan_reference:loan,version:1,as_of:date,due_on:date,outstanding_minor:75000,
+        installment_remaining_minor:50000,currency:"LSL",source:"authenticated_test_application_assertion",
+        current_business_date:true,debt_verified:false,consent_verified:false,...flags}});
+    }
+    if(req.method()==="POST"&&path.endsWith("/mandate-fixtures")){
+      expect(req.postDataJSON()).toEqual({loan_reference:loan,expected_snapshot_version:1,
+        maximum_minor:50000,total_limit_minor:75000,partial_amount_allowed:false,frequency:"once",
+        starts_on:date,expires_on:date,day_from:null,day_to:null,confirm_synthetic_only:true});
+      writes.push("register");rows=[record];return route.fulfill({json:record});
+    }
+    if(req.method()==="POST"&&path.endsWith("/"+id+"/revoke")){
+      writes.push("cancel");rows=[{...record,status:"offline_revoked"}];return route.fulfill({json:rows[0]});
+    }
+    if(req.method()==="GET"&&path.endsWith("/mandate-fixtures")){
+      return route.fulfill({json:{items:rows,next_cursor:null,can_manage:true,source:"offline_mandate_workspace",...flags}});
+    }
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto("/business");
+  await page.getByLabel("Collection test application").selectOption("a1");
+  await page.getByRole("tab",{name:"Mandates",exact:true}).click();
+  const workspace=page.getByRole("region",{name:"M-PESA mandate workspace"});
+  await expect(workspace.getByText("Live execution disabled",{exact:true})).toBeVisible();
+  await workspace.getByRole("button",{name:"Register test mandate",exact:true}).click();
+  await workspace.getByLabel("Synthetic loan reference (UUID)").fill(loan);
+  await workspace.getByRole("button",{name:"Load lender snapshot"}).click();
+  await expect(workspace.getByText("Test snapshot version 1",{exact:false})).toBeVisible();
+  const save=workspace.getByRole("button",{name:"Save synthetic mandate"});
+  await expect(save).toBeDisabled();
+  await workspace.getByLabel("I confirm this is synthetic test data only", {exact:false}).check();
+  await save.click();
+  await expect(workspace.getByText(loan,{exact:true})).toBeVisible();
+  await workspace.getByRole("button",{name:"Cancel test mandate",exact:true}).click();
+  expect(writes).toEqual(["register"]);
+  await workspace.getByRole("button",{name:"Confirm cancellation"}).click();
+  await expect(workspace.getByText("Test mandate cancelled.",{exact:false})).toBeVisible();
+  await expect(workspace.getByRole("button",{name:"Cancel test mandate",exact:true})).toHaveCount(0);
+  expect(writes).toEqual(["register","cancel"]);
+  await page.getByLabel("Your approved business").selectOption("tenant-b");
+  await expect(workspace).toHaveCount(0);
+});

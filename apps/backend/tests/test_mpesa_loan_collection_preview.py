@@ -294,6 +294,11 @@ def test_human_collection_monitor_role_scope_and_no_store(client, admin_token):
             submitted_by_key_id=key.id, loan_reference=loan, installment_reference=installment,
             version=1, as_of=today, due_on=today, outstanding_minor=50000,
             installment_remaining_minor=50000, currency="LSL", fingerprint="a"*64))
+        loan2 = str(uuid4())
+        db.add(LenderRepaymentSnapshot(application_id=app.id, customer_id=customer.id,
+            submitted_by_key_id=key.id, loan_reference=loan2, installment_reference=str(uuid4()),
+            version=1, as_of=today, due_on=today, outstanding_minor=50000,
+            installment_remaining_minor=50000, currency="LSL", fingerprint="b"*64))
         # Reload the persisted revision so SQLite and PostgreSQL serialize identically.
         db.refresh(profile)
         db.add(Mandate(public_id="human-monitor-fixture", application_id=app.id,
@@ -305,7 +310,7 @@ def test_human_collection_monitor_role_scope_and_no_store(client, admin_token):
                 "customer_id":customer.id,"loan_reference":loan,"profile_id":profile.id,
                 "profile_revision":profile.updated_at.isoformat(),"shortcode":"111111",
                 "maximum_minor":50000,"remaining_minor":50000,"partial_amount_allowed":True}}))
-        for role in ("finance", "viewer", "outsider"):
+        for role in ("finance", "viewer", "outsider", "owner", "manager"):
             user = User(email=f"{role}-monitor@example.com", full_name=role,
                 role="tenant_user", password_hash=hash_password("Password123!"))
             db.add(user); db.flush()
@@ -324,6 +329,7 @@ def test_human_collection_monitor_role_scope_and_no_store(client, admin_token):
         return {"Authorization":"Bearer "+token}
 
     finance, viewer, outsider = login("finance"), login("viewer"), login("outsider")
+    owner, manager = login("owner"), login("manager")
     admin = {"Authorization":"Bearer "+admin_token}
     tenant_url = f"/api/v1/tenant-portal/merchants/{company_id}/applications/{app_id}/mpesa/collection-schedule"
     admin_url = f"/api/v1/admin/merchant-network/tenants/{company_id}/mpesa-profiles/{app_id}/collection-schedule"
@@ -346,6 +352,51 @@ def test_human_collection_monitor_role_scope_and_no_store(client, admin_token):
         assert client.get(url.replace(app_id,foreign_id),headers=headers).status_code == 404
         assert client.get(url+"?limit=51",headers=headers).status_code == 422
         assert client.post(url,headers=headers).status_code == 405
+    fixtures = tenant_url.replace("collection-schedule", "mandate-fixtures")
+    assert client.get(fixtures).status_code == 401
+    assert client.get(fixtures, headers=viewer).status_code == 403
+    assert client.get(fixtures, headers=outsider).status_code == 404
+    for invalid in (live_id, foreign_id):
+        assert client.get(fixtures.replace(app_id, invalid), headers=owner).status_code == 404
+    report = client.get(fixtures, headers=finance)
+    assert report.status_code == 200, report.text
+    assert report.headers["cache-control"] == "no-store"
+    assert report.json()["can_manage"] is False
+    assert report.json()["items"] == []
+    assert client.get(fixtures, headers=owner).json()["can_manage"] is True
+    assert client.get(fixtures, headers=manager).json()["can_manage"] is True
+    snapshot_url = fixtures+"/snapshot/"+loan2
+    assert client.get(snapshot_url, headers=finance).status_code == 403
+    snapshot = client.get(snapshot_url, headers=owner)
+    assert snapshot.status_code == 200, snapshot.text
+    assert snapshot.headers["cache-control"] == "no-store"
+    assert snapshot.json()["version"] == 1
+    assert snapshot.json()["debt_verified"] is False
+    assert "fingerprint" not in snapshot.json() and "customer_id" not in snapshot.json()
+    terms = {"loan_reference":loan2, "expected_snapshot_version":1,
+        "maximum_minor":50000, "total_limit_minor":50000, "partial_amount_allowed":True,
+        "frequency":"once", "starts_on":today.isoformat(), "expires_on":today.isoformat(),
+        "confirm_synthetic_only":True}
+    assert client.post(fixtures, headers=finance, json=terms).status_code == 403
+    assert client.post(fixtures, headers=owner, json={**terms,"expected_snapshot_version":2}).status_code == 409
+    assert client.post(fixtures, headers=owner, json={**terms,"confirm_synthetic_only":False}).status_code == 422
+    assert client.post(fixtures, headers=owner, json={**terms,"customer_phone":"26650000000"}).status_code == 422
+    registered = client.post(fixtures, headers=manager, json=terms)
+    assert registered.status_code == 200, registered.text
+    fixture = registered.json()
+    assert fixture["status"] == "offline_fixture"
+    assert fixture["dispatch_enabled"] is False and fixture["execution_authorized"] is False
+    assert registered.headers["cache-control"] == "no-store"
+    assert client.post(fixtures, headers=owner, json=terms).json() == fixture
+    assert client.get(fixtures, headers=finance).json()["items"] == [fixture]
+    revoke = fixtures+"/"+fixture["mandate_id"]+"/revoke"
+    assert client.post(revoke, headers=finance).status_code == 403
+    assert client.post(fixtures+"/"+str(uuid4())+"/revoke", headers=owner).status_code == 404
+    revoked = client.post(revoke, headers=owner)
+    assert revoked.status_code == 200, revoked.text
+    assert revoked.json()["status"] == "offline_revoked"
+    assert client.post(revoke, headers=owner).json() == revoked.json()
+    assert client.get(fixtures, headers=finance).json()["items"] == [revoked.json()]
     with SessionLocal() as db:
         for model in (MandateCharge, PaymentIntent, ProviderTransaction, JournalEntry):
             assert db.scalar(select(func.count()).select_from(model)) == 0
