@@ -7,12 +7,14 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from core.access_control import MerchantContext, merchant_context, idempotency_key
 from database.models import CollectionDraft
 from database.schemas.collections import CollectionRequest, LoanRepaymentPreview, LenderSnapshotInput
 from database.session import get_db
 from services.mpesa_loan_collection_preview import BatchPreview, preview_batch
+from services.mpesa_mandate_rehearsal import FixtureRegistration, register_fixture, list_fixtures, revoke_fixture
 from services.collection_drafts import create_collection_draft, cancel_collection_draft, collection_payload, _scope
 
 
@@ -197,6 +199,44 @@ def payfac_loan_reconciliation(loan_reference: UUID,db: Session=Depends(get_db),
     if result is None:
         raise HTTPException(404,"PayFac loan hold unavailable")
     return result
+
+
+@router.post("/mpesa-mandate-fixtures")
+def register_mpesa_fixture(data: FixtureRegistration, db: Session=Depends(get_db),
+                           ctx: MerchantContext=Depends(collection_context)):
+    try:
+        result = register_fixture(db, merchant_id=ctx.merchant.id, application_id=ctx.application.id,
+                                  data=data, today=_business_date())
+        db.commit()
+        return result
+    except (ValueError, IntegrityError):
+        db.rollback()
+        raise HTTPException(409, "Offline mandate registration unavailable or conflicting") from None
+
+
+@router.get("/mpesa-mandate-fixtures")
+def read_mpesa_fixtures(limit: int=Query(50, ge=1, le=50), after: UUID | None=Query(None),
+                        db: Session=Depends(get_db), ctx: MerchantContext=Depends(collection_context)):
+    try:
+        return list_fixtures(db, merchant_id=ctx.merchant.id, application_id=ctx.application.id,
+                             limit=limit, after=after)
+    except ValueError:
+        raise HTTPException(409, "Offline mandate fixtures unavailable") from None
+
+
+@router.post("/mpesa-mandate-fixtures/{mandate_id}/revoke")
+def revoke_mpesa_fixture(mandate_id: UUID, db: Session=Depends(get_db),
+                         ctx: MerchantContext=Depends(collection_context)):
+    try:
+        result = revoke_fixture(db, merchant_id=ctx.merchant.id, application_id=ctx.application.id,
+                                mandate_id=mandate_id)
+        if result is None:
+            raise HTTPException(404, "Offline mandate fixture not found")
+        db.commit()
+        return result
+    except ValueError:
+        db.rollback()
+        raise HTTPException(409, "Offline mandate revocation unavailable") from None
 
 
 @router.get("/{draft_id}")

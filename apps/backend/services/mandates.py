@@ -16,7 +16,20 @@ from services.provider_operations import apply_operation_result, create_operatio
 from utils.helpers import normalize_msisdn
 
 
+def is_rehearsal_mandate(mandate: Mandate) -> bool:
+    return (mandate.status in {"offline_fixture", "offline_revoked"}
+            or (mandate.public_id or "").startswith("mpesa_fixture_")
+            or (isinstance(mandate.metadata_json, dict)
+                and "synthetic_loan_collection" in mandate.metadata_json))
+
+
+def _assert_provider_mandate(mandate: Mandate):
+    if is_rehearsal_mandate(mandate):
+        raise HTTPException(409, "Offline rehearsal cannot enter provider execution")
+
+
 async def create_provider_mandate(db: Session, mandate: Mandate, agreed_terms: bool) -> Mandate:
+    _assert_provider_mandate(mandate)
     provider = get_provider(mandate.provider, db=db, application_id=mandate.application_id)
     require_provider_capability(provider, "direct_debit")
     operation = create_operation(
@@ -68,6 +81,7 @@ async def create_provider_mandate(db: Session, mandate: Mandate, agreed_terms: b
 
 
 async def refresh_mandate(db: Session, mandate: Mandate, *, balance_amount: Decimal | None = None) -> dict:
+    _assert_provider_mandate(mandate)
     provider = get_provider(mandate.provider, db=db, application_id=mandate.application_id)
     require_provider_capability(provider, "direct_debit")
     if isinstance(provider, SimulatorProvider):
@@ -109,6 +123,7 @@ async def charge_mandate(db: Session, mandate: Mandate, charge: MandateCharge,
     if mandate.status != "active":
         raise HTTPException(status_code=409, detail="Mandate is not active")
 
+    _assert_provider_mandate(mandate)
     provider = get_provider(mandate.provider, db=db, application_id=mandate.application_id)
     require_provider_capability(provider, "direct_debit")
 
@@ -152,6 +167,7 @@ async def charge_mandate(db: Session, mandate: Mandate, charge: MandateCharge,
 
 
 async def cancel_mandate(db: Session, mandate: Mandate) -> Mandate:
+    _assert_provider_mandate(mandate)
     provider = get_provider(mandate.provider, db=db, application_id=mandate.application_id)
     require_provider_capability(provider, "direct_debit")
     operation = create_operation(

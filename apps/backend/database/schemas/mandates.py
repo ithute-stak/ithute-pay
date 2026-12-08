@@ -28,6 +28,8 @@ class MandateCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_days(self):
+        if "synthetic_loan_collection" in self.metadata:
+            raise ValueError("Reserved offline rehearsal metadata")
         frequency = str(self.frequency or "").strip().lower()
         if frequency and frequency not in _DIRECT_DEBIT_FREQUENCIES:
             raise ValueError("Unsupported M-Pesa direct debit frequency")

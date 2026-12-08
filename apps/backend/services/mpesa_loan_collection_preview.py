@@ -51,7 +51,12 @@ def _fixture_terms(mandate, snapshot, profile, shortcode, today):
                     shortcode=shortcode)
     if any(fixture.get(k) != v for k, v in expected.items()):
         return None
-    if mandate.status != "active" or not mandate.provider_mandate_id:
+    if fixture.get("source") == "server_fixture_v1":
+        if (mandate.status != "offline_fixture" or not mandate.public_id.startswith("mpesa_fixture_")
+                or mandate.provider_mandate_id is not None or mandate.msisdn_token is not None
+                or mandate.customer_phone != "SYNTHETIC_ONLY"):
+            return None
+    elif mandate.status != "active" or not mandate.provider_mandate_id:
         return None
     try:
         first = date.fromisoformat(mandate.first_payment_date or "")
