@@ -8,18 +8,20 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from core.access_control import get_current_active_user
 from database.models import (
-    Merchant, MerchantCommercialAgreement, PlatformMerchantSettings,
+    Application, Merchant, MerchantCommercialAgreement, PlatformMerchantSettings, ProviderConfiguration,
     TenantMerchantContract, TenantProviderAccount, User,
 )
 from database.session import get_db
 from services.audit import write_audit
+from services.crypto_service import encrypt_local_secret
+from integrations.mpesa.contracts import MPESA_CAPABILITY_KEYS
 
 router = APIRouter(prefix="/admin/merchant-network", tags=["Merchant Network Administration"])
 
@@ -326,3 +328,140 @@ def approve_agreement(
     )
     db.commit()
     return {"id": agreement.id, "version": agreement.version, "status": agreement.status}
+
+
+# Independent merchant configuration is staged only. Existing active profiles
+# and the master's gateway are deliberately not editable through these routes.
+MPESA_DRAFT_SOURCE = "independent-merchant-draft"
+
+
+class MpesaCompanyProfileDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    shortcode: str = Field(pattern=r"^[0-9]{4,12}$")
+    origin: str = Field(min_length=1, max_length=255)
+    api_key: SecretStr | None = None
+    public_key: SecretStr | None = None
+    requested_capabilities: list[str] = Field(default_factory=list, max_length=7)
+
+
+def _company_application(db: Session, merchant_id: str, application_id: str, *, lock: bool = False):
+    master = _master(db)
+    merchant = db.get(Merchant, merchant_id)
+    if merchant is None or merchant.status != "active" or merchant.id == master.merchant_id:
+        raise HTTPException(status_code=404, detail="Active company merchant not found")
+    contract = db.scalar(select(TenantMerchantContract).where(
+        TenantMerchantContract.tenant_merchant_id == merchant_id,
+        TenantMerchantContract.master_merchant_id == master.merchant_id,
+        TenantMerchantContract.custody_mode == "own_shortcode",
+        TenantMerchantContract.status.in_(("pending", "approved")),
+    ))
+    if contract is None:
+        raise HTTPException(status_code=409, detail="Own-shortcode company enrollment required")
+    query = select(Application).where(Application.id == application_id, Application.merchant_id == merchant_id)
+    app = db.scalar(query.with_for_update() if lock else query)
+    if app is None or app.status != "active":
+        raise HTTPException(status_code=404, detail="Active company application not found")
+    if app.environment not in {"test", "live"}:
+        raise HTTPException(status_code=409, detail="Unsupported application environment")
+    return app, "sandbox" if app.environment == "test" else "production"
+
+
+def _mpesa_profile(db: Session, app: Application, environment: str, *, lock: bool = False):
+    scope = select(ProviderConfiguration).where(
+        ProviderConfiguration.merchant_id == app.merchant_id,
+        ProviderConfiguration.provider == "mpesa",
+    )
+    exact = scope.where(ProviderConfiguration.application_id == app.id)
+    row = db.scalar(exact.with_for_update() if lock else exact)
+    inherited = db.scalars(scope.where(
+        ProviderConfiguration.application_id.is_(None),
+        ProviderConfiguration.environment == environment,
+        ProviderConfiguration.enabled.is_(True),
+    )).first()
+    editable = inherited is None and (row is None or (
+        not row.enabled and row.mode == "disabled" and row.environment == environment
+        and (row.metadata_json or {}).get("source") == MPESA_DRAFT_SOURCE
+    ))
+    return row, editable
+
+
+def _mpesa_profile_data(app, environment, row, editable):
+    return {
+        "merchant_id": app.merchant_id, "application_id": app.id,
+        "environment": environment, "market": "vodacomLES", "country": "LES", "currency": "LSL",
+        "shortcode": row.service_provider_code if row else None,
+        "origin": row.origin if row else None,
+        "has_api_key": bool(row and row.api_key_ciphertext),
+        "has_public_key": bool(row and row.public_key),
+        "requested_capabilities": (row.metadata_json or {}).get("requested_capabilities", []) if row else [],
+        "status": "draft" if row and editable else "existing_profile" if not editable else "not_configured",
+        "editable": editable, "live_execution_authorized": False,
+    }
+
+
+@router.get("/tenants/{merchant_id}/mpesa-profiles/{application_id}")
+def get_company_mpesa_profile(merchant_id: str, application_id: str,
+                              db: Session = Depends(get_db), _: User = Depends(_network_admin)):
+    app, environment = _company_application(db, merchant_id, application_id)
+    row, editable = _mpesa_profile(db, app, environment)
+    return _mpesa_profile_data(app, environment, row, editable)
+
+
+@router.put("/tenants/{merchant_id}/mpesa-profiles/{application_id}")
+def save_company_mpesa_profile(merchant_id: str, application_id: str, payload: dict,
+                               db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    # Validation errors must not echo any submitted key material.
+    try:
+        draft = MpesaCompanyProfileDraft.model_validate(payload)
+    except ValidationError:
+        raise HTTPException(status_code=422, detail="Invalid M-PESA profile fields") from None
+    if any(key not in MPESA_CAPABILITY_KEYS for key in draft.requested_capabilities):
+        raise HTTPException(status_code=422, detail="Unknown M-PESA product")
+    origin = draft.origin.strip()
+    if not origin or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in origin):
+        raise HTTPException(status_code=422, detail="Invalid registered Origin")
+    app, environment = _company_application(db, merchant_id, application_id, lock=True)
+    if environment == "production" and (origin == "*" or set(draft.shortcode) == {"0"}):
+        raise HTTPException(status_code=422, detail="Production requires registered Origin and organisation shortcode")
+    row, editable = _mpesa_profile(db, app, environment, lock=True)
+    if not editable:
+        raise HTTPException(status_code=409, detail="Existing merchant profile is not editable through draft configuration")
+    owner = db.scalar(select(TenantProviderAccount).where(
+        TenantProviderAccount.provider == "mpesa",
+        TenantProviderAccount.environment == environment,
+        TenantProviderAccount.shortcode == draft.shortcode,
+    ))
+    if owner and owner.merchant_id != merchant_id:
+        raise HTTPException(status_code=409, detail="Shortcode belongs to another merchant")
+    api_key = draft.api_key.get_secret_value().strip() if draft.api_key else ""
+    public_key = draft.public_key.get_secret_value().strip() if draft.public_key else ""
+    if len(api_key) > 4096 or len(public_key) > 16384:
+        raise HTTPException(status_code=422, detail="Invalid credential length")
+    if not row:
+        row = ProviderConfiguration(merchant_id=merchant_id, application_id=app.id, provider="mpesa")
+    elif row.service_provider_code != draft.shortcode and (row.api_key_ciphertext or row.public_key):
+        if not api_key or not public_key:
+            raise HTTPException(status_code=409, detail="Changing shortcode requires both new credentials")
+    row.environment, row.mode, row.enabled = environment, "disabled", False
+    row.market, row.country, row.currency = "vodacomLES", "LES", "LSL"
+    row.service_provider_code, row.origin = draft.shortcode, origin
+    if api_key:
+        row.api_key_ciphertext = encrypt_local_secret(api_key)
+    if public_key:
+        row.public_key = public_key
+    row.metadata_json = {
+        "source": MPESA_DRAFT_SOURCE,
+        "requested_capabilities": sorted(set(draft.requested_capabilities)),
+        "capabilities": {key: False for key in MPESA_CAPABILITY_KEYS},
+    }
+    db.add(row)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Conflicting merchant profile; refresh and retry") from None
+    write_audit(db, actor_type="user", actor_id=user.id, action="mpesa_company_profile.draft_saved",
+                resource_type="provider_configuration", resource_id=row.id, merchant_id=merchant_id,
+                metadata={"application_id": app.id, "environment": environment, "requested_capabilities": sorted(set(draft.requested_capabilities))})
+    db.commit()
+    return _mpesa_profile_data(app, environment, row, True)

@@ -205,3 +205,57 @@ test("real FastAPI and PostgreSQL: a committed synthetic payment survives lost r
     posting_enabled: false, execution_authorized: false,
   })]);
 });
+
+
+test("real FastAPI and PostgreSQL: company M-PESA profile drafts isolate credentials and environments", async ({ page }) => {
+  test.setTimeout(90000);
+  await login(page, "integration-invoice-admin@example.com");
+  const csrf = (await page.context().cookies()).find(c => c.name === "ipb_csrf")?.value;
+  expect(csrf).toBeTruthy();
+  const headers = { "X-CSRF-Token": csrf! };
+  async function post(path: string, data: object) {
+    const response = await page.request.post(backend + "/api/v1" + path, { headers, data });
+    expect(response.status(), path).toBe(201);
+    return response.json();
+  }
+  await post("/admin/merchant-network/master", { merchant_id: "00000000-0000-4000-8000-000000000111" });
+  const a = await post("/admin/merchants", { name: "M-PESA Profile Company A", slug: "mpesa-profile-company-a" });
+  const b = await post("/admin/merchants", { name: "M-PESA Profile Company B", slug: "mpesa-profile-company-b" });
+  for (const merchant of [a, b]) {
+    await post("/admin/merchant-network/tenants", { merchant_id: merchant.id, custody_mode: "own_shortcode" });
+  }
+  const aa = await post("/admin/applications", { merchant_id: a.id, name: "Company A sandbox", environment: "test" });
+  const al = await post("/admin/applications", { merchant_id: a.id, name: "Company A production", environment: "live" });
+  const ba = await post("/admin/applications", { merchant_id: b.id, name: "Company B sandbox", environment: "test" });
+  await liveApiProxy(page);
+  await page.goto("/dashboard/merchant-network/mpesa");
+  await expect(page.getByRole("heading", { name: "Company M-PESA profiles" })).toBeVisible();
+  const company = page.getByRole("combobox", { name: "Company", exact: true });
+  const app = page.getByRole("combobox", { name: "Company application", exact: true });
+  await company.selectOption(a.id);
+  await app.selectOption(aa.id);
+  await page.getByLabel("Company business shortcode").fill("765431");
+  await page.getByLabel("Registered Origin").fill("https://company-a.example");
+  await page.getByLabel(/Company API key/).fill("synthetic-company-a-key");
+  await page.getByLabel(/Company public key/).fill("synthetic-company-a-public");
+  await page.getByLabel("B2B merchant transfers").check();
+  await page.getByRole("button", { name: "Save disabled profile draft" }).click();
+  await expect(page.getByText("Company profile draft saved. Financial execution remains disabled.")).toBeVisible();
+  await expect(page.getByLabel(/Company API key/)).toHaveValue("");
+  await expect(page.getByLabel(/Company API key/)).toHaveAttribute("placeholder", "Leave blank to retain");
+  const saved = await page.request.get(backend + `/api/v1/admin/merchant-network/tenants/${a.id}/mpesa-profiles/${aa.id}`);
+  expect(saved.status()).toBe(200);
+  expect(await saved.json()).toMatchObject({ status: "draft", has_api_key: true, live_execution_authorized: false, requested_capabilities: ["transfer"] });
+  expect(await saved.text()).not.toContain("synthetic-company-a-key");
+  // Unsaved credential input must be discarded when changing scopes.
+  await page.getByLabel(/Company API key/).fill("unsaved-must-not-cross-company");
+  await company.selectOption(b.id);
+  await app.selectOption(ba.id);
+  await expect(page.getByLabel(/Company API key/)).toHaveValue("");
+  await expect(page.getByLabel("Company business shortcode")).toHaveValue("");
+  await company.selectOption(a.id);
+  await page.getByRole("button", { name: "Production", exact: true }).click();
+  await app.selectOption(al.id);
+  await expect(page.getByLabel(/Company API key/)).toHaveValue("");
+  await expect(page.getByLabel("Company business shortcode")).toHaveValue("");
+});
