@@ -287,6 +287,95 @@ function DirectB2BPreview({ merchantId, applicationId }: { merchantId: string; a
   </Card>;
 }
 
+
+type CommissionQuote = { principal_minor: number; commission_minor: number; agreement_version: number; provider_cost_payer: string };
+type CommissionReport = {
+  rows: { payment_id: string; gross_minor: number; posted_fee_minor: number | null; posted_fee_refund_minor: number; net_recorded_minor: number | null; issues: string[] }[];
+  review_count: number; matched_gross_minor: number; matched_fee_minor: number; matched_refund_minor: number;
+  matched_net_recorded_minor: number; scope_note: string;
+  instruction_draft: { amount_minor: number; source_reference: string } | null;
+};
+const commissionMoney = (minor: number | null) => minor === null ? "Needs review" : "M " + (minor / 100).toFixed(2);
+
+function CommissionPanel({ merchantId, applicationId }: { merchantId: string; applicationId: string }) {
+  const path = `/admin/merchant-network/tenants/${merchantId}/mpesa-profiles/${applicationId}`;
+  const [direction, setDirection] = useState("incoming");
+  const [amount, setAmount] = useState("");
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
+  const [quote, setQuote] = useState<CommissionQuote | null>(null);
+  const [report, setReport] = useState<CommissionReport | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function estimate(event: FormEvent) {
+    event.preventDefault(); setQuote(null); setError("");
+    const match = /^(\d{1,10})(?:\.(\d{1,2}))?$/.exec(amount.trim());
+    const minor = match ? Number(match[1]) * 100 + Number((match[2] || "").padEnd(2, "0")) : 0;
+    if (minor < 1 || minor > 100_000_000_000) { setError("Enter a positive LSL amount with up to two decimals."); return; }
+    setBusy(true);
+    try {
+      setQuote(await request<CommissionQuote>(path + "/commission-quote", {
+        method: "POST", body: JSON.stringify({direction, amount_minor: minor}),
+      }));
+    } catch (err) { setError(err instanceof Error ? err.message : "Unable to estimate commission."); }
+    finally { setBusy(false); }
+  }
+
+  async function reconcile(event: FormEvent) {
+    event.preventDefault(); setReport(null); setError(""); setBusy(true);
+    try {
+      const params = new URLSearchParams({start_date: start, end_date: end});
+      setReport(await request<CommissionReport>(path + "/commission-reconciliation?" + params.toString()));
+    } catch (err) { setError(err instanceof Error ? err.message : "Unable to reconcile commissions."); }
+    finally { setBusy(false); }
+  }
+
+  return <Card><CardHeader><CardTitle>Direct M-PESA commissions</CardTitle></CardHeader><CardContent className="space-y-5">
+    <p className="text-sm text-muted-foreground">Read-only commercial estimates and local collection fee records. Provider charges, outstanding payables and wallet balances are not verified. No payment is initiated.</p>
+    {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+    <form className="space-y-3" onSubmit={estimate}>
+      <h3 className="font-medium">Estimate commission using approved agreement</h3>
+      <label className="block text-sm">Transaction type<select disabled={busy} className={selectClass} value={direction} onChange={e => {setDirection(e.target.value); setQuote(null);}}>
+        <option value="incoming">C2B collection</option><option value="outgoing">B2C disbursement</option>
+      </select></label>
+      <label className="block text-sm">Principal (LSL)<Input disabled={busy} value={amount} inputMode="decimal" required onChange={e => {setAmount(e.target.value); setQuote(null);}} /></label>
+      <Button type="submit" disabled={busy}>Calculate estimate</Button>
+    </form>
+    {quote && <div className="rounded-xl border p-3 space-y-1 text-sm">
+      <p>Principal: {commissionMoney(quote.principal_minor)}</p>
+      <p className="font-medium">Estimated IthutePay commission: {commissionMoney(quote.commission_minor)}</p>
+      <p>Agreement version {quote.agreement_version}. Provider cost payer: {quote.provider_cost_payer}. Actual provider cost unknown.</p>
+    </div>}
+    <form className="space-y-3 border-t pt-4" onSubmit={reconcile}>
+      <h3 className="font-medium">Reconcile posted direct C2B collection fees</h3>
+      <p className="text-sm text-muted-foreground">Up to 31 days and 500 confirmed collections; dates use Maseru time. Current reversal records are included, even if recorded later.</p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="text-sm">From<Input disabled={busy} type="date" required value={start} onChange={e => {setStart(e.target.value); setReport(null);}} /></label>
+        <label className="text-sm">Through<Input disabled={busy} type="date" required value={end} onChange={e => {setEnd(e.target.value); setReport(null);}} /></label>
+      </div>
+      <Button type="submit" disabled={busy}>Reconcile local journals</Button>
+    </form>
+    {report && <div className="space-y-3 text-sm">
+      <p>{report.scope_note}</p>
+      <dl className="grid gap-2 sm:grid-cols-2 rounded-xl border p-3">
+        <div><dt>Matched principal</dt><dd>{commissionMoney(report.matched_gross_minor)}</dd></div>
+        <div><dt>Posted commissions</dt><dd>{commissionMoney(report.matched_fee_minor)}</dd></div>
+        <div><dt>Posted fee refunds</dt><dd>{commissionMoney(report.matched_refund_minor)}</dd></div>
+        <div><dt>Net matched accrual</dt><dd className="font-medium">{commissionMoney(report.matched_net_recorded_minor)}</dd></div>
+      </dl>
+      <p>{report.rows.length} collections; {report.review_count} need review. Totals exclude flagged records.</p>
+      {report.rows.length > 0 && <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr><th>Payment</th><th>Principal</th><th>Net recorded</th><th>Review</th></tr></thead><tbody>
+        {report.rows.map((r, i) => <tr key={r.payment_id + ":" + i} className="border-t"><td className="py-2 pr-3">{r.payment_id}</td><td className="pr-3">{commissionMoney(r.gross_minor)}</td><td className="pr-3">{commissionMoney(r.net_recorded_minor)}</td><td>{r.issues.length ? r.issues.join(", ").replace(/_/g, " ") : "Local journal matched"}</td></tr>)}
+      </tbody></table></div>}
+      {report.instruction_draft && <div className="rounded-xl border border-amber-300 p-3 space-y-1"><p className="font-medium">Company-to-Ithute commission instruction draft (unverified)</p>
+        <p>{commissionMoney(report.instruction_draft.amount_minor)}</p><p className="break-all">Reference: {report.instruction_draft.source_reference}</p>
+        <p>Not a payable or transfer authorization. Confirm external payments, non-overlapping period and remaining balance before independently requesting B2B review.</p>
+      </div>}
+    </div>}
+  </CardContent></Card>;
+}
+
 export default function CompanyMpesaProfilesPage() {
   const { data: user, isLoading: userLoading } = useMeQuery();
   const allowed = user?.role === "platform_super_admin" || user?.role === "platform_admin";
@@ -330,6 +419,6 @@ export default function CompanyMpesaProfilesPage() {
         {merchantId && !apps.length && !applications.isFetching && <p className="text-sm text-muted-foreground">No active application for this environment. Create the corresponding company application first.</p>}
       </CardContent>
     </Card>
-    {merchantId && apps.some(app => app.id === applicationId) && <><ProfileEditor key={merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><DirectB2BPreview key={"b2b:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/></>}
+    {merchantId && apps.some(app => app.id === applicationId) && <><ProfileEditor key={merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><DirectB2BPreview key={"b2b:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><CommissionPanel key={"commission:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/></>}
   </div>;
 }
