@@ -1445,7 +1445,7 @@ test("M-PESA company schedule monitor isolates application scope and remains rea
         horizon_days:horizon,scanned_count:items.length,next_cursor:next?null:cursor,items,
         due_today_count:next?0:1,future_count:0,manual_reconciliation_count:next?0:1,...reportFlags}});
     }
-    return route.fulfill({json:[]});
+    return route.fulfill({status:404,json:{detail:"Unknown mock route"}});
   });
   await page.goto("/business");
   const select=page.getByLabel("Collection test application",{exact:true});
