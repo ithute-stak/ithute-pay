@@ -25,6 +25,7 @@ from services.crypto_service import encrypt_local_secret
 from integrations.mpesa.contracts import MPESA_CAPABILITY_KEYS
 from services.mpesa_direct_b2b_preview import preview_direct_b2b
 from services.mpesa_direct_commission import commission_quote, reconcile_collections
+from services import mpesa_direct_disbursement as disbursements
 from services.mpesa_direct_b2b_requests import create_request, list_requests, review_request, serialize_request
 from services.mpesa_pass_through_lifecycle import TransactionError
 
@@ -566,4 +567,67 @@ def company_commission_reconciliation(merchant_id: str, application_id: str, sta
     try:
         return reconcile_collections(db, merchant_id, application_id, start_date, end_date)
     except TransactionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+class DirectDisbursementPreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    amount_minor: int = Field(strict=True, ge=1, le=100_000_000_000)
+    source_reference: str = Field(min_length=1, max_length=100)
+    beneficiary_reference: str = Field(min_length=1, max_length=100)
+
+
+class DirectDisbursementCreate(DirectDisbursementPreview):
+    idempotency_key: str = Field(min_length=8, max_length=80)
+
+
+@router.post("/tenants/{merchant_id}/mpesa-profiles/{application_id}/disbursement-preview")
+def preview_company_disbursement(merchant_id: str, application_id: str, payload: DirectDisbursementPreview,
+                                 db: Session = Depends(get_db), _: User = Depends(_network_admin)):
+    _company_application(db, merchant_id, application_id)
+    try:
+        return disbursements.preview(db, company_id=merchant_id, application_id=application_id, **payload.model_dump())
+    except TransactionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@router.post("/tenants/{merchant_id}/mpesa-profiles/{application_id}/disbursement-plans", status_code=201)
+def create_company_disbursement(merchant_id: str, application_id: str, payload: DirectDisbursementCreate,
+                                db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    _company_application(db, merchant_id, application_id)
+    try:
+        row = disbursements.create(db, company_id=merchant_id, application_id=application_id,
+                                   actor_id=str(user.id), **payload.model_dump())
+        db.commit()
+        return disbursements.serialize(row)
+    except TransactionError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Conflicting disbursement reference; retry with original key") from None
+
+
+@router.get("/tenants/{merchant_id}/mpesa-profiles/{application_id}/disbursement-plans")
+def list_company_disbursements(merchant_id: str, application_id: str,
+                               db: Session = Depends(get_db), _: User = Depends(_network_admin)):
+    try:
+        return [disbursements.serialize(row) for row in disbursements.list_plans(
+            db, company_id=merchant_id, application_id=application_id)]
+    except TransactionError:
+        raise HTTPException(status_code=404, detail="Company application not found") from None
+
+
+@router.post("/tenants/{merchant_id}/mpesa-profiles/{application_id}/disbursement-plans/{plan_id}/review")
+def review_company_disbursement(merchant_id: str, application_id: str, plan_id: str, payload: DirectB2BRequestReview,
+                                db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    try:
+        row = disbursements.review(db, company_id=merchant_id, application_id=application_id,
+                                   plan_id=plan_id, actor_id=str(user.id), **payload.model_dump())
+        if row is None:
+            raise HTTPException(status_code=404, detail="Disbursement plan not found")
+        db.commit()
+        return disbursements.serialize(row)
+    except TransactionError as exc:
+        db.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from None
