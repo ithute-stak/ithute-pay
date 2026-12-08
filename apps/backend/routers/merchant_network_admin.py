@@ -4,7 +4,7 @@ No money-moving routes use these records yet. Shared custody is blocked.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Literal
 
@@ -24,6 +24,7 @@ from services.audit import write_audit
 from services.crypto_service import encrypt_local_secret
 from integrations.mpesa.contracts import MPESA_CAPABILITY_KEYS
 from services.mpesa_direct_b2b_preview import preview_direct_b2b
+from services.mpesa_direct_commission import commission_quote, reconcile_collections
 from services.mpesa_direct_b2b_requests import create_request, list_requests, review_request, serialize_request
 from services.mpesa_pass_through_lifecycle import TransactionError
 
@@ -539,4 +540,30 @@ def review_company_b2b_request(merchant_id: str, application_id: str, request_id
         return serialize_request(row)
     except TransactionError as exc:
         db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+class DirectCommissionQuote(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    direction: Literal["incoming", "outgoing"]
+    amount_minor: int = Field(strict=True, ge=1, le=100_000_000_000)
+
+
+@router.post("/tenants/{merchant_id}/mpesa-profiles/{application_id}/commission-quote")
+def company_commission_quote(merchant_id: str, application_id: str, payload: DirectCommissionQuote,
+                             db: Session = Depends(get_db), _: User = Depends(_network_admin)):
+    _company_application(db, merchant_id, application_id)
+    try:
+        return commission_quote(db, merchant_id, payload.direction, payload.amount_minor)
+    except TransactionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@router.get("/tenants/{merchant_id}/mpesa-profiles/{application_id}/commission-reconciliation")
+def company_commission_reconciliation(merchant_id: str, application_id: str, start_date: date, end_date: date,
+                                      db: Session = Depends(get_db), _: User = Depends(_network_admin)):
+    _company_application(db, merchant_id, application_id)
+    try:
+        return reconcile_collections(db, merchant_id, application_id, start_date, end_date)
+    except TransactionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
