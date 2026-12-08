@@ -188,6 +188,68 @@ def test_mpesa_batch_scoped_read_only(monkeypatch):
         with Session(engine) as db:
             mandate = db.get(Mandate, items[0]["mandate_id"]); mandate.status = "cancelled"; db.commit()
         assert client.post(url,json=data,headers=headers[0]).json()["items"][0]["outcome"] == "mandate_unavailable"
+        # Register a genuinely local authorization fixture through the scoped API.
+        with Session(engine) as db:
+            customer = register_customer(db, merchant_id=company_id, application_id=app_id,
+                key="customer-local-fixture", external_reference="local-fixture")
+            customer_id = customer.id
+            db.commit()
+        loan = str(uuid4())
+        statement = {"customer_id": customer_id, "loan_reference": loan,
+            "installment_reference": str(uuid4()), "version": 1,
+            "as_of": today.isoformat(), "due_on": today.isoformat(),
+            "outstanding_minor": 75000, "installment_remaining_minor": 50000,
+            "currency": "LSL", "confirm_synthetic_only": True}
+        created = client.post(root+"/lender-snapshots", headers=headers[0], json=statement)
+        assert created.status_code == 200, created.text
+        fixture_url = root+"/mpesa-mandate-fixtures"
+        terms = {"loan_reference": loan, "expected_snapshot_version": 1,
+            "expected_snapshot_fingerprint": created.json()["fingerprint"],
+            "maximum_minor": 50000, "total_limit_minor": 75000, "partial_amount_allowed": True,
+            "frequency": "once", "starts_on": today.isoformat(), "expires_on": today.isoformat(),
+            "confirm_synthetic_only": True}
+        assert client.post(fixture_url, headers=headers[2], json=terms).status_code == 403
+        assert client.post(fixture_url, headers=headers[1], json=terms).status_code == 409
+        assert client.post(fixture_url, headers=headers[0], json={**terms, "maximum_minor": 80000}).status_code == 422
+        registered = client.post(fixture_url, headers=headers[0], json=terms)
+        assert registered.status_code == 200, registered.text
+        fixture = registered.json()
+        assert fixture["status"] == "offline_fixture" and fixture["execution_authorized"] is False
+        assert client.post(fixture_url, headers=headers[0], json=terms).json() == fixture
+        assert client.post(fixture_url, headers=headers[0], json={**terms, "maximum_minor": 40000}).status_code == 409
+        assert client.get(fixture_url, headers=headers[0]).json()["items"] == [fixture]
+        assert client.get(fixture_url, headers=headers[1]).json()["items"] == []
+        from services.mandates import is_rehearsal_mandate, _assert_provider_mandate
+        from fastapi import HTTPException
+        from pydantic import ValidationError
+        from database.schemas.mandates import MandateCreate
+        import pytest
+        with Session(engine) as db:
+            row = db.get(Mandate, fixture["mandate_id"])
+            assert row.provider_mandate_id is None and row.msisdn_token is None
+            assert is_rehearsal_mandate(row)
+            with pytest.raises(HTTPException) as error:
+                _assert_provider_mandate(row)
+            assert error.value.status_code == 409
+        with pytest.raises(ValidationError):
+            MandateCreate(customer_phone="26650000000", reference="fixture",
+                          metadata={"synthetic_loan_collection": {}})
+        local_batch = {"items": [{"loan_reference": loan, "mandate_id": fixture["mandate_id"],
+            "expected_snapshot_version": 1, "expected_snapshot_fingerprint": created.json()["fingerprint"],
+            "requested_minor": 50000}], "confirm_synthetic_only": True}
+        assert client.post(url, headers=headers[0], json=local_batch).json()["planned_total_minor"] == 50000
+        assert client.get(schedule_url, headers=headers[0]).json()["due_today_count"] == 1
+        revoke_url = fixture_url+"/"+fixture["mandate_id"]+"/revoke"
+        assert client.post(revoke_url, headers=headers[1]).status_code == 404
+        revoked = client.post(revoke_url, headers=headers[0]).json()
+        assert revoked["status"] == "offline_revoked"
+        assert client.post(revoke_url, headers=headers[0]).json() == revoked
+        assert client.post(fixture_url, headers=headers[0], json=terms).json() == revoked
+        assert client.post(url, headers=headers[0], json=local_batch).json()["items"][0]["outcome"] == "mandate_unavailable"
+        with Session(engine) as db:
+            assert db.scalar(select(func.count()).select_from(MandateCharge)) == 1
+            for model in (PaymentIntent, ProviderTransaction, JournalEntry):
+                assert db.scalar(select(func.count()).select_from(model)) == 0
         with Session(engine) as db:
             profile = db.get(ProviderConfiguration, profile_id); profile.enabled = False; db.commit()
         assert client.post(url,json=data,headers=headers[0]).status_code == 409

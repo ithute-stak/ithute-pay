@@ -91,3 +91,57 @@ test("viewer cannot edit alert settings or request retries", async ({ page }) =>
   await expect(page.getByText("Request one retry")).toHaveCount(0);
   await expect(page.getByText("Push delivery monitoring")).toBeVisible();
 });
+
+test("M-PESA company schedule monitor isolates application scope and remains read-only", async ({page}) => {
+  const calls:string[]=[];
+  const first="00000000-0000-4000-8000-000000000001";
+  const second="00000000-0000-4000-8000-000000000002";
+  const loan="00000000-0000-4000-8000-000000000003";
+  const cursor="00000000-0000-4000-8000-000000000004";
+  const reportFlags={scheduled_job_created:false,provider_certified:false,mandate_verified:false,
+    balance_verified:false,retry_authorized:false,idempotency_reserved:false,dispatch_enabled:false,
+    posting_enabled:false,execution_authorized:false};
+  await mockPortal(page);
+  await page.route("**/api/v1/tenant-portal/merchants/*/applications", route=>route.fulfill({json:[
+      {id:"a1",name:"Active test",environment:"test",status:"active"},
+      {id:"a2",name:"Production",environment:"live",status:"active"},
+      {id:"a3",name:"Inactive test",environment:"test",status:"inactive"}]}));
+  await page.route(/\/api\/v1\/tenant-portal\/merchants\/[^/]+\/applications\/[^/]+\/mpesa\/collection-schedule\?/,async route=>{
+    const url=new URL(route.request().url());
+    const path=url.pathname;
+    if(path.endsWith("/mpesa/collection-schedule")){
+      calls.push(route.request().method()+" "+path+"?"+url.searchParams.toString());
+      const horizon=Number(url.searchParams.get("horizon_days"));
+      const next=url.searchParams.has("after");
+      const items=next?[]:[
+        {mandate_id:first,loan_reference:loan,due_on:"2026-12-08",scheduled_on:"2026-12-08",
+          estimated_minor:40000,outcome:"due_today",next_action:"refresh_and_preview_on_due_date",retry_authorized:false},
+        {mandate_id:second,due_on:"2026-12-08",scheduled_on:null,estimated_minor:0,
+          outcome:"reconcile_original",next_action:"manual_reconciliation",retry_authorized:false}];
+      return route.fulfill({json:{source:"offline_company_collection_schedule",as_of:"2026-12-08",currency:"LSL",
+        horizon_days:horizon,scanned_count:items.length,next_cursor:next?null:cursor,items,
+        due_today_count:next?0:1,future_count:0,manual_reconciliation_count:next?0:1,...reportFlags}});
+    }
+    return route.fallback();
+  });
+  await page.goto("/business");
+  const select=page.getByLabel("Collection test application");
+  await expect(select.locator("option")).toHaveText(["Select active test application","Active test"]);
+  await select.selectOption("a1");
+  const monitor=page.getByRole("region",{name:"M-PESA collection monitor",exact:true});
+  await expect(monitor.getByText("Live execution disabled",{exact:true})).toBeVisible();
+  await expect(monitor.getByText(loan,{exact:true})).toBeVisible();
+  await monitor.getByRole("button",{name:"Review needed",exact:true}).click();
+  await expect(monitor.getByText("Previous charge — reconcile first",{exact:true})).toBeVisible();
+  await expect(monitor.getByText(loan,{exact:true})).toHaveCount(0);
+  await expect(monitor.getByText("Reconcile manually; do not retry",{exact:true})).toBeVisible();
+  await monitor.getByRole("button",{name:"Next page",exact:true}).click();
+  await expect(monitor.getByText("No collections in this view.",{exact:true})).toBeVisible();
+  await monitor.getByRole("button",{name:"First page",exact:true}).click();
+  await expect(monitor.getByText(loan,{exact:true})).toBeVisible();
+  await monitor.getByLabel("Collection horizon").selectOption("14");
+  await expect.poll(()=>calls.some(c=>c.includes("horizon_days=14"))).toBe(true);
+  await page.getByLabel("Your approved business").selectOption("tenant-b");
+  await expect(monitor).toHaveCount(0);
+  expect(calls.every(c=>c.startsWith("GET /api/v1/tenant-portal/merchants/tenant-a/applications/a1/mpesa/collection-schedule"))).toBe(true);
+});

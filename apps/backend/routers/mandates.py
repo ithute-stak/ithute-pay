@@ -11,7 +11,7 @@ from database.schemas.mandates import MandateChargeCreate, MandateChargeOut, Man
 from integrations.mpesa.contracts import require_provider_capability
 from integrations.registry import get_provider
 from services.idempotency import get_existing, save_record
-from services.mandates import cancel_mandate, charge_mandate, create_provider_mandate, refresh_mandate
+from services.mandates import cancel_mandate, charge_mandate, create_provider_mandate, refresh_mandate, is_rehearsal_mandate
 from utils.helpers import json_hash, public_id
 
 router = APIRouter(prefix="/mandates", tags=["Direct Debit Mandates"])
@@ -19,7 +19,7 @@ router = APIRouter(prefix="/mandates", tags=["Direct Debit Mandates"])
 
 def owned(db: Session, public_id_value: str, ctx: MerchantContext) -> Mandate:
     row = db.scalar(select(Mandate).where(Mandate.public_id == public_id_value, Mandate.application_id == ctx.application.id))
-    if not row: raise HTTPException(status_code=404, detail="Mandate not found")
+    if not row or is_rehearsal_mandate(row): raise HTTPException(status_code=404, detail="Mandate not found")
     return row
 
 
@@ -33,7 +33,11 @@ async def create_mandate(payload: MandateCreate, db: Session = Depends(get_db), 
                          key: str = Depends(idempotency_key)):
     h = json_hash(payload.model_dump())
     existing = get_existing(db, application_id=ctx.application.id, key=key, operation="mandate.create", request_hash=h)
-    if existing and existing.resource_id: return db.get(Mandate, existing.resource_id)
+    if existing and existing.resource_id:
+        row = db.get(Mandate, existing.resource_id)
+        if row is None or is_rehearsal_mandate(row):
+            raise HTTPException(404, "Mandate not found")
+        return row
     _preflight_direct_debit(db, ctx, payload.provider)
     row = Mandate(public_id=public_id("mand"), application_id=ctx.application.id, merchant_id=ctx.merchant.id,
                   provider=payload.provider, customer_phone=payload.customer_phone,
@@ -51,7 +55,10 @@ async def create_mandate(payload: MandateCreate, db: Session = Depends(get_db), 
 
 @router.get("", response_model=list[MandateOut])
 def list_mandates(db: Session = Depends(get_db), ctx: MerchantContext = Depends(merchant_context), limit: int = 50):
-    return db.scalars(select(Mandate).where(Mandate.application_id == ctx.application.id)
+    return db.scalars(select(Mandate).where(Mandate.application_id == ctx.application.id,
+                      Mandate.status.not_in(("offline_fixture", "offline_revoked")),
+                      ~Mandate.public_id.startswith("mpesa_fixture_"),
+                      Mandate.metadata_json["synthetic_loan_collection"].as_string().is_(None))
                       .order_by(Mandate.created_at.desc()).limit(min(limit, 200))).all()
 
 
