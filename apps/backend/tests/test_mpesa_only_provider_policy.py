@@ -64,18 +64,13 @@ def test_development_registry_preserves_simulator(monkeypatch):
     assert isinstance(registry.get_provider("mpesa"), registry.SimulatorProvider)
 
 
-def test_production_shortcode_rejects_simulator(monkeypatch):
+def test_shortcode_without_application_is_rejected():
     from types import SimpleNamespace
     from services import tenant_routing
-    monkeypatch.setattr(tenant_routing.settings, "ENVIRONMENT", "production")
-    monkeypatch.setattr(
-        tenant_routing, "active_gateway_provider_configuration",
-        lambda *args: SimpleNamespace(enabled=True, mode="simulator"),
-    )
     resource = SimpleNamespace(provider="mpesa", metadata_json={"business_shortcode": "123456"})
     with pytest.raises(HTTPException) as exc:
         tenant_routing.provider_for_resource(object(), resource)
-    assert exc.value.status_code == 503
+    assert exc.value.status_code == 409
 
 
 def test_explicit_test_application_can_simulate(monkeypatch):
@@ -85,7 +80,7 @@ def test_explicit_test_application_can_simulate(monkeypatch):
     monkeypatch.setattr(
         registry, "_application_provider_config",
         lambda *args, **kwargs: (
-            SimpleNamespace(environment="test"), SimpleNamespace(mode="simulator"),
+            SimpleNamespace(environment="test"), SimpleNamespace(mode="simulator", enabled=True, environment="sandbox"),
         ),
     )
     assert isinstance(
