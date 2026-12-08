@@ -1,9 +1,8 @@
 # IthutePay direct M-PESA reliability plan
 
 ## Goal
-Keep the existing direct Vodacom M-PESA Lesotho adapter as a first-class rail.
-Golink remains an independent, optional provider adapter. Never replace the
-direct M-PESA connection with Golink.
+Keep the direct Vodacom M-PESA Lesotho integration as the sole mobile-money rail.
+Each company must have its own provider-issued shortcode, credentials and environment. Ithute's master merchant remains a distinct merchant and may communicate with companies through separately approved B2B operations.
 
 ## Safety invariant
 An outbound money-moving request can time out **after** Vodacom has executed
