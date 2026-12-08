@@ -376,6 +376,107 @@ function CommissionPanel({ merchantId, applicationId }: { merchantId: string; ap
   </CardContent></Card>;
 }
 
+
+type B2CPreview = {
+  sender_shortcode: string | null; sender_credential_scope: string;
+  principal_minor: number; planned_borrower_amount_minor: number;
+  estimated_commission_minor: number | null; agreement_version: number | null;
+  configuration_checks_passed: boolean; configuration_blockers: string[];
+};
+type B2CPlan = {
+  id: string; source_reference: string; beneficiary_reference: string; sender_shortcode: string;
+  amount_minor: number; status: string; requested_by: string; request_snapshot: B2CPreview;
+};
+function DirectDisbursementPanel({merchantId, applicationId}: {merchantId: string; applicationId: string}) {
+  const path = `/admin/merchant-network/tenants/${merchantId}/mpesa-profiles/${applicationId}/disbursement-`;
+  const {data: user} = useMeQuery();
+  const [amount, setAmount] = useState("");
+  const [source, setSource] = useState("");
+  const [beneficiary, setBeneficiary] = useState("");
+  const [preview, setPreview] = useState<B2CPreview | null>(null);
+  const [records, setRecords] = useState<B2CPlan[]>([]);
+  const [key, setKey] = useState("");
+  const [reviewId, setReviewId] = useState("");
+  const [evidence, setEvidence] = useState("");
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    request<B2CPlan[]>(path+"plans", {signal:controller.signal}).then(data => {
+      if (!controller.signal.aborted) setRecords(data);
+    }).catch(err => {if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Unable to load plans");});
+    return () => controller.abort();
+  }, [path]);
+  function invalidate() { setPreview(null); setKey(""); setMessage(""); }
+  async function submit(save: boolean) {
+    if (busy) return;
+    const match = /^(\d{1,10})(?:\.(\d{1,2}))?$/.exec(amount.trim());
+    const minor = match ? Number(match[1])*100 + Number((match[2] || "").padEnd(2,"0")) : 0;
+    const validReference = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,99}$/;
+    if (minor < 1 || minor > 100_000_000_000 || !validReference.test(source.trim()) || !validReference.test(beneficiary.trim())) {
+      setError("Enter an LSL amount and valid opaque disbursement and beneficiary references."); return;
+    }
+    setBusy(true); setError(""); setMessage("");
+    const payload = {amount_minor:minor, source_reference:source.trim(), beneficiary_reference:beneficiary.trim()};
+    try {
+      if (save) {
+        const retry = key || crypto.randomUUID(); setKey(retry);
+        const row = await request<B2CPlan>(path+"plans", {method:"POST",body:JSON.stringify({...payload,idempotency_key:retry})});
+        setRecords(prev => [row,...prev.filter(r => r.id !== row.id)].slice(0,100));
+        setMessage("Plan recorded for independent review. No payout was created.");
+        setPreview(null); setKey(""); setSource(""); setBeneficiary(""); setAmount("");
+      } else {
+        setPreview(null);
+        setPreview(await request<B2CPreview>(path+"preview", {method:"POST",body:JSON.stringify(payload)}));
+      }
+    } catch(err) {setError(err instanceof Error ? err.message : "Unable to process plan");}
+    finally {setBusy(false);}
+  }
+  async function review(approve: boolean) {
+    if (busy || !reviewId || !evidence.trim()) return;
+    setBusy(true); setError(""); setMessage("");
+    try {
+      const row = await request<B2CPlan>(path+"plans/"+reviewId+"/review", {method:"POST",body:JSON.stringify({approve,evidence_reference:evidence.trim()})});
+      setRecords(prev => prev.map(r => r.id === row.id ? row : r));
+      setReviewId(""); setEvidence("");
+      setMessage(approve ? "Plan approved only; funding and borrower verification still required." : "Plan rejected; reference remains reserved.");
+    } catch(err) {setError(err instanceof Error ? err.message : "Unable to review plan");}
+    finally {setBusy(false);}
+  }
+  return <Card><CardHeader><CardTitle>Direct B2C loan disbursement plans</CardTitle></CardHeader><CardContent className="space-y-4">
+    <p className="text-sm text-muted-foreground">Company wallet to borrower, using company credentials. Planning only: no wallet check, beneficiary verification, provider requests, journal posting or transfer.</p>
+    {error && <p role="alert" className="text-sm text-red-700">{error}</p>}{message && <p role="status" className="text-sm">{message}</p>}
+    <form className="space-y-3" onSubmit={e => {e.preventDefault(); void submit(false);}}>
+      <fieldset disabled={busy} className="space-y-3">
+        <label className="block text-sm">Unique loan disbursement reference<Input required maxLength={100} value={source} onChange={e => {setSource(e.target.value); invalidate();}}/></label>
+        <label className="block text-sm">Opaque beneficiary reference (not a phone number or name)<Input required maxLength={100} value={beneficiary} onChange={e => {setBeneficiary(e.target.value); invalidate();}}/></label>
+        <label className="block text-sm">Loan principal (LSL)<Input required inputMode="decimal" value={amount} onChange={e => {setAmount(e.target.value); invalidate();}}/></label>
+        <Button type="submit" variant="secondary" disabled={busy}>Preview company disbursement</Button>
+      </fieldset>
+    </form>
+    {preview && <div className="space-y-2 rounded-xl border p-3 text-sm">
+      <p>Company funding shortcode: {preview.sender_shortcode || "Not configured"}</p>
+      <p>Proposed borrower principal: <strong>{commissionMoney(preview.planned_borrower_amount_minor)}</strong></p>
+      <p>Separate estimated Ithute commission: {commissionMoney(preview.estimated_commission_minor)} (agreement version {preview.agreement_version ?? "unavailable"})</p>
+      <p>Provider charges and available wallet funds unknown. No principal passes through Ithute.</p>
+      <p>{preview.configuration_checks_passed ? "Local configuration checks passed." : "Configuration checks outstanding:"}</p>
+      {preview.configuration_blockers.map(b => <p key={b} className="text-xs">{b.replaceAll("_"," ")}</p>)}
+      {preview.configuration_checks_passed && <Button type="button" disabled={busy} onClick={() => void submit(true)}>Record non-executing plan</Button>}
+    </div>}
+    <h3 className="font-medium">Disbursement register</h3>
+    <div className="overflow-x-auto"><table className="w-full text-sm text-left"><thead><tr><th>Reference</th><th>Principal</th><th>Commission estimate</th><th>Status</th><th>Review</th></tr></thead><tbody>
+      {records.map(row => <tr key={row.id} className="border-t"><td className="py-2 pr-2">{row.source_reference}</td><td>{commissionMoney(row.amount_minor)}</td><td>{commissionMoney(row.request_snapshot.estimated_commission_minor)}</td><td>{row.status.replaceAll("_"," ")}</td><td>{row.status==="pending_review" && <Button variant="secondary" size="sm" type="button" disabled={busy || user?.id===row.requested_by} onClick={() => {setReviewId(row.id);setEvidence("");}}>{user?.id===row.requested_by ? "Independent reviewer needed" : "Review plan"}</Button>}</td></tr>)}
+      {!records.length && <tr><td colSpan={5} className="py-3 text-muted-foreground">No disbursement plans recorded.</td></tr>}
+    </tbody></table></div>
+    {reviewId && <div className="rounded-xl border p-3 space-y-2">
+      <p className="text-sm">Review the selected plan only. Financial execution remains disabled.</p>
+      <label className="block text-sm">Review evidence reference<Input disabled={busy} maxLength={100} value={evidence} onChange={e => setEvidence(e.target.value)}/></label>
+      <div className="flex flex-wrap gap-2"><Button disabled={busy || !evidence.trim()} onClick={() => void review(true)}>Approve plan only</Button><Button variant="secondary" disabled={busy || !evidence.trim()} onClick={() => void review(false)}>Reject</Button><Button variant="secondary" disabled={busy} onClick={() => setReviewId("")}>Cancel</Button></div>
+    </div>}
+  </CardContent></Card>;
+}
+
 export default function CompanyMpesaProfilesPage() {
   const { data: user, isLoading: userLoading } = useMeQuery();
   const allowed = user?.role === "platform_super_admin" || user?.role === "platform_admin";
@@ -419,6 +520,6 @@ export default function CompanyMpesaProfilesPage() {
         {merchantId && !apps.length && !applications.isFetching && <p className="text-sm text-muted-foreground">No active application for this environment. Create the corresponding company application first.</p>}
       </CardContent>
     </Card>
-    {merchantId && apps.some(app => app.id === applicationId) && <><ProfileEditor key={merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><DirectB2BPreview key={"b2b:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><CommissionPanel key={"commission:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/></>}
+    {merchantId && apps.some(app => app.id === applicationId) && <><ProfileEditor key={merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><DirectB2BPreview key={"b2b:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><CommissionPanel key={"commission:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><DirectDisbursementPanel key={"disbursement:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/></>}
   </div>;
 }
