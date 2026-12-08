@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { Building2, RefreshCw, ShieldCheck, ShieldAlert } from "lucide-react";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { Button } from "@/components/ui/button";
@@ -147,7 +148,7 @@ export default function MerchantNetworkPage() {
   }
 
   return <div className="paybridge-page space-y-5">
-    <PageHeader title="Master & tenant merchants" description="Control Ithute merchant onboarding, shortcode approvals and negotiated inbound/outbound fees. Master-held customer funds remain disabled." actions={<Button variant="secondary" onClick={() => void reload().catch((err: Error) => setError(err.message))}><RefreshCw className="h-4 w-4"/>Refresh</Button>}/>
+    <PageHeader title="Master & tenant merchants" description="Control Ithute merchant onboarding, shortcode approvals and negotiated inbound/outbound fees. Master-held customer funds remain disabled." actions={<div className="flex flex-wrap gap-2"><Button asChild><Link href="/dashboard/merchant-network/mpesa">Company M-PESA profiles</Link></Button><Button variant="secondary" onClick={() => void reload().catch((err: Error) => setError(err.message))}><RefreshCw className="h-4 w-4"/>Refresh</Button></div>}/>
     <div role="status" aria-live="polite" className="space-y-2">
       {error && <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div>}
       {message && <div className="rounded-xl border border-green-200 bg-green-50 p-3 text-sm text-green-800">{message}</div>}
