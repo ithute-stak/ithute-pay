@@ -83,6 +83,9 @@ jobs:
             tests/test_retired_callback_routes.py \
             tests/test_golink_retirement_audit.py \
             tests/test_mpesa_hardening.py \
+            tests/test_mpesa_only_provider_policy.py \
+            tests/test_loanhub_tenant_shortcode_routing.py \
+            tests/test_mpesa_independent_merchant_routing.py \
             tests/test_mpesa_response_classification.py \
             tests/test_mpesa_callback_security.py \
             tests/test_callback_concurrency_contract.py
