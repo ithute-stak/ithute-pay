@@ -143,6 +143,90 @@ const BLOCKERS: Record<string, string> = {
   sender_b2b_product_not_approved: "Sender's B2B product is not approved",
 };
 
+
+type B2BRecord = {
+  id: string; source_reference: string; direction: string; purpose: string; amount_minor: number;
+  sender_shortcode: string; recipient_shortcode: string; status: "pending_review" | "approved_plan" | "rejected";
+  requested_by: string; reviewed_by: string | null; review_reference: string | null;
+};
+type B2BProposal = { purpose: string; direction: string; amount_minor: number };
+
+function DirectB2BRecords({ merchantId, applicationId, proposal }: { merchantId: string; applicationId: string; proposal: B2BProposal | null }) {
+  const path = `/admin/merchant-network/tenants/${merchantId}/mpesa-profiles/${applicationId}/b2b-requests`;
+  const { data: user } = useMeQuery();
+  const [records, setRecords] = useState<B2BRecord[]>([]);
+  const [source, setSource] = useState("");
+  const [retryKey, setRetryKey] = useState("");
+  const [reviewId, setReviewId] = useState("");
+  const [evidence, setEvidence] = useState("");
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const proposalKey = proposal ? JSON.stringify(proposal) : "";
+  useEffect(() => { setSource(""); setRetryKey(""); }, [proposalKey]);
+  useEffect(() => {
+    const controller = new AbortController();
+    request<B2BRecord[]>(path, { signal: controller.signal }).then(data => {
+      if (!controller.signal.aborted) setRecords(data);
+    }).catch(err => { if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Unable to load requests"); });
+    return () => controller.abort();
+  }, [path]);
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    if (!proposal || busy) return;
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,99}$/.test(source.trim())) { setError("Enter a valid commission statement or funding authorization reference."); return; }
+    const key = retryKey || crypto.randomUUID();
+    setRetryKey(key); setBusy(true); setError(""); setMessage("");
+    try {
+      const saved = await request<B2BRecord>(path, { method: "POST", body: JSON.stringify({
+        ...proposal, source_reference: source.trim(), idempotency_key: key,
+      }) });
+      setRecords(prev => [saved, ...prev.filter(r => r.id !== saved.id)].slice(0, 100));
+      setSource(""); setRetryKey(""); setMessage("B2B request recorded for independent review. No funds moved.");
+    } catch (err) { setError(err instanceof Error ? err.message : "Unable to record request"); }
+    finally { setBusy(false); }
+  }
+  async function review(approve: boolean) {
+    if (!reviewId || !evidence || busy) return;
+    setBusy(true); setError(""); setMessage("");
+    try {
+      const saved = await request<B2BRecord>(path + "/" + reviewId + "/review", {
+        method: "POST", body: JSON.stringify({ approve, evidence_reference: evidence.trim() }),
+      });
+      setRecords(prev => prev.map(r => r.id === saved.id ? saved : r));
+      setReviewId(""); setEvidence("");
+      setMessage(approve ? "Plan independently approved. Financial execution remains disabled." : "Request rejected; the reference remains reserved.");
+    } catch (err) { setError(err instanceof Error ? err.message : "Unable to review request"); }
+    finally { setBusy(false); }
+  }
+  return <div className="space-y-4 border-t pt-4">
+    <h3 className="font-semibold">B2B request register</h3>
+    <p className="text-sm text-muted-foreground">Record the proposed commission or funding request and its business reference for an independent administrator to review. This register does not verify commission owed, reserve funds or authorize payments.</p>
+    {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+    {message && <p role="status" className="text-sm text-green-700">{message}</p>}
+    {proposal ? <form onSubmit={save} className="space-y-2">
+      <label className="block text-sm font-medium">Commission statement / funding authorization reference<Input required maxLength={100} value={source} disabled={busy} onChange={e => { setSource(e.target.value); setRetryKey(""); }}/></label>
+      <Button disabled={busy || !source.trim()}>Record request for review</Button>
+    </form> : <p className="text-sm text-muted-foreground">Preview a route with two distinct configured shortcodes to record a request.</p>}
+    <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-left"><th className="p-2">Business reference</th><th className="p-2">Purpose / route</th><th className="p-2">Amount</th><th className="p-2">Status</th><th className="p-2">Review</th></tr></thead><tbody>
+      {records.map(row => <tr key={row.id} className="border-b">
+        <td className="p-2 font-medium">{row.source_reference}</td><td className="p-2">{row.purpose.replaceAll("_", " ")}<p className="text-xs text-muted-foreground">{row.sender_shortcode} → {row.recipient_shortcode}</p></td>
+        <td className="p-2 tabular-nums">M{(row.amount_minor / 100).toFixed(2)}</td><td className="p-2 capitalize">{row.status.replaceAll("_", " ")}</td>
+        <td className="p-2">{row.status === "pending_review" && <Button type="button" size="sm" variant="secondary" disabled={busy || user?.id === row.requested_by} onClick={() => { setReviewId(row.id); setEvidence(""); }}>{user?.id === row.requested_by ? "Independent reviewer needed" : "Review plan"}</Button>}</td>
+      </tr>)}
+      {!records.length && <tr><td colSpan={5} className="p-3 text-muted-foreground">No B2B requests recorded for this application.</td></tr>}
+    </tbody></table></div>
+    {reviewId && <div className="space-y-3 rounded-xl border p-3">
+      <label className="block text-sm font-medium">Review evidence reference<Input maxLength={100} disabled={busy} value={evidence} onChange={e => setEvidence(e.target.value)}/></label>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" disabled={busy || !evidence.trim()} onClick={() => void review(true)}>Approve plan only</Button>
+        <Button type="button" variant="secondary" disabled={busy || !evidence.trim()} onClick={() => void review(false)}>Reject request</Button>
+        <Button type="button" variant="secondary" disabled={busy} onClick={() => { setReviewId(""); setEvidence(""); }}>Cancel review</Button>
+      </div>
+    </div>}
+  </div>;
+}
+
 function DirectB2BPreview({ merchantId, applicationId }: { merchantId: string; applicationId: string }) {
   const [purpose, setPurpose] = useState<"commission_payment" | "funding_transfer">("commission_payment");
   const [direction, setDirection] = useState<"company_to_master" | "master_to_company">("company_to_master");
@@ -196,6 +280,9 @@ function DirectB2BPreview({ merchantId, applicationId }: { merchantId: string; a
         {result.configuration_blockers.length > 0 && <ul className="list-disc space-y-1 pl-5 text-sm">{result.configuration_blockers.map(blocker => <li key={blocker}>{BLOCKERS[blocker] ?? blocker}</li>)}</ul>}
         <p className="rounded-lg border border-amber-300 p-3 text-sm">Financial execution disabled. {result.dispatch_blocker}. Proposed amount is not evidence of a verified payable or available funds.</p>
       </div>}
+      <DirectB2BRecords merchantId={merchantId} applicationId={applicationId}
+        proposal={result?.sender.shortcode && result.recipient.shortcode && result.sender.shortcode !== result.recipient.shortcode
+          ? { purpose, direction, amount_minor: result.proposed_amount_minor } : null}/>
     </CardContent>
   </Card>;
 }

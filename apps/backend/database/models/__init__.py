@@ -28,6 +28,7 @@ from database.models.gateway import (
 )
 from database.models.loanhub_funding import LoanHubFundingProviderConfiguration
 from database.models.mandate import Mandate, MandateCharge
+from database.models.mpesa_direct_b2b import MpesaDirectB2BRequest
 from database.models.mpesa_pass_through import MpesaPassThroughTransaction
 from database.models.mpesa_pass_through_outbox import MpesaPassThroughOperationIntent
 from database.models.mpesa_pass_through_notification import MpesaPassThroughNotificationDraft
@@ -86,6 +87,7 @@ __all__ = [
     'SettlementInstruction', 'ProviderCallbackLog', 'LoanHubFundingProviderConfiguration',
     'ConnectorConfiguration', 'MerchantComplianceProfile', 'ReconciliationRun',
     'RiskDecision', 'RiskRule', 'SettlementBatch',
+    'MpesaDirectB2BRequest',
     'PlatformMerchantSettings', 'TenantMerchantContract', 'TenantProviderAccount',
     'MerchantCommercialAgreement', 'TenantUserMembership',
     'TenantReconciliationException', 'TenantReconciliationExceptionEvent',

@@ -88,6 +88,7 @@ jobs:
             tests/test_mpesa_independent_merchant_routing.py \
             tests/test_mpesa_company_profile_drafts.py \
             tests/test_mpesa_direct_b2b_preview.py \
+            tests/test_mpesa_direct_b2b_requests.py \
             tests/test_mpesa_response_classification.py \
             tests/test_mpesa_callback_security.py \
             tests/test_callback_concurrency_contract.py
