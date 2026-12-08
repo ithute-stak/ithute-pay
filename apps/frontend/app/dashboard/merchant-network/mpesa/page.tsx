@@ -1,0 +1,160 @@
+"use client";
+
+import Link from "next/link";
+import { FormEvent, useEffect, useState } from "react";
+import { PageHeader } from "@/components/dashboard/page-header";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { useAdminApplicationsQuery, useAdminMerchantsQuery, useMeQuery } from "@/store/gateway-api";
+
+type Tenant = { tenant_merchant_id: string; custody_mode: string; status: string };
+type Profile = {
+  merchant_id: string; application_id: string; environment: "sandbox" | "production";
+  shortcode: string | null; origin: string | null; market: string; country: string; currency: string;
+  has_api_key: boolean; has_public_key: boolean; requested_capabilities: string[];
+  status: "draft" | "existing_profile" | "not_configured"; editable: boolean; live_execution_authorized: false;
+};
+
+const PRODUCTS = [
+  ["collection", "C2B collections"], ["payout", "B2C disbursements"],
+  ["transfer", "B2B merchant transfers"], ["direct_debit", "Authorized direct debit"],
+  ["authorization", "Two-stage C2B"], ["query", "Transaction status query"], ["reversal", "Reversals / refunds"],
+] as const;
+const API = process.env.NEXT_PUBLIC_API_BASE ?? "/api/v1";
+const selectClass = "mt-1 h-11 w-full rounded-xl border border-border bg-background px-3 text-sm";
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const csrf = document.cookie.split(";").map(s => s.trim()).find(s => s.startsWith("ipb_csrf="));
+  const response = await fetch(API + path, {
+    ...init, credentials: "include", cache: "no-store",
+    headers: { "Content-Type": "application/json", ...(csrf ? { "X-CSRF-Token": decodeURIComponent(csrf.slice("ipb_csrf=".length)) } : {}) },
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Configuration request failed");
+  return data as T;
+}
+
+function ProfileEditor({ merchantId, applicationId }: { merchantId: string; applicationId: string }) {
+  const path = `/admin/merchant-network/tenants/${merchantId}/mpesa-profiles/${applicationId}`;
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [shortcode, setShortcode] = useState("");
+  const [origin, setOrigin] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [publicKey, setPublicKey] = useState("");
+  const [products, setProducts] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    request<Profile>(path, { signal: controller.signal }).then(data => {
+      if (controller.signal.aborted) return;
+      setProfile(data); setShortcode(data.shortcode ?? ""); setOrigin(data.origin ?? "");
+      setProducts(data.requested_capabilities);
+    }).catch(err => { if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Unable to load profile"); });
+    return () => controller.abort();
+  }, [path]);
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    if (!profile?.editable || saving) return;
+    setSaving(true); setError(""); setMessage("");
+    try {
+      const data = await request<Profile>(path, {
+        method: "PUT", body: JSON.stringify({
+          shortcode, origin, ...(apiKey.trim() ? { api_key: apiKey } : {}),
+          ...(publicKey.trim() ? { public_key: publicKey } : {}), requested_capabilities: products,
+        }),
+      });
+      setProfile(data); setShortcode(data.shortcode ?? ""); setOrigin(data.origin ?? "");
+      setProducts(data.requested_capabilities); setApiKey(""); setPublicKey("");
+      setMessage("Company profile draft saved. Financial execution remains disabled.");
+    } catch (err) { setError(err instanceof Error ? err.message : "Unable to save profile"); }
+    finally { setSaving(false); }
+  }
+
+  return <Card>
+    <CardHeader><CardTitle>Independent M-PESA configuration</CardTitle></CardHeader>
+    <CardContent className="space-y-4">
+      {error && <p role="alert" className="rounded-lg border border-red-300 p-3 text-sm text-red-700">{error}</p>}
+      {message && <p role="status" className="rounded-lg border border-green-300 p-3 text-sm text-green-700">{message}</p>}
+      {!profile ? (!error && <p role="status">Loading company profile…</p>) : <>
+        <div className="grid gap-3 md:grid-cols-3">
+          {[
+            ["Provider environment", profile.environment], ["Market / currency", profile.market + " / " + profile.currency],
+            ["Configuration", profile.status.replaceAll("_", " ")],
+          ].map(([label, value]) => <div className="rounded-xl border p-3" key={label}><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 font-semibold capitalize">{value}</p></div>)}
+        </div>
+        {!profile.editable && <p className="rounded-lg border border-amber-300 p-3 text-sm">An existing profile is protected. This draft workflow cannot replace or disable active or legacy configurations.</p>}
+        <form onSubmit={save} className="space-y-4">
+          <fieldset disabled={!profile.editable || saving} className="space-y-4 disabled:opacity-70">
+            <div className="grid gap-3 md:grid-cols-2">
+              <label className="text-sm font-medium">Company business shortcode<Input required pattern="[0-9]{4,12}" inputMode="numeric" maxLength={12} value={shortcode} onChange={e => setShortcode(e.target.value)}/></label>
+              <label className="text-sm font-medium">Registered Origin<Input required maxLength={255} value={origin} onChange={e => setOrigin(e.target.value)}/></label>
+              <label className="text-sm font-medium">Company API key <span className="text-xs text-muted-foreground">({profile.has_api_key ? "stored" : "not set"})</span><Input type="password" autoComplete="new-password" maxLength={4096} placeholder={profile.has_api_key ? "Leave blank to retain" : "Enter company-issued key"} value={apiKey} onChange={e => setApiKey(e.target.value)}/></label>
+              <label className="text-sm font-medium">Company public key <span className="text-xs text-muted-foreground">({profile.has_public_key ? "stored" : "not set"})</span><textarea rows={4} maxLength={16384} autoComplete="off" className="mt-1 w-full rounded-xl border border-border bg-background p-3 text-sm" value={publicKey} placeholder={profile.has_public_key ? "Leave blank to retain" : "Paste company-issued public key"} onChange={e => setPublicKey(e.target.value)}/></label>
+            </div>
+            <p className="text-xs text-muted-foreground">Use only credentials issued to this company and application. Stored keys are never returned to the browser. Changing a shortcode requires both replacement keys if credentials were already saved.</p>
+            <div className="rounded-xl border p-4">
+              <h3 className="font-semibold">Requested M-PESA products</h3>
+              <p className="mt-1 text-xs text-muted-foreground">Requests only — none authorize financial execution.</p>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                {PRODUCTS.map(([key, label]) => <label key={key} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={products.includes(key)} onChange={e => setProducts(prev => e.target.checked ? [...prev, key] : prev.filter(p => p !== key))}/>{label}</label>)}
+              </div>
+            </div>
+            <Button disabled={!profile.editable || saving || !shortcode || !origin}>{saving ? "Saving…" : "Save disabled profile draft"}</Button>
+          </fieldset>
+        </form>
+      </>}
+    </CardContent>
+  </Card>;
+}
+
+export default function CompanyMpesaProfilesPage() {
+  const { data: user, isLoading: userLoading } = useMeQuery();
+  const allowed = user?.role === "platform_super_admin" || user?.role === "platform_admin";
+  const merchants = useAdminMerchantsQuery(undefined, { skip: !allowed });
+  const applications = useAdminApplicationsQuery(undefined, { skip: !allowed });
+  const [tenants, setTenants] = useState<Tenant[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState("");
+  const [merchantId, setMerchantId] = useState("");
+  const [environment, setEnvironment] = useState<"sandbox" | "production">("sandbox");
+  const [applicationId, setApplicationId] = useState("");
+  useEffect(() => {
+    if (!allowed) return;
+    const controller = new AbortController();
+    request<Tenant[]>("/admin/merchant-network/tenants", { signal: controller.signal }).then(data => {
+      if (!controller.signal.aborted) { setTenants(data); setLoaded(true); }
+    }).catch(err => { if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Unable to load companies"); });
+    return () => controller.abort();
+  }, [allowed]);
+  const eligible = tenants.filter(t => t.custody_mode === "own_shortcode" && ["pending", "approved"].includes(t.status));
+  const companies = (merchants.data ?? []).filter(m => eligible.some(t => t.tenant_merchant_id === m.id) && m.status === "active");
+  const apps = (applications.data ?? []).filter(a => a.merchant_id === merchantId && a.environment === (environment === "sandbox" ? "test" : "live") && a.status === "active");
+  if (userLoading) return <p role="status">Loading access…</p>;
+  if (!allowed) return <PageHeader title="Company M-PESA profiles" description="Restricted to platform administrators."/>;
+  return <div className="paybridge-page space-y-5">
+    <PageHeader title="Company M-PESA profiles" description="Separate Vodacom credentials and requested capabilities for each company. Ithute master configuration remains separate." actions={<Button asChild variant="secondary"><Link href="/dashboard/merchant-network">Merchant network</Link></Button>}/>
+    <Card><CardHeader><CardTitle>Select company and environment</CardTitle></CardHeader>
+      <CardContent className="space-y-4">
+        <div className="rounded-xl border border-amber-300 p-3 text-sm">Draft configuration only. No provider calls, payment activation or money movement.</div>
+        {(error || merchants.isError || applications.isError) && <p role="alert" className="text-sm text-red-700">{error || "Unable to load company applications."}</p>}
+        <label className="block text-sm font-medium">Company<select className={selectClass} value={merchantId} onChange={e => { setMerchantId(e.target.value); setApplicationId(""); }}>
+          <option value="">Select an enrolled company</option>{companies.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+        </select></label>
+        {loaded && !companies.length && <p className="text-sm text-muted-foreground">Enroll an own-shortcode company in Merchant network first.</p>}
+        <div aria-label="Provider environment" className="flex flex-wrap gap-2">
+          {(["sandbox", "production"] as const).map(env => <Button key={env} type="button" variant={environment === env ? "default" : "secondary"} aria-pressed={environment === env} onClick={() => { setEnvironment(env); setApplicationId(""); }}>{env === "sandbox" ? "Sandbox" : "Production"}</Button>)}
+        </div>
+        <label className="block text-sm font-medium">Company application<select className={selectClass} value={applicationId} disabled={!merchantId} onChange={e => setApplicationId(e.target.value)}>
+          <option value="">Select application</option>{apps.map(app => <option key={app.id} value={app.id}>{app.name}</option>)}
+        </select></label>
+        {merchantId && !apps.length && !applications.isFetching && <p className="text-sm text-muted-foreground">No active application for this environment. Create the corresponding company application first.</p>}
+      </CardContent>
+    </Card>
+    {merchantId && apps.some(app => app.id === applicationId) && <ProfileEditor key={merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/>}
+  </div>;
+}
