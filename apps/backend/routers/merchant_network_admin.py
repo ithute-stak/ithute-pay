@@ -26,6 +26,7 @@ from integrations.mpesa.contracts import MPESA_CAPABILITY_KEYS
 from services.mpesa_direct_b2b_preview import preview_direct_b2b
 from services.mpesa_direct_commission import commission_quote, reconcile_collections
 from services import mpesa_direct_disbursement as disbursements
+from services.mpesa_company_reconciliation import report as company_reconciliation_report
 from services.mpesa_direct_b2b_requests import create_request, list_requests, review_request, serialize_request
 from services.mpesa_pass_through_lifecycle import TransactionError
 
@@ -630,4 +631,15 @@ def review_company_disbursement(merchant_id: str, application_id: str, plan_id: 
         return disbursements.serialize(row)
     except TransactionError as exc:
         db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@router.get("/tenants/{merchant_id}/mpesa-profiles/{application_id}/reconciliation-monitor")
+def company_reconciliation_monitor(merchant_id: str, application_id: str, start_date: date, end_date: date,
+                                   db: Session = Depends(get_db), _: User = Depends(_network_admin)):
+    _company_application(db, merchant_id, application_id)
+    try:
+        return company_reconciliation_report(db, merchant_id=merchant_id, application_id=application_id,
+                                             start_date=start_date, end_date=end_date)
+    except TransactionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
