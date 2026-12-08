@@ -12,6 +12,7 @@ from core.access_control import MerchantContext, merchant_context, idempotency_k
 from database.models import CollectionDraft
 from database.schemas.collections import CollectionRequest, LoanRepaymentPreview, LenderSnapshotInput
 from database.session import get_db
+from services.mpesa_loan_collection_preview import BatchPreview, preview_batch
 from services.collection_drafts import create_collection_draft, cancel_collection_draft, collection_payload, _scope
 
 
@@ -123,6 +124,16 @@ def record_lender_snapshot(data: LenderSnapshotInput, db: Session=Depends(get_db
     except ValueError:
         db.rollback()
         raise HTTPException(409,"Lender snapshot unavailable or conflicting") from None
+
+
+@router.post("/mpesa-batch-preview")
+def mpesa_batch_preview(data: BatchPreview, db: Session=Depends(get_db),
+                        ctx: MerchantContext=Depends(collection_context)):
+    try:
+        return preview_batch(db, merchant_id=ctx.merchant.id, application_id=ctx.application.id,
+                             data=data, today=_business_date())
+    except ValueError:
+        raise HTTPException(409, "M-PESA batch preview unavailable or conflicting") from None
 
 
 @router.get("/lender-snapshots/{loan_reference}")
