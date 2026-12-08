@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
+from database.models.collection import LenderRepaymentSnapshot, LoanRepaymentHold
 
 from database.models import Application, Mandate, MandateCharge, PaymentCustomer
 from database.schemas.collections import LoanRepaymentPreview
@@ -41,7 +42,8 @@ class BatchPreview(BaseModel):
 
 def _fixture_terms(mandate, snapshot, profile, shortcode, today):
     """Accept only explicitly bound synthetic fixture terms, never ordinary mandates."""
-    fixture = (mandate.metadata_json or {}).get("synthetic_loan_collection")
+    metadata = mandate.metadata_json
+    fixture = metadata.get("synthetic_loan_collection") if isinstance(metadata, dict) else None
     if not isinstance(fixture, dict) or fixture.get("synthetic_only") is not True:
         return None
     expected = dict(customer_id=snapshot["customer_id"], loan_reference=snapshot["loan_reference"],
@@ -75,10 +77,7 @@ def _fixture_terms(mandate, snapshot, profile, shortcode, today):
     return maximum, remaining, partial
 
 
-def preview_batch(db, *, merchant_id, application_id, data, today):
-    if type(data) is not BatchPreview or type(today) is not date:
-        raise ValueError("Validated test batch required")
-    data = BatchPreview.model_validate(data.model_dump())
+def _company_context(db, *, merchant_id, application_id):
     if db.scalar(_scope(merchant_id, application_id)) is None:
         raise ValueError("Test application unavailable")
     app = db.get(Application, application_id)
@@ -89,11 +88,48 @@ def preview_batch(db, *, merchant_id, application_id, data, today):
         raise ValueError("Company configuration unavailable") from exc
     blockers = []
     shortcode = _profile_checks(profile, "sandbox", "company", blockers)
-    caps = (profile.metadata_json or {}).get("capabilities") if profile else None
+    metadata = profile.metadata_json if profile else None
+    caps = metadata.get("capabilities") if isinstance(metadata, dict) else None
     if (blockers or shortcode != readiness.funding_shortcode or not profile
             or profile.application_id != application_id or not isinstance(caps, dict)
             or caps.get("direct_debit") is not True):
         raise ValueError("Reviewed company application direct-debit configuration required")
+
+    return profile, shortcode
+
+
+def _loan_conflict(db, *, application_id, merchant_id, mandate, snapshot):
+    # Conservative cross-rail protection. A local hold or duplicate identity
+    # requires review, even if the existing record is historical.
+    hold = db.scalar(select(LoanRepaymentHold.id).where(
+        LoanRepaymentHold.application_id == application_id,
+        (LoanRepaymentHold.loan_reference == snapshot["loan_reference"]) |
+        (LoanRepaymentHold.installment_reference == snapshot["installment_reference"])
+    ).limit(1))
+    if hold:
+        return "existing_card_hold_review"
+    duplicate = db.scalar(select(Mandate.id).where(
+        Mandate.application_id == application_id, Mandate.merchant_id == merchant_id,
+        Mandate.provider == "mpesa", Mandate.id != mandate.id,
+        Mandate.metadata_json["synthetic_loan_collection"]["loan_reference"].as_string() == snapshot["loan_reference"]
+    ).limit(1))
+    if duplicate:
+        return "duplicate_mandate_binding"
+    other_installment = db.scalar(select(LenderRepaymentSnapshot.id).where(
+        LenderRepaymentSnapshot.application_id == application_id,
+        LenderRepaymentSnapshot.loan_reference != snapshot["loan_reference"],
+        LenderRepaymentSnapshot.installment_reference == snapshot["installment_reference"]
+    ).limit(1))
+    if other_installment:
+        return "duplicate_installment_binding"
+    return None
+
+
+def preview_batch(db, *, merchant_id, application_id, data, today):
+    if type(data) is not BatchPreview or type(today) is not date:
+        raise ValueError("Validated test batch required")
+    data = BatchPreview.model_validate(data.model_dump())
+    profile, shortcode = _company_context(db, merchant_id=merchant_id, application_id=application_id)
 
     results = []
     installments = set()
@@ -119,6 +155,12 @@ def preview_batch(db, *, merchant_id, application_id, data, today):
         terms = _fixture_terms(mandate, snapshot, profile, shortcode, today) if mandate and customer else None
         if terms is None:
             result["outcome"] = "mandate_unavailable"
+            results.append(result)
+            continue
+        conflict = _loan_conflict(db, application_id=application_id, merchant_id=merchant_id,
+                                  mandate=mandate, snapshot=snapshot)
+        if conflict:
+            result["outcome"] = conflict
             results.append(result)
             continue
         # Even a failed historical charge blocks this preview: this API cannot

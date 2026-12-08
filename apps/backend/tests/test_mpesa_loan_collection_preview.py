@@ -14,6 +14,8 @@ from database.config.config import settings
 from database.models import (Application, ApiKey, Merchant, MerchantCommercialAgreement,
     PlatformMerchantSettings, ProviderConfiguration, TenantMerchantContract,
     TenantProviderAccount, Mandate, MandateCharge, PaymentIntent, JournalEntry, ProviderTransaction)
+from database.models import PaymentToken, CardConsent, CardInstallment, CollectionDraft
+from database.models.collection import LenderRepaymentSnapshot, LoanRepaymentHold
 from database.session import get_db
 from routers.collections import router
 from services.payment_customers import register_customer
@@ -103,6 +105,44 @@ def test_mpesa_batch_scoped_read_only(monkeypatch):
         assert client.post(url,json={**data,"items":[items[0],items[0]]},headers=headers[0]).status_code == 422
         stale = {**data,"items":[{**items[0],"expected_snapshot_version":2}]}
         assert client.post(url,json=stale,headers=headers[0]).json()["items"][0]["outcome"] == "snapshot_unavailable"
+        schedule_url = root+"/mpesa-collection-schedule"
+        assert client.get(schedule_url).status_code == 401
+        assert client.get(schedule_url,headers=headers[2]).status_code == 403
+        schedule = client.get(schedule_url,headers=headers[0])
+        assert schedule.status_code == 200,schedule.text
+        report = schedule.json()
+        assert schedule.headers["cache-control"] == "no-store"
+        assert report["due_today_count"] == 1 and report["future_count"] == 1
+        assert [r["outcome"] for r in report["items"]] == ["due_today","future_revalidation_required"]
+        assert [r["estimated_minor"] for r in report["items"]] == [40000,40000]
+        assert report["items"][1]["scheduled_on"] == (today+timedelta(days=1)).isoformat()
+        assert all(report[k] is False for k in ("scheduled_job_created","provider_certified",
+            "mandate_verified","balance_verified","retry_authorized","idempotency_reserved",
+            "dispatch_enabled","posting_enabled","execution_authorized"))
+        assert "26650000000" not in schedule.text and "synthetic-key" not in schedule.text
+        assert client.get(schedule_url,headers=headers[1]).json()["items"] == []
+        assert client.get(schedule_url+"?horizon_days=0",headers=headers[0]).json()["future_count"] == 0
+        assert client.get(schedule_url+"?limit=51",headers=headers[0]).status_code == 422
+        first = client.get(schedule_url+"?limit=1",headers=headers[0]).json()
+        second = client.get(schedule_url+"?limit=1&after="+first["next_cursor"],headers=headers[0]).json()
+        assert len(first["items"]) == len(second["items"]) == 1
+        assert first["items"][0]["mandate_id"] != second["items"][0]["mandate_id"]
+        assert second["next_cursor"] is None
+        with Session(engine) as db:
+            original = db.get(Mandate, items[0]["mandate_id"])
+            duplicate = Mandate(public_id="duplicate-fixture", application_id=app_id, merchant_id=company_id,
+                provider="mpesa", customer_phone=original.customer_phone,
+                third_party_reference="duplicate", provider_mandate_id="synthetic-duplicate",
+                status="active", frequency=original.frequency, first_payment_date=original.first_payment_date,
+                payment_day_from=1, payment_day_to=31, expiry_date=original.expiry_date,
+                metadata_json=original.metadata_json)
+            db.add(duplicate); db.flush(); duplicate_id = duplicate.id; db.commit()
+        conflicts = client.get(schedule_url,headers=headers[0]).json()
+        assert conflicts["manual_reconciliation_count"] == 2
+        assert conflicts["due_today_count"] == 0
+        assert client.post(url,json=data,headers=headers[0]).json()["items"][0]["outcome"] == "duplicate_mandate_binding"
+        with Session(engine) as db:
+            db.delete(db.get(Mandate,duplicate_id)); db.commit()
         with Session(engine) as db:
             for model in (MandateCharge, PaymentIntent, ProviderTransaction, JournalEntry):
                 assert db.scalar(select(func.count()).select_from(model)) == 0
@@ -110,11 +150,45 @@ def test_mpesa_batch_scoped_read_only(monkeypatch):
                 application_id=app_id,merchant_id=company_id,amount=100,currency="LSL",
                 status="unknown",reference="earlier-attempt"))
             db.commit()
+        monitor = client.get(schedule_url,headers=headers[0]).json()
+        assert monitor["manual_reconciliation_count"] == 1
+        assert monitor["due_today_count"] == 0
+        assert any(r["outcome"] == "reconcile_original" and r["estimated_minor"] == 0
+                   for r in monitor["items"])
         retry = client.post(url,json=data,headers=headers[0]).json()
         assert retry["items"][0]["outcome"] == "reconcile_original" and retry["planned_total_minor"] == 0
+        # A real synthetic card hold for the other loan blocks both rails.
+        with Session(engine) as db:
+            snapshot = db.scalar(select(LenderRepaymentSnapshot).where(
+                LenderRepaymentSnapshot.loan_reference == items[1]["loan_reference"]))
+            token = PaymentToken(application_id=app_id, customer_id=customer_ids[1],
+                public_token="tok_"+"x"*32, provider="iveri", credential_revision="a"*64,
+                provider_fingerprint="b"*64, ciphertext="synthetic-card-token")
+            db.add(token); db.flush()
+            consent = CardConsent(token_id=token.id, reference="card-hold-fixture",
+                evidence_sha256="c"*64, credential_revision="a"*64, token_version=0,
+                maximum_minor=50000, starts_on=today, ends_on=today+timedelta(days=31), frequency="monthly")
+            db.add(consent); db.flush()
+            draft = CollectionDraft(application_id=app_id, idempotency_key="card-hold-fixture",
+                reference="card-hold-fixture", fingerprint="d"*64, provider="iveri",
+                payment_method="card", amount_minor=50000, currency="LSL")
+            db.add(draft); db.flush()
+            installment = CardInstallment(consent_id=consent.id, draft_id=draft.id,
+                period=today.strftime("%Y-%m"), due_on=snapshot.due_on, amount_minor=50000,
+                consent_version=0, state="reserved")
+            db.add(installment); db.flush()
+            db.add(LoanRepaymentHold(application_id=app_id, installment_id=installment.id,
+                draft_id=draft.id, loan_reference=snapshot.loan_reference,
+                installment_reference=snapshot.installment_reference, snapshot_version=snapshot.version,
+                snapshot_fingerprint=snapshot.fingerprint, amount_minor=50000))
+            db.commit()
+        monitor = client.get(schedule_url,headers=headers[0]).json()
+        assert monitor["future_count"] == 0 and monitor["manual_reconciliation_count"] == 2
+        assert client.post(url,json=data,headers=headers[0]).json()["items"][1]["outcome"] == "existing_card_hold_review"
         with Session(engine) as db:
             mandate = db.get(Mandate, items[0]["mandate_id"]); mandate.status = "cancelled"; db.commit()
         assert client.post(url,json=data,headers=headers[0]).json()["items"][0]["outcome"] == "mandate_unavailable"
         with Session(engine) as db:
             profile = db.get(ProviderConfiguration, profile_id); profile.enabled = False; db.commit()
         assert client.post(url,json=data,headers=headers[0]).status_code == 409
+        assert client.get(schedule_url,headers=headers[0]).status_code == 409
