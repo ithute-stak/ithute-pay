@@ -268,7 +268,7 @@ def create_provider_configuration(payload: dict, db: Session = Depends(get_db), 
         raise HTTPException(status_code=404, detail="Merchant not found")
     application_id = payload.get("application_id")
     if application_id:
-        application = db.get(Application, application_id)
+        application = db.scalar(select(Application).where(Application.id == application_id).with_for_update())
         if not application:
             raise HTTPException(status_code=404, detail="Application not found")
         if application.merchant_id != merchant_id:
@@ -281,6 +281,8 @@ def create_provider_configuration(payload: dict, db: Session = Depends(get_db), 
         ProviderConfiguration.application_id == application_id,
         ProviderConfiguration.provider == provider,
     ))
+    if existing and (existing.metadata_json or {}).get("source") == "independent-merchant-draft":
+        raise HTTPException(status_code=409, detail="Independent M-PESA drafts require the company configuration workflow")
     row = existing or ProviderConfiguration(merchant_id=merchant_id, application_id=application_id, provider=provider)
     row.environment = str(payload.get("environment") or "sandbox")
     row.mode = str(payload.get("mode") or "simulator")
