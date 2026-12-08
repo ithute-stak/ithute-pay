@@ -23,7 +23,7 @@ Crash recovery for existing funding/payout/refund operation intents:
   create or re-submit a payment.
 - A different tenant/application cannot inspect the transaction.
 
-Existing direct M-Pesa and Golink integrations are untouched.
+Direct M-PESA remains the only executable mobile-money provider. Merchant profiles must be independently scoped; master credentials must never be reused for company shortcodes.
 
 Remaining release gates: approved real Vodacom account and transaction
 query contract; provider-authenticated raw evidence; licensed/authorized
