@@ -254,7 +254,7 @@ with create_engine(dest, pool_pre_ping=True).connect() as db:
         "ithutepay-postgresql-backup-integrity"
     )
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0069_payfac_beneficiary_history"], versions
+    assert versions == ["0070_mpesa_direct_b2b_requests"], versions
     inspector = inspect(db)
     assert "ck_iveri_application_isolation" in {c["name"] for c in inspector.get_check_constraints("provider_configurations")}
     assert "ck_iveri_gateway_isolation" in {c["name"] for c in inspector.get_check_constraints("gateway_provider_configurations")}
