@@ -32,3 +32,25 @@ of available funds, commission owed or provider costs is implied. Existing
 pass-through and standalone collection/disbursement engines are untouched.
 Future execution must bind an approved payable or funding authorization,
 durable idempotency identity and verified provider response before posting.
+
+
+## Persistent proposal register (non-financial)
+
+The b2b-requests collection under the same company/application path accepts
+the preview fields plus source_reference and idempotency_key. Identical
+replays return the stored proposal. A different request with the same
+idempotency key or same normalized business reference for the company,
+environment and purpose is rejected, even across applications. Reference
+reservation remains in force after rejection. No wallet funds are reserved.
+
+GET lists the scoped records. POST b2b-requests/{request_id}/review accepts
+approve and evidence_reference. A different administrator must review; an
+approval rechecks current configuration and independently owned shortcodes,
+and records the current profile IDs and timestamps. A rejected or approved
+plan is final for this workflow; there is no payment initiation endpoint.
+
+A commission statement reference is a proposal for review, not recognition
+of a commission liability. An approval is not verification of payable,
+funding balance, provider fee or execution authority. No ledger postings,
+provider requests, receipt verification or dispatch code is introduced.
+Migration 0070 adds the request register without altering existing tables.
