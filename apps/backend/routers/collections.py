@@ -136,6 +136,20 @@ def mpesa_batch_preview(data: BatchPreview, db: Session=Depends(get_db),
         raise HTTPException(409, "M-PESA batch preview unavailable or conflicting") from None
 
 
+@router.get("/mpesa-collection-schedule")
+def mpesa_collection_schedule(horizon_days: int=Query(7, ge=0, le=31),
+                              limit: int=Query(50, ge=1, le=50),
+                              after: UUID | None=Query(None),
+                              db: Session=Depends(get_db),
+                              ctx: MerchantContext=Depends(collection_context)):
+    from services.mpesa_collection_schedule import discover_schedule
+    try:
+        return discover_schedule(db, merchant_id=ctx.merchant.id, application_id=ctx.application.id,
+            today=_business_date(), horizon_days=horizon_days, limit=limit, after=after)
+    except ValueError:
+        raise HTTPException(409, "M-PESA collection schedule unavailable or conflicting") from None
+
+
 @router.get("/lender-snapshots/{loan_reference}")
 def read_lender_snapshot(loan_reference: UUID,db: Session=Depends(get_db),
                          ctx: MerchantContext=Depends(collection_context)):
