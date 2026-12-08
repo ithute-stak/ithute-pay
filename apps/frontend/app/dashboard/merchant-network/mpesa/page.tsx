@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { FormEvent, useEffect, useState } from "react";
+import { CollectionScheduleMonitor } from "@/components/business/mpesa-collection-monitor";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -586,6 +587,6 @@ export default function CompanyMpesaProfilesPage() {
         {merchantId && !apps.length && !applications.isFetching && <p className="text-sm text-muted-foreground">No active application for this environment. Create the corresponding company application first.</p>}
       </CardContent>
     </Card>
-    {merchantId && apps.some(app => app.id === applicationId) && <><ProfileEditor key={merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><DirectB2BPreview key={"b2b:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><CommissionPanel key={"commission:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><DirectDisbursementPanel key={"disbursement:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><CompanyReconciliationMonitor key={"reconciliation:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/></>}
+    {merchantId && apps.some(app => app.id === applicationId) && <><ProfileEditor key={merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><DirectB2BPreview key={"b2b:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><CommissionPanel key={"commission:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><DirectDisbursementPanel key={"disbursement:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><CompanyReconciliationMonitor key={"reconciliation:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/>{environment === "sandbox" && <CollectionScheduleMonitor key={"collections:" + merchantId + ":" + applicationId} path={`/admin/merchant-network/tenants/${encodeURIComponent(merchantId)}/mpesa-profiles/${encodeURIComponent(applicationId)}/collection-schedule`}/>}</>}
   </div>;
 }
