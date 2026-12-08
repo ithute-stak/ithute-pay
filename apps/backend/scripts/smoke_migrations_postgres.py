@@ -37,8 +37,11 @@ with engine.connect() as db:
     assert "manual_retries" in columns, columns
     assert "attempts" in columns, columns
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0070_mpesa_direct_b2b_requests"], versions
+    assert versions == ["0071_mpesa_direct_b2c_plans"], versions
     draft = inspect(db)
+    assert draft.get_pk_constraint("mpesa_direct_disbursement_plans")["constrained_columns"] == ["id"]
+    assert {"uq_mpesa_b2c_plan_request_key", "uq_mpesa_b2c_plan_business_ref"} <= {c["name"] for c in draft.get_unique_constraints("mpesa_direct_disbursement_plans")}
+    assert {"ck_mpesa_b2c_plan_two_person_review", "ck_mpesa_b2c_plan_amount", "ck_mpesa_b2c_plan_distinct_codes"} <= {c["name"] for c in draft.get_check_constraints("mpesa_direct_disbursement_plans")}
     assert draft.get_pk_constraint("mpesa_direct_b2b_requests")["constrained_columns"] == ["id"]
     assert {"uq_mpesa_b2b_request_key", "uq_mpesa_b2b_business_ref"} <= {c["name"] for c in draft.get_unique_constraints("mpesa_direct_b2b_requests")}
     assert {"ck_mpesa_b2b_two_person_review", "ck_mpesa_b2b_amount", "ck_mpesa_b2b_distinct_codes"} <= {c["name"] for c in draft.get_check_constraints("mpesa_direct_b2b_requests")}
@@ -101,7 +104,7 @@ with engine.connect() as db:
     unique=[c["column_names"] for c in inspector.get_unique_constraints("iveri_billing_previews")]
     assert ["application_id","starts_on","revision"] in unique and ["supersedes_id"] in unique
     assert ["application_id","starts_on"] not in unique
-    assert db.scalar(text("SELECT version_num FROM alembic_version"))=="0070_mpesa_direct_b2b_requests"
+    assert db.scalar(text("SELECT version_num FROM alembic_version"))=="0071_mpesa_direct_b2c_plans"
     assert "ck_iveri_application_isolation" in {c["name"] for c in inspector.get_check_constraints("provider_configurations")}
     assert "ck_iveri_gateway_isolation" in {c["name"] for c in inspector.get_check_constraints("gateway_provider_configurations")}
 

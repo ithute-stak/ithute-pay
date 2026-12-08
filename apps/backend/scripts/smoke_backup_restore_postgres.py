@@ -111,6 +111,8 @@ TABLES_TO_COMPARE = (
     "sandbox_authorization_evidence",
     "iveri_command_claims",
     "tenant_reconciliation_push_deliveries",
+    "mpesa_direct_b2b_requests",
+    "mpesa_direct_disbursement_plans",
 )
 
 
@@ -254,8 +256,10 @@ with create_engine(dest, pool_pre_ping=True).connect() as db:
         "ithutepay-postgresql-backup-integrity"
     )
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0070_mpesa_direct_b2b_requests"], versions
+    assert versions == ["0071_mpesa_direct_b2c_plans"], versions
     inspector = inspect(db)
+    assert {"uq_mpesa_b2c_plan_request_key", "uq_mpesa_b2c_plan_business_ref"} <= {c["name"] for c in inspector.get_unique_constraints("mpesa_direct_disbursement_plans")}
+    assert {"ck_mpesa_b2c_plan_two_person_review", "ck_mpesa_b2c_plan_amount"} <= {c["name"] for c in inspector.get_check_constraints("mpesa_direct_disbursement_plans")}
     assert "ck_iveri_application_isolation" in {c["name"] for c in inspector.get_check_constraints("provider_configurations")}
     assert "ck_iveri_gateway_isolation" in {c["name"] for c in inspector.get_check_constraints("gateway_provider_configurations")}
     assert inspector.has_table("tenant_reconciliation_push_deliveries")
