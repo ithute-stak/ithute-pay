@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from decimal import Decimal
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
@@ -22,6 +23,8 @@ from database.session import get_db
 from services.audit import write_audit
 from services.crypto_service import encrypt_local_secret
 from integrations.mpesa.contracts import MPESA_CAPABILITY_KEYS
+from services.mpesa_direct_b2b_preview import preview_direct_b2b
+from services.mpesa_pass_through_lifecycle import TransactionError
 
 router = APIRouter(prefix="/admin/merchant-network", tags=["Merchant Network Administration"])
 
@@ -465,3 +468,22 @@ def save_company_mpesa_profile(merchant_id: str, application_id: str, payload: d
                 metadata={"application_id": app.id, "environment": environment, "requested_capabilities": sorted(set(draft.requested_capabilities))})
     db.commit()
     return _mpesa_profile_data(app, environment, row, True)
+
+
+class DirectB2BPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    direction: Literal["company_to_master", "master_to_company"]
+    purpose: Literal["commission_payment", "funding_transfer"]
+    amount_minor: int = Field(strict=True, ge=1, le=100_000_000_000)
+
+
+@router.post("/tenants/{merchant_id}/mpesa-profiles/{application_id}/b2b-preview")
+def company_b2b_preview(merchant_id: str, application_id: str, payload: DirectB2BPreviewRequest,
+                        db: Session = Depends(get_db), _: User = Depends(_network_admin)):
+    _company_application(db, merchant_id, application_id)
+    try:
+        return preview_direct_b2b(db, company_id=merchant_id, application_id=application_id,
+                                  direction=payload.direction, purpose=payload.purpose,
+                                  amount_minor=payload.amount_minor)
+    except TransactionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None

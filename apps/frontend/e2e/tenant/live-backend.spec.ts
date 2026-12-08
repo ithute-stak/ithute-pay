@@ -247,6 +247,17 @@ test("real FastAPI and PostgreSQL: company M-PESA profile drafts isolate credent
   expect(saved.status()).toBe(200);
   expect(await saved.json()).toMatchObject({ status: "draft", has_api_key: true, live_execution_authorized: false, requested_capabilities: ["transfer"] });
   expect(await saved.text()).not.toContain("synthetic-company-a-key");
+  // Preview uses the company shortcode, not the master credentials, and
+  // terminates without creating a transfer or any financial posting.
+  await page.getByLabel("Proposed amount (LSL)").fill("15.00");
+  await page.getByRole("button", { name: "Preview direct B2B route" }).click();
+  await expect(page.getByText("Shortcode: 765431", { exact: true })).toBeVisible();
+  await expect(page.getByText("Company profile is not active", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Financial execution disabled\. Separate provider certification/)).toBeVisible();
+  await page.getByLabel("Transfer purpose").selectOption("funding_transfer");
+  await page.getByLabel("Transfer direction").selectOption("master_to_company");
+  await page.getByRole("button", { name: "Preview direct B2B route" }).click();
+  await expect(page.getByText("Shortcode: 765431", { exact: true })).toBeVisible();
   // Unsaved credential input must be discarded when changing scopes.
   await page.getByLabel(/Company API key/).fill("unsaved-must-not-cross-company");
   await company.selectOption(b.id);
