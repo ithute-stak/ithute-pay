@@ -6,6 +6,8 @@
 **Decision:** **Ready to request bank-assisted sandbox onboarding; not certified; NO GO for live iVeri or financial posting.**  
 **Audience:** Internal engineering, operations and authorized certification participants. Section 2 is the bank-facing onboarding checklist. Do not distribute internal repository or deployment details externally without authorization.
 
+> **December 8, 2026 update:** Sections 1–7 retain the December 6 historical Enterprise certification baseline. Section 8 records the newer deployed PayFac release and additional bank-specific requirements. Software deployment is not permission to execute financial transactions.
+
 ## 1. Frozen evidence baseline
 
 | Item | Observed result |
@@ -153,3 +155,59 @@ No self-declared "passed" outcome, synthetic case, profile save, successful HTTP
 The pre-credential integration foundation is deployed and verified offline. Bank-specific authentication, supported operations, native report row extraction, certified ledger integration, and production routing remain dependent on the bank's actual specification and evidence. Changes to those paths must pass normal regression, financial integrity and deployment review. M-PESA remains the only executable provider, and LoanHub remains out of scope until a separately reviewed integration after certification. The correct present disposition is **await bank sandbox inputs; no further synthetic evidence can substitute for actual certification.**
 
 No request has been sent to Nedbank by this handover. No code, database, network switch, provider configuration, customer data or funds are changed by this documentation.
+
+## 8. PayFac extension — current deployed baseline (8 December 2026)
+
+**Decision: deployed software, not bank-certified. All financial execution remains disabled.**
+The general Enterprise checklist in Section 2 is still required. This addendum supplements it for the proposed multi-lender PayFac arrangement. Do not infer that a general Enterprise certificate grants PayFac, split settlement, recurring or payout permissions.
+
+### Internal release verification
+
+| Item | Observed result |
+|---|---|
+| Deployed revision | `bf5d8e58f9a9f784dc70c7987c4333852969ea17` ([PR #166](https://github.com/ithute-stak/ithute-pay/pull/166)) |
+| Pinned image | `ghcr.io/ithute-stak/ithute-pay@sha256:5fee09c509f07ce0f5f95d866fbc7774d74eb001195d342b649df3bbb2e14eef` |
+| Migration | `0058_synthetic_invoices` to `0069_payfac_beneficiary_history`; all eleven migrations applied |
+| Service checks | API and portal HTTP 200; application, PostgreSQL and Redis healthy |
+| PayFac API | 39 OpenAPI paths; sampled unauthenticated developer and admin requests returned 401 |
+| Financial effects | Aggregate payment intent, provider transaction, reconciliation, iVeri attempt, provider operation, transfer, payout and journal counts all remained zero |
+| Execution switches | Three iVeri sandbox network switches, M-PESA execution, push dispatch, reconciliation push dispatch and background jobs verified disabled; existing direct M-PESA implementation retained |
+| Recovery | Local preflight database archive independently restored and migrated in an isolated environment; offsite backup setup deferred by owner until live activation preparations |
+| LoanHub | Unchanged |
+
+All five main-branch workflows for the deployed revision completed successfully:
+[provider regression](https://github.com/ithute-stak/ithute-pay/actions/runs/47977100544),
+[real browser integration](https://github.com/ithute-stak/ithute-pay/actions/runs/47977100651),
+[Docker build](https://github.com/ithute-stak/ithute-pay/actions/runs/47977100562),
+[financial integrity](https://github.com/ithute-stak/ithute-pay/actions/runs/47977100543),
+and [iVeri offline foundation](https://github.com/ithute-stak/ithute-pay/actions/runs/47977100517).
+Exact PR-head pre-merge regression also passed 557 iVeri/collection tests, 59 PostgreSQL concurrency/gate tests, 26 browser tests and 448 combined financial/provider tests. Suites may overlap; do not sum these counts as distinct cases or represent them as bank tests.
+
+### Additional PayFac bank onboarding and acceptance matrix
+
+Request bank-confirmed specifications and explicit authorization through the approved secure exchange method. The eight gates below correspond to the external blockers in the company PayFac certification inventory. All remain outstanding.
+
+| Gate | Bank input and acceptable evidence | IthutePay follow-up |
+|---|---|---|
+| Submerchant onboarding | Approved PayFac/acquirer arrangement, exact master and lender onboarding process, assigned merchant descriptors/identifiers and lifecycle rules | Validate the bank-issued contract and implement verified onboarding; synthetic TEST descriptors cannot be promoted |
+| Settlement and funding accounts | Ownership/KYC checks, approved account identification fields, separate funding and collection destinations, change and suspension process | Implement verification and destination lifecycle against the bank contract; ensure no account-role collisions |
+| Master token and mandate chain | Approved initial and recurring test applications, token portability and scoping, 3DS/consent evidence, partial amount and retry rules | Validate real authorized token/mandate chain, routes, currency, caps and revocation; test failure and replay behavior |
+| Collection outcomes and reporting | Authenticated responses/callbacks, status queries, redacted native reports and deposit references | Implement verified outcome and reconciliation adapters, tenant/loan correlation and duplicates/unknown-outcome handling |
+| Commission settlement | Confirm permitted direct settlement to each lender, responsibility for provider charges, separately billed commission and whether automatic split to IthutePay is supported | Keep Model A (company-direct settlement and separate commission billing) default; enable no split or fee posting without approved terms and verified evidence |
+| Disbursement | Confirm whether authorized bank payout rail is separately offered, company funding authorization, beneficiary verification, exact recipient amount, limits, duplicate/timeout handling and settlement evidence | Implement and certify the approved outbound rail; no refund-as-payout or synthetic account movement |
+| Certification and controlled UAT | Agreed test cases, expected responses, evidence requirements, acceptance and named reviewer | Run approved isolated sandbox tests with bank-issued instruments and test config; remediate failures, re-run affected regressions |
+| Production activation | Written scoped Live approval, separate credentials, operations and finance acceptance, security and regulatory review, approved release/recovery plan | Complete evidence-bound posting, controlled enablement, disaster recovery preparations including deferred offsite backup, monitored pilot and stop criteria |
+
+The bank may support a different custody, settlement, authentication or application arrangement. If so, review the specification and adapt the implementation; do not bypass current constraints or assume the proposed architecture is approved.
+
+### Operator sequence once credentials arrive
+
+1. Obtain only bank-issued Test configuration, approved instrument and scope, including answers to the relevant PayFac gates; enter secrets through the authorized encrypted environment-profile workflow, never email, chat, logs or source control.
+2. Apply [the PayFac operator runbook](iveri-payfac-operator-runbook.md) for independent review of each company, initial and recurring roles, commission destination and borrower beneficiary. Synthetic references and reviews are not bank account verification.
+3. Confirm the exact authorized endpoint, authentication mode, application roles and test parameters. Implement/verify any required adaptations in a disposable environment before bank-connected requests. Use only the narrowly authorized network switches in a controlled test session and disable them afterwards.
+4. Record actual authorized bank test outcomes using Section 6, with separate bank acceptance of each approved capability. Do not treat a timeout or uncorrelated response as success or automatically retry it.
+5. Implement and independently verify any remaining bank-specific routing, authenticated settlement, financial posting, payout or event delivery components; repeat relevant regression and isolation tests before asking for Live approval.
+6. Keep LoanHub unchanged until the approved IthutePay capabilities and their developer contract are certified. Use the existing [PayFac network and developer integration guide](iveri-payfac-network.md) in the meantime.
+7. Before live activation, complete the deferred encrypted offsite backup and restore arrangements, verify rollback and recovery, then activate only specifically approved products after explicit release authorization.
+
+No bank credential or actual transaction evidence was received when this addendum was prepared. This update records internal evidence only; it does not modify the running deployment, execute payment requests, send a bank message, authorize any capability, or change LoanHub.
