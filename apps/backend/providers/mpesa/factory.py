@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from hashlib import sha256
+
 from database.config.config import settings
 from integrations.mpesa.client import MpesaClient, MpesaRuntimeConfig
 from integrations.mpesa.contracts import CapabilityGuardedMpesaProvider
@@ -12,11 +14,9 @@ def _guard(client: MpesaClient, metadata: dict | None = None):
     return CapabilityGuardedMpesaProvider(client, (metadata or {}).get("capabilities"))
 
 
-def _gateway_client(config, *, service_provider_code: str | None = None, cache_suffix: str | None = None):
-    shortcode = str(service_provider_code or config.service_provider_code or "").strip()
+def _gateway_client(config):
+    shortcode = str(config.service_provider_code or "").strip()
     namespace = f"gateway:{config.id}"
-    if cache_suffix:
-        namespace = f"{namespace}:{cache_suffix}"
     return HardenedMpesaClient(MpesaRuntimeConfig(
         base_url=config.base_url,
         environment=config.environment,
@@ -37,23 +37,6 @@ def build_gateway_provider(config):
     return _guard(_gateway_client(config), config.metadata_json or {})
 
 
-def build_gateway_provider_for_shortcode(config, shortcode: str):
-    """Reuse PayBridge-owned M-Pesa credentials for one client business shortcode.
-
-    The shortcode is the only tenant-specific M-Pesa value. API key, platform
-    public key, Origin, environment, market, callbacks and product capabilities
-    remain centrally managed by IthutePayBridge. The cache namespace includes
-    the shortcode so SessionKeys cannot leak between tenant routing contexts.
-    """
-    value = str(shortcode or "").strip()
-    if not value.isdigit() or not 4 <= len(value) <= 12:
-        raise ValueError("M-Pesa business shortcode must contain 4 to 12 digits")
-    return _guard(
-        _gateway_client(config, service_provider_code=value, cache_suffix=f"shortcode:{value}"),
-        config.metadata_json or {},
-    )
-
-
 def build_application_provider(config, *, application_id: str | None = None):
     api_key = decrypt_local_secret(config.api_key_ciphertext) if config.api_key_ciphertext else ""
     client = HardenedMpesaClient(MpesaRuntimeConfig(
@@ -64,8 +47,9 @@ def build_application_provider(config, *, application_id: str | None = None):
         service_provider_code=config.service_provider_code or "",
         api_key=api_key,
         public_key=config.public_key or "",
-        origin=config.origin or settings.MPESA_ORIGIN,
-        cache_namespace=f"application:{application_id}",
+        origin=config.origin or "",
+        cache_namespace=f"merchant:{config.merchant_id}:application:{application_id}:profile:{config.id}:"
+        + sha256(str(config.api_key_ciphertext or "").encode()).hexdigest(),
     ))
     return _guard(client, config.metadata_json or {})
 
