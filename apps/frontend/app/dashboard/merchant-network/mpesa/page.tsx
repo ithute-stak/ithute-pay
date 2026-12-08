@@ -477,6 +477,72 @@ function DirectDisbursementPanel({merchantId, applicationId}: {merchantId: strin
   </CardContent></Card>;
 }
 
+
+type CompanyMonitor = {
+  transaction_count: number; locally_matched_count: number; manual_review_count: number;
+  local_matched_gross: Record<string,string>; scope_note: string;
+  wallet_accounts: {shortcode:string; ownership_status:string; enabled:boolean; provider_balance:null}[];
+  commission: {matched_accrual_minor:number; matched_refund_minor:number; net_recorded_minor:number; review_count:number; outstanding_payable_minor:null};
+  rows: {transaction_id:string; resource_public_id:string|null; resource_type:string; local_status:string; amount:string; currency:string; local_statement_matched:boolean; findings:string[]; recommended_action:string}[];
+};
+function CompanyReconciliationMonitor({merchantId,applicationId}:{merchantId:string;applicationId:string}) {
+  const path = `/admin/merchant-network/tenants/${merchantId}/mpesa-profiles/${applicationId}/reconciliation-monitor`;
+  const [start,setStart]=useState("");
+  const [end,setEnd]=useState("");
+  const [report,setReport]=useState<CompanyMonitor|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const [exceptions,setExceptions]=useState(true);
+  async function loadReport(event:FormEvent) {
+    event.preventDefault();setBusy(true);setError("");setReport(null);
+    try {
+      setReport(await request<CompanyMonitor>(path+"?"+new URLSearchParams({start_date:start,end_date:end})));
+    } catch(err) {setError(err instanceof Error?err.message:"Unable to load reconciliation report");}
+    finally {setBusy(false);}
+  }
+  return <Card><CardHeader><CardTitle>Company reconciliation and recovery monitor</CardTitle></CardHeader><CardContent className="space-y-4">
+    <p className="text-sm text-muted-foreground">Assess recorded C2B, B2C and B2B transactions and local statements. Existing transactions may include legacy routes; this is not an external wallet statement or provider attestation. No automatic retry or posting.</p>
+    <form className="space-y-3" onSubmit={loadReport}>
+      <div className="grid sm:grid-cols-2 gap-3">
+        <label className="text-sm">From (Maseru time)<Input type="date" required disabled={busy} value={start} onChange={e=>{setStart(e.target.value);setReport(null);}}/></label>
+        <label className="text-sm">Through<Input type="date" required disabled={busy} value={end} onChange={e=>{setEnd(e.target.value);setReport(null);}}/></label>
+      </div>
+      <Button type="submit" disabled={busy}>Assess recorded reconciliation</Button>
+    </form>
+    {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+    {report && <div className="space-y-4 text-sm">
+      <p>{report.scope_note}</p>
+      <div className="grid gap-3 sm:grid-cols-3">
+        {[["Transactions",report.transaction_count],["Local matches only",report.locally_matched_count],["Review needed",report.manual_review_count]].map(([label,value])=><div key={label} className="rounded-xl border p-3"><p className="text-muted-foreground">{label}</p><p className="text-xl font-semibold">{value}</p></div>)}
+      </div>
+      <div className="rounded-xl border p-3 space-y-1"><p className="font-medium">Gross transaction amounts with matching local statements</p>
+        <p>C2B: M {report.local_matched_gross.payment_intent}</p><p>B2C: M {report.local_matched_gross.payout}</p><p>B2B: M {report.local_matched_gross.transfer}</p><p className="text-muted-foreground">Not net settlement amounts or externally verified funds.</p>
+      </div>
+      <div className="rounded-xl border p-3 space-y-1"><p className="font-medium">Company wallet records</p>
+        {report.wallet_accounts.map(a=><p key={a.shortcode}>Shortcode {a.shortcode} — {a.ownership_status}, {a.enabled?"enabled":"disabled"}</p>)}
+        {!report.wallet_accounts.length && <p>No configured wallet records.</p>}
+        <p className="text-amber-700">Wallet balance: not verified. Provider statement required.</p>
+      </div>
+      <div className="rounded-xl border p-3 space-y-1"><p className="font-medium">Direct C2B commission records</p>
+        <p>Matched accrual: {commissionMoney(report.commission.matched_accrual_minor)}</p><p>Fee refunds: {commissionMoney(report.commission.matched_refund_minor)}</p>
+        <p>Net recorded accrual: {commissionMoney(report.commission.net_recorded_minor)}</p><p>{report.commission.review_count} fee journal exceptions. Outstanding payable: not verified.</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-3"><h3 className="font-medium">Transaction review queue</h3>
+        <Button variant={exceptions?"default":"secondary"} size="sm" type="button" onClick={()=>setExceptions(true)}>Exceptions</Button>
+        <Button variant={!exceptions?"default":"secondary"} size="sm" type="button" onClick={()=>setExceptions(false)}>All records</Button>
+      </div>
+      <div className="overflow-x-auto"><table className="w-full text-left"><thead><tr><th>Transaction / type</th><th>Local status</th><th>Amount</th><th>Findings / recommended action</th></tr></thead><tbody>
+        {report.rows.filter(r=>!exceptions||!r.local_statement_matched).map(r=><tr className="border-t" key={r.transaction_id}>
+          <td className="py-2 pr-3 break-all">{r.resource_public_id||r.transaction_id}<p className="text-xs text-muted-foreground">{r.resource_type.replaceAll("_"," ")}</p></td>
+          <td className="pr-3">{r.local_status}</td><td className="pr-3">{r.currency} {r.amount}</td>
+          <td>{r.local_statement_matched?"Local statement matched (unverified)":r.findings.join(", ").replaceAll("_"," ")}<p className="text-xs text-muted-foreground">{r.recommended_action.replaceAll("_"," ")}</p></td>
+        </tr>)}
+        {report.rows.filter(r=>!exceptions||!r.local_statement_matched).length===0 && <tr><td colSpan={4} className="py-3 text-muted-foreground">No records in this view.</td></tr>}
+      </tbody></table></div>
+    </div>}
+  </CardContent></Card>;
+}
+
 export default function CompanyMpesaProfilesPage() {
   const { data: user, isLoading: userLoading } = useMeQuery();
   const allowed = user?.role === "platform_super_admin" || user?.role === "platform_admin";
@@ -520,6 +586,6 @@ export default function CompanyMpesaProfilesPage() {
         {merchantId && !apps.length && !applications.isFetching && <p className="text-sm text-muted-foreground">No active application for this environment. Create the corresponding company application first.</p>}
       </CardContent>
     </Card>
-    {merchantId && apps.some(app => app.id === applicationId) && <><ProfileEditor key={merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><DirectB2BPreview key={"b2b:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><CommissionPanel key={"commission:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><DirectDisbursementPanel key={"disbursement:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/></>}
+    {merchantId && apps.some(app => app.id === applicationId) && <><ProfileEditor key={merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><DirectB2BPreview key={"b2b:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><CommissionPanel key={"commission:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><DirectDisbursementPanel key={"disbursement:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><CompanyReconciliationMonitor key={"reconciliation:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/></>}
   </div>;
 }
