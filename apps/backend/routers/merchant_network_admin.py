@@ -24,6 +24,7 @@ from services.audit import write_audit
 from services.crypto_service import encrypt_local_secret
 from integrations.mpesa.contracts import MPESA_CAPABILITY_KEYS
 from services.mpesa_direct_b2b_preview import preview_direct_b2b
+from services.mpesa_direct_b2b_requests import create_request, list_requests, review_request, serialize_request
 from services.mpesa_pass_through_lifecycle import TransactionError
 
 router = APIRouter(prefix="/admin/merchant-network", tags=["Merchant Network Administration"])
@@ -486,4 +487,56 @@ def company_b2b_preview(merchant_id: str, application_id: str, payload: DirectB2
                                   direction=payload.direction, purpose=payload.purpose,
                                   amount_minor=payload.amount_minor)
     except TransactionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+class DirectB2BRequestCreate(DirectB2BPreviewRequest):
+    source_reference: str = Field(min_length=1, max_length=100)
+    idempotency_key: str = Field(min_length=8, max_length=80)
+
+
+class DirectB2BRequestReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    approve: bool = Field(strict=True)
+    evidence_reference: str = Field(min_length=1, max_length=100)
+
+
+@router.post("/tenants/{merchant_id}/mpesa-profiles/{application_id}/b2b-requests", status_code=201)
+def create_company_b2b_request(merchant_id: str, application_id: str, payload: DirectB2BRequestCreate,
+                               db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    _company_application(db, merchant_id, application_id)
+    try:
+        row = create_request(db, company_id=merchant_id, application_id=application_id,
+                             actor_id=str(user.id), **payload.model_dump())
+        db.commit()
+        return serialize_request(row)
+    except TransactionError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Conflicting B2B reference; refresh and retry with the original key") from None
+
+
+@router.get("/tenants/{merchant_id}/mpesa-profiles/{application_id}/b2b-requests")
+def list_company_b2b_requests(merchant_id: str, application_id: str,
+                              db: Session = Depends(get_db), _: User = Depends(_network_admin)):
+    try:
+        return [serialize_request(row) for row in list_requests(db, company_id=merchant_id, application_id=application_id)]
+    except TransactionError:
+        raise HTTPException(status_code=404, detail="Company application not found") from None
+
+
+@router.post("/tenants/{merchant_id}/mpesa-profiles/{application_id}/b2b-requests/{request_id}/review")
+def review_company_b2b_request(merchant_id: str, application_id: str, request_id: str, payload: DirectB2BRequestReview,
+                               db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    try:
+        row = review_request(db, company_id=merchant_id, application_id=application_id, request_id=request_id,
+                             actor_id=str(user.id), **payload.model_dump())
+        if row is None:
+            raise HTTPException(status_code=404, detail="B2B request not found")
+        db.commit()
+        return serialize_request(row)
+    except TransactionError as exc:
+        db.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from None
