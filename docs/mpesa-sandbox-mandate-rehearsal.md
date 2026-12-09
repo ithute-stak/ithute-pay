@@ -44,3 +44,31 @@ and rejects version changes. Responses omit customer identifiers and
 fingerprints and are non-cacheable. Changes generate scoped audit records.
 All records are immutable local fixtures, not provider mandates; no debit,
 provider registration, cancellation request, posting or background job runs.
+
+## Provider authorization readiness
+
+The company portal and platform administrator company-profile workspace include
+a Provider readiness tab. Select an active test or live application to view
+the environment-specific local assessment. Finance, manager and owner users
+of approved own-shortcode tenants have read-only access; platform admins can
+also assess pending own-shortcode enrollments.
+
+GET /api/v1/tenant-portal/merchants/{merchant_id}/applications/{application_id}/mpesa/authorization-readiness
+and GET /api/v1/admin/merchant-network/tenants/{merchant_id}/mpesa-profiles/{application_id}/authorization-readiness
+are non-cacheable session-authenticated reports. No other merchant's
+configuration or credential values are returned. A profile inherited from a
+merchant-wide configuration is not independent application evidence.
+
+The report distinguishes credential presence from connectivity, recorded
+shortcode ownership from provider confirmation, requested products from explicit
+local capability flags, and sandbox rehearsal readiness from live authorization.
+Credential connectivity, provider authorization, customer consent, dispatch
+and financial execution are always unverified or disabled in this assessment.
+It never decrypts credentials, sends a network request to Vodacom, writes
+configuration, or authorizes transfers or customer debits.
+
+Before a separate live activation release, obtain provider-confirmed credentials,
+product permissions and direct-debit terms (including any permitted partial
+collection and retry rules), provider-connected test evidence, verified
+customer consent and provider mandate, and reviewed operating and
+reconciliation controls. Local checklist completion is not certification.
