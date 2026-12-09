@@ -113,6 +113,8 @@ TABLES_TO_COMPARE = (
     "tenant_reconciliation_push_deliveries",
     "mpesa_direct_b2b_requests",
     "mpesa_direct_disbursement_plans",
+    "mpesa_certification_evidence",
+    "mpesa_certification_reviews",
 )
 
 
@@ -256,8 +258,12 @@ with create_engine(dest, pool_pre_ping=True).connect() as db:
         "ithutepay-postgresql-backup-integrity"
     )
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0071_mpesa_direct_b2c_plans"], versions
+    assert versions == ["0072_mpesa_certification"], versions
     inspector = inspect(db)
+    assert {"uq_mpesa_cert_request", "uq_mpesa_cert_reference"} <= {c["name"] for c in inspector.get_unique_constraints("mpesa_certification_evidence")}
+    assert "uq_mpesa_cert_review_revision" in {c["name"] for c in inspector.get_unique_constraints("mpesa_certification_reviews")}
+    assert {"ck_mpesa_cert_env", "ck_mpesa_cert_dates"} <= {c["name"] for c in inspector.get_check_constraints("mpesa_certification_evidence")}
+    assert "ck_mpesa_cert_review_transition" in {c["name"] for c in inspector.get_check_constraints("mpesa_certification_reviews")}
     assert {"uq_mpesa_b2c_plan_request_key", "uq_mpesa_b2c_plan_business_ref"} <= {c["name"] for c in inspector.get_unique_constraints("mpesa_direct_disbursement_plans")}
     assert {"ck_mpesa_b2c_plan_two_person_review", "ck_mpesa_b2c_plan_amount"} <= {c["name"] for c in inspector.get_check_constraints("mpesa_direct_disbursement_plans")}
     assert "ck_iveri_application_isolation" in {c["name"] for c in inspector.get_check_constraints("provider_configurations")}
