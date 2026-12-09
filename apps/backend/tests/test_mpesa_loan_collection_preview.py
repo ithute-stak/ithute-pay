@@ -387,6 +387,22 @@ def test_human_collection_monitor_role_scope_and_no_store(client, admin_token):
         assert missing["environment"] == "production" and missing["profile_status"] == "not_configured"
         assert not any(missing["credentials"].values())
         assert missing["local_rehearsal_ready"] is False and missing["execution_authorized"] is False
+    def summary_counts(url, headers, product="direct_debit", category="product_permission"):
+        response = client.get(url, headers=headers)
+        assert response.status_code == 200, response.text
+        summary = response.json()["certification_summary"]
+        assert summary["provider_authorized"] is False
+        assert summary["execution_authorized"] is False and summary["dispatch_enabled"] is False
+        assert len(summary["products"]) == 7
+        assert all(len(p["categories"]) == 4 for p in summary["products"])
+        row = next(p for p in summary["products"] if p["product"] == product)
+        return next(c for c in row["categories"] if c["category"] == category)
+
+    def expected_counts(current=0, pending=0, stale=0, adverse=0, category="product_permission"):
+        return dict(category=category, current=current, pending=pending, stale=stale, adverse=adverse)
+
+    assert summary_counts(readiness_url, finance) == expected_counts()
+    assert summary_counts(admin_readiness, admin) == expected_counts()
     evidence_url = tenant_url.replace("collection-schedule", "certification-evidence")
     evidence_admin = admin_url.replace("collection-schedule", "certification-evidence")
     assert client.get(evidence_url).status_code == 401
@@ -438,6 +454,10 @@ def test_human_collection_monitor_role_scope_and_no_store(client, admin_token):
     accepted = reviewed.json()
     assert accepted["current_local_review"] is True and accepted["provider_authorized"] is False
     assert accepted["revision"] == 1 and len(accepted["history"]) == 1
+    assert summary_counts(readiness_url, finance) == expected_counts(current=1)
+    assert summary_counts(admin_readiness, admin) == expected_counts(current=1)
+    assert summary_counts(readiness_url.replace(app_id, live_id), finance) == expected_counts()
+    assert "VOD-CASE-123" not in client.get(readiness_url, headers=finance).text
     assert accepted["history"][0]["reviewed_by"] != accepted["submitted_by"]
     assert client.post(review_url, headers=admin, json=review).status_code == 409
     tenant_report = client.get(evidence_url, headers=finance)
@@ -452,6 +472,7 @@ def test_human_collection_monitor_role_scope_and_no_store(client, admin_token):
         "request_key": str(uuid4()), "provider_reference": "VOD-CASE-EXPIRED",
         "issued_on": (today-timedelta(days=2)).isoformat(), "expires_on": (today-timedelta(days=1)).isoformat()}).json()
     assert expired["expired"] is True
+    assert summary_counts(readiness_url, finance) == expected_counts(current=1, pending=1, stale=1)
     assert client.post(evidence_admin+"/"+expired["id"]+"/review", headers=admin, json=review).status_code == 409
     first = client.get(evidence_url+"?limit=1", headers=finance).json()
     assert len(first["items"]) == 1 and first["next_cursor"]
@@ -463,6 +484,19 @@ def test_human_collection_monitor_role_scope_and_no_store(client, admin_token):
     assert revoked_review.status_code == 200, revoked_review.text
     assert revoked_review.json()["status"] == "revoked" and not revoked_review.json()["current_local_review"]
     assert len(revoked_review.json()["history"]) == 2
+    assert summary_counts(readiness_url, finance) == expected_counts(pending=1, stale=1, adverse=1)
+    # The checklist aggregates the entire scope, not just the first evidence page.
+    with SessionLocal() as db:
+        original = db.get(MpesaCertificationEvidence, item["id"])
+        for n in range(51):
+            db.add(MpesaCertificationEvidence(merchant_id=original.merchant_id,
+                application_id=app_id, environment="sandbox", profile_binding=original.profile_binding,
+                request_key=str(uuid4()), product="collection", category="credentials",
+                provider_reference=f"VOD-CHECKLIST-{n}", submitted_by=original.submitted_by,
+                issued_on=today))
+        db.commit()
+    assert summary_counts(readiness_url, finance, "collection", "credentials") == expected_counts(
+        pending=51, category="credentials")
     assert client.post(review_url, headers=admin, json=review).status_code == 409
     fixtures = tenant_url.replace("collection-schedule", "mandate-fixtures")
     assert client.get(fixtures).status_code == 401
@@ -522,6 +556,9 @@ def test_human_collection_monitor_role_scope_and_no_store(client, admin_token):
     assert client.post(evidence_url, headers=owner, json=record).status_code == 409
     draft = client.get(readiness_url, headers=owner).json()
     assert draft["local_rehearsal_ready"] is False
+    assert summary_counts(readiness_url, owner) == expected_counts(stale=3)
+    assert summary_counts(readiness_url, owner, "collection", "credentials") == expected_counts(
+        stale=51, category="credentials")
     assert draft["checks"]["credential_fields_present"] is True
     assert draft["checks"]["profile_configuration_checks_passed"] is False
     direct_debit = next(c for c in draft["capabilities"] if c["product"] == "direct_debit")
