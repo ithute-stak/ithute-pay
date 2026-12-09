@@ -1,6 +1,6 @@
 # M-PESA merchant certification evidence — implementation design
 
-Status: planned, not provider certification. The existing authorization-readiness assessment stays read-only and remains independent of provider approval.
+Status: implemented local reference registry, pending regression and release; not provider certification. The existing authorization-readiness assessment stays read-only and remains independent of provider approval.
 
 ## Scope and trust boundaries
 
@@ -33,4 +33,18 @@ Proposed states: submitted, accepted_for_local_review, rejected, superseded, rev
 5. Existing M-PESA, iVeri and financial integrity suites pass. LoanHub remains outside the release.
 6. Any live activation requires a separate explicitly authorized release with provider confirmation and verified operational controls. No automatic activation upon completing the checklist.
 
-This document describes the next implementation phase. It does not assert any particular Vodacom product permission, provider API contract, or merchant certification result.
+The initial implementation uses immutable submission and review tables, structured reason codes and document references only. It derives the issuer label as reported Vodacom, and binds the permitted scope to the selected application/product. Restriction details remain in the referenced document. Exact duplicate request keys replay only unchanged payloads; a new key for an existing reference conflicts. Only owners/managers submit, only platform admins review, finance is read-only. The admin list includes actor IDs; the company list omits reviewer identifiers. The initial review may accept or reject; accepted records may subsequently be revoked or superseded. An expired reference remains visible but cannot be accepted. It does not assert any particular Vodacom product permission, provider API contract, or merchant certification result.
+
+## Browser API
+
+GET /api/v1/tenant-portal/merchants/{merchant_id}/applications/{application_id}/mpesa/certification-evidence
+and GET /api/v1/admin/merchant-network/tenants/{merchant_id}/mpesa-profiles/{application_id}/certification-evidence
+provide the scoped paginated evidence history (limit 1–50, optional UUID after cursor).
+POST the tenant path to submit a reference with the server-issued profile revision,
+UUID request key, product, category, non-secret provider reference, optional restriction
+reference, issue/expiry dates, and explicit reference-only confirmation.
+POST the admin path with /{evidence_id}/review, expected revision, decision, structured
+reason, and explicit local-review-only confirmation.
+The browser uses the existing session/CSRF mechanism and displays the records under
+Provider readiness → Certification evidence. All responses explicitly disable
+authorization, execution and dispatch. There is no provider call or financial write.

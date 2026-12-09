@@ -387,6 +387,83 @@ def test_human_collection_monitor_role_scope_and_no_store(client, admin_token):
         assert missing["environment"] == "production" and missing["profile_status"] == "not_configured"
         assert not any(missing["credentials"].values())
         assert missing["local_rehearsal_ready"] is False and missing["execution_authorized"] is False
+    evidence_url = tenant_url.replace("collection-schedule", "certification-evidence")
+    evidence_admin = admin_url.replace("collection-schedule", "certification-evidence")
+    assert client.get(evidence_url).status_code == 401
+    assert client.get(evidence_url, headers=viewer).status_code == 403
+    assert client.get(evidence_url, headers=outsider).status_code == 404
+    assert client.get(evidence_admin, headers=finance).status_code == 403
+    report = client.get(evidence_url, headers=owner).json()
+    assert report["can_submit"] is True and report["can_review"] is False
+    assert report["profile_revision"] and not report["items"]
+    evidence_revision = report["profile_revision"]
+    assert client.get(evidence_url, headers=finance).json()["can_submit"] is False
+    assert client.get(evidence_url.replace(app_id, foreign_id), headers=owner).status_code == 404
+    assert client.get(evidence_url.replace(app_id, live_id), headers=owner).json()["profile_revision"] is None
+    record = {"request_key": str(uuid4()), "expected_profile_revision": report["profile_revision"],
+        "product": "direct_debit", "category": "product_permission", "provider_reference": "VOD-CASE-123",
+        "restrictions_reference": "VOD-TERMS-123", "issued_on": today.isoformat(),
+        "expires_on": (today+timedelta(days=30)).isoformat(), "confirm_reference_only": True}
+    assert client.post(evidence_url, headers=finance, json=record).status_code == 403
+    assert client.post(evidence_url, headers=owner, json={**record, "unexpected": "secret"}).status_code == 422
+    assert client.post(evidence_url, headers=owner, json={**record, "product": "unknown"}).status_code == 422
+    assert client.post(evidence_url, headers=owner, json={**record, "provider_reference": "https://example.com"}).status_code == 422
+    assert client.post(evidence_url, headers=owner, json={**record, "expected_profile_revision": "0"*64}).status_code == 409
+    assert client.post(evidence_url.replace(app_id, live_id), headers=owner, json=record).status_code == 409
+    saved = client.post(evidence_url, headers=owner, json=record)
+    assert saved.status_code == 200, saved.text
+    assert saved.headers["cache-control"] == "no-store"
+    item = saved.json()
+    assert item["status"] == "submitted" and item["revision"] == 0
+    assert item["provider_authorized"] is False and item["execution_authorized"] is False
+    assert client.post(evidence_url, headers=owner, json=record).json() == item
+    assert client.post(evidence_url, headers=owner, json={**record, "provider_reference": "OTHER-CASE"}).status_code == 409
+    assert client.post(evidence_url, headers=owner, json={**record, "request_key": str(uuid4())}).status_code == 409
+    review = {"decision": "accepted_for_local_review", "reason": "reference_checked",
+        "expected_revision": 0, "confirm_local_review_only": True}
+    review_url = evidence_admin+"/"+item["id"]+"/review"
+    assert client.post(review_url, headers=owner, json=review).status_code == 403
+    assert client.post(review_url.replace(app_id, live_id), headers=admin, json=review).status_code == 404
+    # The service itself rejects same-actor review independently of route roles.
+    from services.mpesa_certification import EvidenceDecision, review_evidence
+    from database.models import MpesaCertificationEvidence
+    import pytest
+    with SessionLocal() as db:
+        evidence = db.get(MpesaCertificationEvidence, item["id"])
+        with pytest.raises(ValueError, match="Independent reviewer"):
+            review_evidence(db, app=db.get(Application, app_id), environment="sandbox",
+                actor_id=evidence.submitted_by, evidence_id=item["id"], data=EvidenceDecision.model_validate(review))
+    reviewed = client.post(review_url, headers=admin, json=review)
+    assert reviewed.status_code == 200, reviewed.text
+    accepted = reviewed.json()
+    assert accepted["current_local_review"] is True and accepted["provider_authorized"] is False
+    assert accepted["revision"] == 1 and len(accepted["history"]) == 1
+    assert accepted["history"][0]["reviewed_by"] != accepted["submitted_by"]
+    assert client.post(review_url, headers=admin, json=review).status_code == 409
+    tenant_report = client.get(evidence_url, headers=finance)
+    assert tenant_report.json()["items"][0]["current_local_review"] is True
+    assert "reviewed_by" not in tenant_report.text and "profile_binding" not in tenant_report.text
+    assert "synthetic-private-key" not in tenant_report.text
+    # A second future-expiring and a historical expired reference exercise pagination and stale reviews.
+    second = client.post(evidence_url, headers=manager, json={**record,
+        "request_key": str(uuid4()), "provider_reference": "VOD-CASE-456"}).json()
+    assert second["status"] == "submitted"
+    expired = client.post(evidence_url, headers=owner, json={**record,
+        "request_key": str(uuid4()), "provider_reference": "VOD-CASE-EXPIRED",
+        "issued_on": (today-timedelta(days=2)).isoformat(), "expires_on": (today-timedelta(days=1)).isoformat()}).json()
+    assert expired["expired"] is True
+    assert client.post(evidence_admin+"/"+expired["id"]+"/review", headers=admin, json=review).status_code == 409
+    first = client.get(evidence_url+"?limit=1", headers=finance).json()
+    assert len(first["items"]) == 1 and first["next_cursor"]
+    next_page = client.get(evidence_url+"?limit=1&after="+first["next_cursor"], headers=finance).json()
+    assert next_page["items"][0]["id"] != first["items"][0]["id"]
+    assert client.get(evidence_url+"?limit=51", headers=finance).status_code == 422
+    revoked_review = client.post(review_url, headers=admin, json={**review, "expected_revision": 1,
+        "decision": "revoked", "reason": "provider_withdrawn"})
+    assert revoked_review.status_code == 200, revoked_review.text
+    assert revoked_review.json()["status"] == "revoked" and not revoked_review.json()["current_local_review"]
+    assert len(revoked_review.json()["history"]) == 2
+    assert client.post(review_url, headers=admin, json=review).status_code == 409
     fixtures = tenant_url.replace("collection-schedule", "mandate-fixtures")
     assert client.get(fixtures).status_code == 401
     assert client.get(fixtures, headers=viewer).status_code == 403
@@ -438,6 +515,11 @@ def test_human_collection_monitor_role_scope_and_no_store(client, admin_token):
         profile.mode = "disabled"
         profile.metadata_json = {"requested_capabilities": ["direct_debit"], "capabilities": {"direct_debit": False}}
         db.commit()
+    stale_report = client.get(evidence_url, headers=owner).json()
+    assert stale_report["profile_revision"] != evidence_revision
+    assert all(i["profile_changed"] and not i["current_local_review"] for i in stale_report["items"])
+    assert client.post(evidence_admin+"/"+second["id"]+"/review", headers=admin, json=review).status_code == 409
+    assert client.post(evidence_url, headers=owner, json=record).status_code == 409
     draft = client.get(readiness_url, headers=owner).json()
     assert draft["local_rehearsal_ready"] is False
     assert draft["checks"]["credential_fields_present"] is True

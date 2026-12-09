@@ -22,6 +22,9 @@ from services.mpesa_mandate_rehearsal import FixtureRegistration, register_fixtu
 from services.lender_repayment_snapshots import latest_snapshot
 from services.audit import write_audit
 from services.mpesa_authorization_readiness import assess_company_readiness
+from services.mpesa_certification import (
+    EvidenceSubmission, EvidenceDecision, list_evidence, submit_evidence, review_evidence,
+)
 
 router = APIRouter(tags=["M-PESA collection monitor"])
 TENANT_PATH = "/tenant-portal/merchants/{merchant_id}/applications/{application_id}/mpesa/collection-schedule"
@@ -199,3 +202,80 @@ def tenant_authorization_readiness(merchant_id: UUID, application_id: UUID,
 def admin_authorization_readiness(merchant_id: UUID, application_id: UUID,
                                   db: Session = Depends(get_db), _: User = Depends(_network_admin)):
     return _authorization_readiness(db, str(merchant_id), str(application_id))
+
+
+# Metadata-only certification workspace. No provider calls or financial actions.
+
+TENANT_EVIDENCE_PATH = TENANT_READINESS_PATH.replace("authorization-readiness", "certification-evidence")
+ADMIN_EVIDENCE_PATH = ADMIN_READINESS_PATH.replace("authorization-readiness", "certification-evidence")
+
+
+def _tenant_evidence_scope(db, user, mid, aid, *, write=False):
+    _financial_reporting_access(db, user, mid)
+    app, environment = _company_application(db, mid, aid, lock=write)
+    role = db.scalar(select(TenantUserMembership.role).where(
+        TenantUserMembership.user_id == user.id,
+        TenantUserMembership.merchant_id == mid,
+        TenantUserMembership.status == "active"))
+    can_submit = role in ("owner", "manager")
+    if write and not can_submit:
+        raise HTTPException(403, "Owner or manager role required")
+    return app, environment, can_submit
+
+
+@router.get(TENANT_EVIDENCE_PATH)
+def tenant_certification_evidence(merchant_id: UUID, application_id: UUID,
+        limit: int = Query(25, ge=1, le=50), after: UUID | None = None,
+        db: Session = Depends(get_db), user: User = Depends(get_current_active_user)):
+    app, environment, can_submit = _tenant_evidence_scope(db, user, str(merchant_id), str(application_id))
+    result = list_evidence(db, app=app, environment=environment, limit=limit, after=after)
+    return _fixture_response({**result, "can_submit": can_submit, "can_review": False})
+
+
+@router.post(TENANT_EVIDENCE_PATH)
+def tenant_submit_certification_evidence(merchant_id: UUID, application_id: UUID, data: EvidenceSubmission,
+        db: Session = Depends(get_db), user: User = Depends(get_current_active_user)):
+    mid, aid = str(merchant_id), str(application_id)
+    app, environment, _ = _tenant_evidence_scope(db, user, mid, aid, write=True)
+    try:
+        result, created = submit_evidence(db, app=app, environment=environment, actor_id=user.id, data=data)
+        if created:
+            write_audit(db, actor_type="user", actor_id=user.id, merchant_id=mid,
+                action="mpesa.certification.reference_submitted", resource_type="mpesa_certification",
+                resource_id=result["id"], metadata={"application_id": aid, "environment": environment,
+                    "product": data.product, "category": data.category})
+        db.commit()
+    except (ValueError, IntegrityError):
+        db.rollback()
+        raise HTTPException(409, "Reference conflicts or current profile is unavailable; refresh before submission") from None
+    return _fixture_response(result)
+
+
+@router.get(ADMIN_EVIDENCE_PATH)
+def admin_certification_evidence(merchant_id: UUID, application_id: UUID,
+        limit: int = Query(25, ge=1, le=50), after: UUID | None = None,
+        db: Session = Depends(get_db), _: User = Depends(_network_admin)):
+    app, environment = _company_application(db, str(merchant_id), str(application_id))
+    result = list_evidence(db, app=app, environment=environment, limit=limit, after=after, show_actors=True)
+    return _fixture_response({**result, "can_submit": False, "can_review": True})
+
+
+@router.post(ADMIN_EVIDENCE_PATH + "/{evidence_id}/review")
+def admin_review_certification_evidence(merchant_id: UUID, application_id: UUID, evidence_id: UUID,
+        data: EvidenceDecision, db: Session = Depends(get_db), user: User = Depends(_network_admin)):
+    mid, aid = str(merchant_id), str(application_id)
+    app, environment = _company_application(db, mid, aid, lock=True)
+    try:
+        result = review_evidence(db, app=app, environment=environment, actor_id=user.id,
+            evidence_id=evidence_id, data=data)
+        if result is None:
+            raise HTTPException(404, "Certification reference not found")
+        write_audit(db, actor_type="user", actor_id=user.id, merchant_id=mid,
+            action="mpesa.certification.local_review_recorded", resource_type="mpesa_certification",
+            resource_id=result["id"], metadata={"application_id": aid, "environment": environment,
+                "decision": data.decision, "reason": data.reason, "revision": result["revision"]})
+        db.commit()
+    except (ValueError, IntegrityError):
+        db.rollback()
+        raise HTTPException(409, "Independent review unavailable or conflicting; refresh before review") from None
+    return _fixture_response(result)

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import MpesaCertificationPanel from "@/components/business/mpesa-certification-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -65,6 +66,7 @@ function valid(data:Report, scope:Scope) {
 }
 
 export default function MpesaReadinessPanel({path,merchantId,applicationId,environment}:Scope) {
+  const [view,setView]=useState<"readiness"|"evidence">("readiness");
   const [report,setReport]=useState<Report|null>(null);
   const [busy,setBusy]=useState(true);
   const [error,setError]=useState("");
@@ -83,8 +85,12 @@ export default function MpesaReadinessPanel({path,merchantId,applicationId,envir
       .finally(()=>{if(!controller.signal.aborted)setBusy(false);});
     return ()=>controller.abort();
   },[path,merchantId,applicationId,environment,revision]);
-  return <section aria-label="M-PESA provider readiness" className="md:col-span-2">
-    <Card><CardHeader><CardTitle>Provider authorization readiness</CardTitle></CardHeader>
+  return <section aria-label="M-PESA provider readiness" className="md:col-span-2 space-y-3">
+    <div className="flex flex-wrap gap-2" aria-label="Provider readiness sections">
+      <Button type="button" variant={view==="readiness"?"default":"secondary"} aria-pressed={view==="readiness"} onClick={()=>setView("readiness")}>Readiness checklist</Button>
+      <Button type="button" variant={view==="evidence"?"default":"secondary"} aria-pressed={view==="evidence"} onClick={()=>setView("evidence")}>Certification evidence</Button>
+    </div>
+    {view==="evidence"?<MpesaCertificationPanel key={path} path={path} merchantId={merchantId} applicationId={applicationId} environment={environment}/>:<Card><CardHeader><CardTitle>Provider authorization readiness</CardTitle></CardHeader>
       <CardContent className="space-y-4">
         <div className="flex flex-wrap gap-2"><Badge className="bg-muted">{environment==="sandbox"?"Sandbox":"Production configuration"}</Badge><Badge className="border-amber-300">Live execution disabled</Badge></div>
         <p className="text-sm text-muted-foreground">Read-only local assessment for this application. Stored credentials, requested products and configuration flags are not proof of connection to Vodacom or authorization to collect money.</p>
@@ -115,6 +121,6 @@ export default function MpesaReadinessPanel({path,merchantId,applicationId,envir
           </div>
         </>}
       </CardContent>
-    </Card>
+    </Card>}
   </section>;
 }
