@@ -14,13 +14,14 @@ from sqlalchemy.orm import Session
 from core.access_control import get_current_active_user
 from database.models import TenantUserMembership, User
 from database.session import get_db
-from routers.merchant_network_admin import _network_admin
+from routers.merchant_network_admin import _network_admin, _company_application
 from routers.tenant_portal import _financial_reporting_access
 from services.collection_drafts import _scope
 from services.mpesa_collection_schedule import discover_schedule
 from services.mpesa_mandate_rehearsal import FixtureRegistration, register_fixture, list_fixtures, revoke_fixture
 from services.lender_repayment_snapshots import latest_snapshot
 from services.audit import write_audit
+from services.mpesa_authorization_readiness import assess_company_readiness
 
 router = APIRouter(tags=["M-PESA collection monitor"])
 TENANT_PATH = "/tenant-portal/merchants/{merchant_id}/applications/{application_id}/mpesa/collection-schedule"
@@ -172,3 +173,29 @@ def tenant_revoke_fixture(merchant_id: UUID, application_id: UUID, mandate_id: U
         db.rollback()
         raise HTTPException(409, "Test mandate cancellation unavailable") from None
     return _fixture_response(result)
+
+
+# Independent read-only readiness assessment for both environments.
+TENANT_READINESS_PATH = "/tenant-portal/merchants/{merchant_id}/applications/{application_id}/mpesa/authorization-readiness"
+ADMIN_READINESS_PATH = "/admin/merchant-network/tenants/{merchant_id}/mpesa-profiles/{application_id}/authorization-readiness"
+
+
+def _authorization_readiness(db, merchant_id, application_id):
+    app, environment = _company_application(db, merchant_id, application_id)
+    return JSONResponse(assess_company_readiness(db, app=app, environment=environment),
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.get(TENANT_READINESS_PATH)
+def tenant_authorization_readiness(merchant_id: UUID, application_id: UUID,
+                                   db: Session = Depends(get_db),
+                                   user: User = Depends(get_current_active_user)):
+    mid, aid = str(merchant_id), str(application_id)
+    _financial_reporting_access(db, user, mid)
+    return _authorization_readiness(db, mid, aid)
+
+
+@router.get(ADMIN_READINESS_PATH)
+def admin_authorization_readiness(merchant_id: UUID, application_id: UUID,
+                                  db: Session = Depends(get_db), _: User = Depends(_network_admin)):
+    return _authorization_readiness(db, str(merchant_id), str(application_id))

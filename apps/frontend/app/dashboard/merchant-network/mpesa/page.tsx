@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { FormEvent, useEffect, useState } from "react";
 import { CollectionScheduleMonitor } from "@/components/business/mpesa-collection-monitor";
+import MpesaReadinessPanel from "@/components/business/mpesa-readiness-panel";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -555,6 +556,7 @@ export default function CompanyMpesaProfilesPage() {
   const [merchantId, setMerchantId] = useState("");
   const [environment, setEnvironment] = useState<"sandbox" | "production">("sandbox");
   const [applicationId, setApplicationId] = useState("");
+  const [workspace, setWorkspace] = useState<"operations"|"readiness">("operations");
   useEffect(() => {
     if (!allowed) return;
     const controller = new AbortController();
@@ -587,6 +589,13 @@ export default function CompanyMpesaProfilesPage() {
         {merchantId && !apps.length && !applications.isFetching && <p className="text-sm text-muted-foreground">No active application for this environment. Create the corresponding company application first.</p>}
       </CardContent>
     </Card>
-    {merchantId && apps.some(app => app.id === applicationId) && <><ProfileEditor key={merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><DirectB2BPreview key={"b2b:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><CommissionPanel key={"commission:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><DirectDisbursementPanel key={"disbursement:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><CompanyReconciliationMonitor key={"reconciliation:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/>{environment === "sandbox" && <CollectionScheduleMonitor key={"collections:" + merchantId + ":" + applicationId} path={`/admin/merchant-network/tenants/${encodeURIComponent(merchantId)}/mpesa-profiles/${encodeURIComponent(applicationId)}/collection-schedule`}/>}</>}
+    {merchantId && apps.some(app => app.id === applicationId) && <>
+      <div role="tablist" aria-label="Company M-PESA workspace" className="flex flex-wrap gap-2">
+        <Button role="tab" type="button" aria-selected={workspace==="operations"} variant={workspace==="operations"?"default":"secondary"} onClick={()=>setWorkspace("operations")}>Configuration and operations</Button>
+        <Button role="tab" type="button" aria-selected={workspace==="readiness"} variant={workspace==="readiness"?"default":"secondary"} onClick={()=>setWorkspace("readiness")}>Provider readiness</Button>
+      </div>
+      {workspace==="readiness"?<MpesaReadinessPanel key={merchantId+":"+applicationId} merchantId={merchantId} applicationId={applicationId} environment={environment}
+        path={`/admin/merchant-network/tenants/${encodeURIComponent(merchantId)}/mpesa-profiles/${encodeURIComponent(applicationId)}/authorization-readiness`}/>:<><ProfileEditor key={merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><DirectB2BPreview key={"b2b:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><CommissionPanel key={"commission:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><DirectDisbursementPanel key={"disbursement:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/><CompanyReconciliationMonitor key={"reconciliation:" + merchantId + ":" + applicationId} merchantId={merchantId} applicationId={applicationId}/>{environment === "sandbox" && <CollectionScheduleMonitor key={"collections:" + merchantId + ":" + applicationId} path={`/admin/merchant-network/tenants/${encodeURIComponent(merchantId)}/mpesa-profiles/${encodeURIComponent(applicationId)}/collection-schedule`}/>}</>}
+    </>}
   </div>;
 }

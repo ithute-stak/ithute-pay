@@ -204,3 +204,49 @@ test("M-PESA mandate workspace registers and cancels synthetic records only", as
   await page.getByLabel("Your approved business").selectOption("tenant-b");
   await expect(workspace).toHaveCount(0);
 });
+
+test("M-PESA readiness distinguishes local flags from provider authorization", async ({page})=>{
+  const calls:string[]=[];
+  await mockPortal(page);
+  await page.route("**/api/v1/tenant-portal/merchants/*/applications",route=>route.fulfill({json:[
+    {id:"a1",name:"Active test",environment:"test",status:"active"},
+    {id:"a2",name:"Production",environment:"live",status:"active"},
+    {id:"a3",name:"Inactive test",environment:"test",status:"inactive"}]}));
+  await page.route("**/api/v1/tenant-portal/merchants/tenant-a/applications/*/mpesa/authorization-readiness",async route=>{
+    const request=route.request(), path=new URL(request.url()).pathname;
+    calls.push(request.method()+" "+path);
+    const sandbox=path.includes("/a1/");
+    return route.fulfill({json:{
+      source:"offline_mpesa_authorization_readiness",merchant_id:"tenant-a",application_id:sandbox?"a1":"a2",
+      environment:sandbox?"sandbox":"production",profile_status:sandbox?"application_profile":"not_configured",
+      inherited_profile_present:false,
+      credentials:{api_key_present:sandbox,public_key_present:sandbox,origin_present:sandbox},
+      checks:{application_profile:sandbox,credential_fields_present:sandbox,shortcode_ownership_matches:sandbox,
+        company_and_master_accounts_ready:sandbox,profile_configuration_checks_passed:sandbox,direct_debit_locally_configured:sandbox},
+      capabilities:["collection","reversal","query","payout","transfer","authorization","direct_debit"].map(product=>({
+        product,requested:product==="direct_debit",locally_configured:sandbox&&product==="direct_debit",provider_authorized:false})),
+      local_rehearsal_ready:sandbox,credential_connectivity_verified:false,provider_authorized:false,
+      customer_consent_verified:false,execution_authorized:false,dispatch_enabled:false,
+      activation_requirements:["provider_confirmed_application_credentials","provider_confirmed_products_and_direct_debit_terms",
+        "provider_test_and_certification_evidence","customer_consent_and_mandate_verification",
+        "approved_operational_controls_and_separate_release"]
+    }});
+  });
+  await page.goto("/business");
+  await page.getByRole("tab",{name:"Provider readiness",exact:true}).click();
+  const select=page.getByLabel("Readiness application");
+  await expect(select.locator("option")).toHaveText(["Select active application","Active test (Sandbox)","Production (Production)"]);
+  await select.selectOption("a1");
+  const panel=page.getByRole("region",{name:"M-PESA provider readiness"});
+  await expect(panel.getByText("Local checks passed",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Not verified",{exact:true})).toBeVisible();
+  await expect(panel.getByRole("row").filter({hasText:"Direct debit"})).toContainText("Pending");
+  await expect(panel.getByText("Live execution disabled",{exact:true})).toBeVisible();
+  await select.selectOption("a2");
+  await expect(panel.getByText("Not configured",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Sandbox only",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Local checks passed",{exact:true})).toHaveCount(0);
+  await page.getByLabel("Your approved business").selectOption("tenant-b");
+  await expect(panel).toHaveCount(0);
+  expect(calls.every(c=>c.startsWith("GET /api/v1/tenant-portal/merchants/tenant-a/"))).toBe(true);
+});

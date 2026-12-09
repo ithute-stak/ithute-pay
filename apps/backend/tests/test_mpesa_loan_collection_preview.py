@@ -317,6 +317,7 @@ def test_human_collection_monitor_role_scope_and_no_store(client, admin_token):
             if role != "outsider":
                 db.add(TenantUserMembership(user_id=user.id, merchant_id=company.id, role=role))
         company_id, app_id, live_id, foreign_id = company.id, app.id, live.id, foreign.id
+        profile_id = profile.id
         db.commit()
 
     def login(role):
@@ -352,6 +353,40 @@ def test_human_collection_monitor_role_scope_and_no_store(client, admin_token):
         assert client.get(url.replace(app_id,foreign_id),headers=headers).status_code == 404
         assert client.get(url+"?limit=51",headers=headers).status_code == 422
         assert client.post(url,headers=headers).status_code == 405
+    readiness_url = tenant_url.replace("collection-schedule", "authorization-readiness")
+    admin_readiness = admin_url.replace("collection-schedule", "authorization-readiness")
+    assert client.get(readiness_url).status_code == 401
+    assert client.get(readiness_url, headers=viewer).status_code == 403
+    assert client.get(readiness_url, headers=outsider).status_code == 404
+    assert client.get(admin_readiness, headers=finance).status_code == 403
+    for url, headers in ((readiness_url, finance), (admin_readiness, admin)):
+        assert client.get(url.replace(app_id, foreign_id), headers=headers).status_code == 404
+        assert client.post(url, headers=headers).status_code == 405
+        result = client.get(url, headers=headers)
+        assert result.status_code == 200, result.text
+        assert result.headers["cache-control"] == "no-store"
+        report = result.json()
+        assert report["environment"] == "sandbox"
+        assert report["credentials"] == {"api_key_present": True, "public_key_present": True, "origin_present": True}
+        assert report["local_rehearsal_ready"] is True
+        assert all(report["checks"].values())
+        assert report["provider_authorized"] is False
+        assert report["credential_connectivity_verified"] is False
+        assert report["customer_consent_verified"] is False
+        assert report["dispatch_enabled"] is False and report["execution_authorized"] is False
+        assert len(report["activation_requirements"]) == 5
+        products = {c["product"]: c for c in report["capabilities"]}
+        assert products["direct_debit"]["locally_configured"] is True
+        assert not products["direct_debit"]["requested"]
+        assert all(c["provider_authorized"] is False for c in products.values())
+        assert "synthetic-private-key" not in result.text and "synthetic-public" not in result.text
+        assert "111111" not in result.text and "https://company.example" not in result.text
+        production = client.get(url.replace(app_id, live_id), headers=headers)
+        assert production.status_code == 200, production.text
+        missing = production.json()
+        assert missing["environment"] == "production" and missing["profile_status"] == "not_configured"
+        assert not any(missing["credentials"].values())
+        assert missing["local_rehearsal_ready"] is False and missing["execution_authorized"] is False
     fixtures = tenant_url.replace("collection-schedule", "mandate-fixtures")
     assert client.get(fixtures).status_code == 401
     assert client.get(fixtures, headers=viewer).status_code == 403
@@ -397,6 +432,18 @@ def test_human_collection_monitor_role_scope_and_no_store(client, admin_token):
     assert revoked.json()["status"] == "offline_revoked"
     assert client.post(revoke, headers=owner).json() == revoked.json()
     assert client.get(fixtures, headers=finance).json()["items"] == [revoked.json()]
+    with SessionLocal() as db:
+        profile = db.get(ProviderConfiguration, profile_id)
+        profile.enabled = False
+        profile.mode = "disabled"
+        profile.metadata_json = {"requested_capabilities": ["direct_debit"], "capabilities": {"direct_debit": False}}
+        db.commit()
+    draft = client.get(readiness_url, headers=owner).json()
+    assert draft["local_rehearsal_ready"] is False
+    assert draft["checks"]["credential_fields_present"] is True
+    assert draft["checks"]["profile_configuration_checks_passed"] is False
+    direct_debit = next(c for c in draft["capabilities"] if c["product"] == "direct_debit")
+    assert direct_debit == {"product": "direct_debit", "requested": True, "locally_configured": False, "provider_authorized": False}
     with SessionLocal() as db:
         for model in (MandateCharge, PaymentIntent, ProviderTransaction, JournalEntry):
             assert db.scalar(select(func.count()).select_from(model)) == 0
