@@ -7,7 +7,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import case, func, literal, or_, select
 
 from database.models import ProviderConfiguration
 from database.models.mpesa_certification import MpesaCertificationEvidence as Evidence, MpesaCertificationReview as Review
@@ -171,3 +171,42 @@ def review_evidence(db, *, app, environment, actor_id, evidence_id, data):
     db.add(event)
     db.flush()
     return _payload(row, history+[event], binding, today, show_actors=True)
+
+
+CERTIFICATION_CATEGORIES = ("credentials", "product_permission", "certification_result", "operational_restrictions")
+
+
+def certification_summary(db, *, app, environment):
+    """Bounded metadata-only aggregate of the whole exact scope, independent of pagination.
+
+    A current review is a local documentary milestone, never provider authorization.
+    Stale/expired records take precedence over their historical review status.
+    """
+    revision, binding = _profile(db, app, environment)
+    today = business_date()
+    latest = (select(Review.decision).where(Review.evidence_id == Evidence.id)
+        .order_by(Review.revision.desc()).limit(1).correlate(Evidence).scalar_subquery())
+    stale = literal(True) if binding is None else or_(
+        Evidence.profile_binding != binding, Evidence.issued_on > today, Evidence.expires_on < today)
+    state = case(
+        (stale, "stale"),
+        (latest == "accepted_for_local_review", "current"),
+        (latest.is_(None), "pending"),
+        else_="adverse",
+    )
+    counts = {(product, category): dict(current=0, pending=0, stale=0, adverse=0)
+        for product in MPESA_CAPABILITY_KEYS for category in CERTIFICATION_CATEGORIES}
+    scoped = select(Evidence.product, Evidence.category, state.label("review_state")).where(
+        Evidence.merchant_id == app.merchant_id, Evidence.application_id == app.id,
+        Evidence.environment == environment).subquery()
+    rows = db.execute(select(scoped.c.product, scoped.c.category, scoped.c.review_state, func.count())
+        .group_by(scoped.c.product, scoped.c.category, scoped.c.review_state)).all()
+    for product, category, status, count in rows:
+        counts[(product, category)][status] = count
+    return {
+        "as_of": today.isoformat(), "profile_bound": revision is not None,
+        "products": [{"product": product, "categories": [
+            {"category": category, **counts[(product, category)]}
+            for category in CERTIFICATION_CATEGORIES]} for product in MPESA_CAPABILITY_KEYS],
+        "provider_authorized": False, "execution_authorized": False, "dispatch_enabled": False,
+    }
