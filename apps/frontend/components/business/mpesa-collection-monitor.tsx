@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import MpesaMandateWorkspace from "@/components/business/mpesa-mandate-workspace";
+import MpesaReadinessPanel from "@/components/business/mpesa-readiness-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -138,9 +139,28 @@ export function CollectionScheduleMonitor({ path }: { path: string }) {
 
 export default function TenantCollectionMonitor({ merchantId, applications }: { merchantId: string; applications: Application[] }) {
   const [application, setApplication] = useState("");
+  const [view, setView] = useState<"collections" | "readiness">("collections");
+  const [readinessApp, setReadinessApp] = useState("");
+  const readinessApps = applications.filter(a => ["test","live"].includes(a.environment) && a.status === "active");
+  const selectedReadiness = readinessApps.find(a => a.id === readinessApp);
   const [tab, setTab] = useState<"schedule" | "mandates">("schedule");
   const eligible = applications.filter(a => a.environment === "test" && a.status === "active");
   return <section className="md:col-span-2 space-y-3">
+    <div role="tablist" aria-label="M-PESA business workspace" className="flex flex-wrap gap-2">
+      <Button type="button" role="tab" aria-selected={view==="collections"} variant={view==="collections"?"default":"secondary"} onClick={()=>setView("collections")}>Loan collections</Button>
+      <Button type="button" role="tab" aria-selected={view==="readiness"} variant={view==="readiness"?"default":"secondary"} onClick={()=>setView("readiness")}>Provider readiness</Button>
+    </div>
+    {view==="readiness" ? <>
+      <div className="rounded-2xl border border-border bg-card p-4">
+        <label className="block text-sm font-medium">Readiness application<select className={selectClass} value={readinessApp} onChange={e=>setReadinessApp(e.target.value)}>
+          <option value="">Select active application</option>
+          {readinessApps.map(a=><option key={a.id} value={a.id}>{a.name} ({a.environment==="test"?"Sandbox":"Production"})</option>)}
+        </select></label>
+      </div>
+      {selectedReadiness&&<MpesaReadinessPanel key={merchantId+":"+readinessApp} merchantId={merchantId} applicationId={readinessApp}
+        environment={selectedReadiness.environment==="test"?"sandbox":"production"}
+        path={`/tenant-portal/merchants/${encodeURIComponent(merchantId)}/applications/${encodeURIComponent(readinessApp)}/mpesa/authorization-readiness`}/>}
+    </> : <>
     <div className="rounded-2xl border border-border bg-card p-4">
       <h2 className="text-lg font-bold">M-PESA loan collections</h2>
       <label className="mt-2 block text-sm font-medium">Collection test application<select className={selectClass} value={application} onChange={e=>{setApplication(e.target.value);setTab("schedule");}}><option value="">Select active test application</option>{eligible.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
@@ -153,6 +173,7 @@ export default function TenantCollectionMonitor({ merchantId, applications }: { 
       </div>
       {tab==="schedule" ? <CollectionScheduleMonitor key={merchantId+":"+application} path={`/tenant-portal/merchants/${encodeURIComponent(merchantId)}/applications/${encodeURIComponent(application)}/mpesa/collection-schedule`}/> :
         <MpesaMandateWorkspace key={merchantId+":"+application} path={`/tenant-portal/merchants/${encodeURIComponent(merchantId)}/applications/${encodeURIComponent(application)}/mpesa/mandate-fixtures`}/>}
+    </>}
     </>}
   </section>;
 }
