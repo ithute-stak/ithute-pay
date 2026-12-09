@@ -4,6 +4,7 @@ from sqlalchemy import select
 from database.models import ProviderConfiguration, TenantProviderAccount
 from integrations.mpesa.contracts import MPESA_CAPABILITY_KEYS
 from services.mpesa_direct_b2b_preview import _profile_checks
+from services.mpesa_certification import certification_summary
 from services.mpesa_pass_through_lifecycle import TransactionError
 from services.mpesa_pass_through_readiness import check_account_readiness
 
@@ -71,6 +72,7 @@ def assess_company_readiness(db, *, app, environment):
         "environment": environment, "profile_status": profile_status,
         "inherited_profile_present": bool(inherited),
         "credentials": credentials, "checks": checks, "capabilities": capabilities,
+        "certification_summary": certification_summary(db, app=app, environment=environment),
         "local_rehearsal_ready": environment == "sandbox" and all(checks.values()),
         "credential_connectivity_verified": False, "provider_authorized": False,
         "customer_consent_verified": False, "execution_authorized": False,
