@@ -21,7 +21,7 @@ provider amount/party information as final evidence.
 - Preserves the rule that no fee is earned until beneficiary payment succeeds;
   an unknown status must be queried, never re-submitted as a new payout.
 - Adds no publicly callable reconciliation endpoint, no live B2B/B2C
-  dispatcher, no SMS, and changes no direct M-Pesa/Golink integration.
+  dispatcher, no SMS, and changes no direct M-Pesa integration.
 
 ## Important trust boundary
 

@@ -30,7 +30,7 @@ routes must never be reused for merchant self-service without new RBAC.
 - The provider and regulatory approvals for an XXXX intermediary arrangement,
   certified provider queries, raw evidence retention, true notification
   delivery, and operational deployment remain unresolved.
-- Existing direct M-Pesa and optional Golink integrations are untouched.
+- The existing direct M-Pesa integration is untouched.
 
 Future milestones: recipient-authorized and idempotent notification outbox;
 alerting/assignment; provider-certified query and safe dispatcher; provider

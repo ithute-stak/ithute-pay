@@ -14,7 +14,7 @@ This phase closes two gaps in the pass-through reconciliation foundation.
    recorded, and replay of an identical confirmed result is idempotent.
 
 Alembic revision `0017_mpesa_pt_identity_receipts` creates both tables.
-Existing direct M-Pesa and Golink integration code is unchanged.
+Existing direct M-Pesa integration code is unchanged.
 Nothing here sends or receives money; the existing live pass-through
 execution path remains disabled.
 

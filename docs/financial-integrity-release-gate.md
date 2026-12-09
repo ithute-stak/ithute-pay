@@ -9,7 +9,7 @@
 ## Mandatory gates before production
 1. Open https://github.com/ithute-stak/ithute-pay/actions/workflows/financial-integrity.yml and verify a SUCCESSFUL main-branch run for the intended release commit.
 2. Check all other required build/publish workflows and image digest for the exact intended commit.
-3. Confirm direct M-PESA is preserved, Golink remains optional, and provider credentials/config have not changed unexpectedly.
+3. Confirm direct M-PESA is preserved, retired providers remain unavailable, and provider credentials/config have not changed unexpectedly.
 4. Back up PostgreSQL using a validated, encrypted, off-host destination; test restore into a DISPOSABLE database. Never run the test fixture against production.
 5. Capture current running Docker image digest, compose configuration, and migration state without printing secrets.
 6. Verify pending/unknown payments and reconciliation are accounted for before any switch; never replay unknown payment operations.

@@ -1,7 +1,7 @@
 """Atomic idempotent reservation for merchant payment provider operations.
 
 This is an opt-in service; callers must commit the reservation BEFORE
-dispatching money-moving requests. The existing M-PESA/Golink paths are not
+dispatching money-moving requests. The existing M-PESA paths are not
 automatically redirected through it.
 """
 from __future__ import annotations

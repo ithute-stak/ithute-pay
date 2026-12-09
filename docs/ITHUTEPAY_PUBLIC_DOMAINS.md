@@ -30,8 +30,8 @@ any backend version prefix (see `API_V1_PREFIX`); an origin is not an endpoint.
    after confirming any other authorized clients.
 5. Configure payment-provider callback URLs only after inspecting actual API
    router paths; do not guess webhook routes or expose secret-bearing URLs.
-6. Keep Golink collections and reconciliation disabled until sandbox certification.
+6. Verify retired providers are absent from configuration and the UI.
 7. Verify HTTPS, authenticated API calls, portal sign-in, callbacks, audit logs,
    health checks, rollback, and session/cookie security before production cutover.
 
-These domains do not certify Golink or change payment routing.
+These domains do not certify payment providers or change payment routing.

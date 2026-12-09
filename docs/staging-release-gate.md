@@ -9,7 +9,7 @@ regressions are reviewed.
 - Pin the exact tested Git commit and container image digest. Do not deploy
   `latest` or a mutable tag.
 - Inventory production volume names, PostgreSQL version, schemas, volumes,
-  environment variables, certificates, M-PESA keys and optional Golink config.
+  environment variables, certificates and M-PESA keys.
   Never copy live secrets into PRs, CI, screenshots or test fixtures.
 - Confirm a database backup and a **separate restore verification** with
   integrity checks before any production upgrade. Test on disposable staging
@@ -33,7 +33,7 @@ regressions are reviewed.
    Test backend health and authenticated portal flows; validate cookie/CSRF,
    CORS, tenant roles and API-key restrictions from an external test client.
 4. Verify own-shortcode routing stays test-only. Check existing **direct
-   M-PESA integration** and optional Golink integration separately under
+   M-PESA integration** under
    sandbox/test credentials, including failures, callbacks, idempotency and
    reconciliation. Do not enable live financial actions.
 5. For two unrelated tenant merchants test: cross-tenant API reads, URL
@@ -93,7 +93,7 @@ reconciliation and post-deploy verification.
 
 The preflight at `apps/backend/scripts/staging_preflight.py` validates only
 **non-secret release metadata**. It does not contact the container registry,
-GitHub, PostgreSQL, M-PESA or Golink, and passing does **not** deploy anything.
+GitHub, PostgreSQL or M-PESA, and passing does **not** deploy anything.
 
 Prepare a **non-secret JSON** manifest with the pinned image by digest, exact
 source commit, independently verified CI commit, reviewed staging backup and
@@ -133,14 +133,14 @@ switches are accepted; nested attachments, secret objects or arbitrary
 release notes must be kept outside the manifest.
 
 The required disabled switches include `RUN_BACKGROUND_JOBS`,
-`GOLINK_COLLECTIONS_ENABLED` and `SANDBOX_TEST_LAB_ENABLED` alongside
+`SANDBOX_TEST_LAB_ENABLED` alongside
 the original M-PESA, push, reconciliation and auto-migration controls. These
 attestations must match the actual staging Compose/runtime settings. The
 validator cannot itself prove those settings were applied in a running
 environment. The offline staging manifest must also explicitly include
 `IVERI_SANDBOX_READONLY_ENABLED`, `IVERI_SANDBOX_TOKENIZATION_ENABLED`
 and `IVERI_SANDBOX_DEBIT_TEST_ENABLED`, all as the string `"false"`.
-Older manifests lacking these switches must be updated before review.
+Older manifests lacking these switches must be updated before review. Remove retired-provider switches; they are now rejected as unknown fields.
 Existing production settings remain unchanged.
 
 

@@ -41,4 +41,4 @@ sudo docker exec -i -w /app/backend ithute-pay-ithute-pay-bridge-1 \
 - Complete provider-account-holder authorization for shared use of 38542, callback verification, idempotency and reconciliation. Review the earlier M-PESA sandbox getSession HTTP 400.
 - Only then separately enable scoped financial routes and background workers.
 
-LoanHub's own-shortcode paths and IthutePay's direct M-PESA provider remain unchanged. Golink stays optional.
+LoanHub's own-shortcode paths and IthutePay's direct M-PESA provider remain unchanged.

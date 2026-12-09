@@ -12,5 +12,3 @@ services:
       PORTAL_APP_URL: https://portal.pay.ithute.co.ls/portal
       CORS_ORIGINS: https://portal.pay.ithute.co.ls
       TRUSTED_HOSTS: api.pay.ithute.co.ls,portal.pay.ithute.co.ls,localhost,127.0.0.1
-      GOLINK_COLLECTIONS_ENABLED: "false"
-      GOLINK_RECONCILIATION_ENABLED: "false"

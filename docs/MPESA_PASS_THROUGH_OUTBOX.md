@@ -19,7 +19,7 @@ added here.
 - Beneficiary payout requires independently confirmed funding.
 - Refund reservation is blocked while beneficiary status is uncertain.
 - The intent table has **no dispatch worker** or live transfer API.
-- Existing direct M-Pesa, Golink and other payment integrations remain
+- Existing direct M-Pesa and other payment integrations remain
   unchanged, and platform fees remain tenant-agreement configurable.
 
 ## Still required for real transfers
