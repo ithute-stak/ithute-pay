@@ -1,6 +1,6 @@
 # M-PESA merchant certification evidence — implementation design
 
-Status: implemented local reference registry, pending regression and release; not provider certification. The existing authorization-readiness assessment stays read-only and remains independent of provider approval.
+Status: implemented local reference registry; not provider certification. The existing authorization-readiness assessment stays read-only and remains independent of provider approval.
 
 ## Scope and trust boundaries
 
@@ -48,3 +48,20 @@ reason, and explicit local-review-only confirmation.
 The browser uses the existing session/CSRF mechanism and displays the records under
 Provider readiness → Certification evidence. All responses explicitly disable
 authorization, execution and dispatch. There is no provider call or financial write.
+
+
+## Consolidated readiness checklist
+
+Both existing GET authorization-readiness endpoints include a certification_summary
+object with the Lesotho business date, exact profile binding availability, and a
+fixed matrix of seven products by four reference categories. Counters are
+current (accepted, unexpired, exact current binding), pending (current reference
+awaiting review), stale (expired, future-issued, unbound or changed profile),
+and adverse (current rejected, revoked or superseded reference). Stale status
+takes precedence over review status. Zero current entries mean the local review
+is missing, not that a particular Vodacom requirement has been proven mandatory.
+All scoped references are aggregated in the database independently of evidence
+history pagination. Only aggregate integers are exposed; no identifiers, document
+references or secret binding values are returned. Provider authorization,
+execution and dispatch remain false. No new database migration or write endpoint
+is introduced. Returning from the evidence tab refreshes the checklist.
