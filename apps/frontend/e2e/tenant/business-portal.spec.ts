@@ -207,6 +207,7 @@ test("M-PESA mandate workspace registers and cancels synthetic records only", as
 
 test("M-PESA readiness distinguishes local flags from provider authorization", async ({page})=>{
   const calls:string[]=[];
+  let submissions=0;
   await mockPortal(page);
   await page.route("**/api/v1/tenant-portal/merchants/*/applications",route=>route.fulfill({json:[
     {id:"a1",name:"Active test",environment:"test",status:"active"},
@@ -225,6 +226,13 @@ test("M-PESA readiness distinguishes local flags from provider authorization", a
         company_and_master_accounts_ready:sandbox,profile_configuration_checks_passed:sandbox,direct_debit_locally_configured:sandbox},
       capabilities:["collection","reversal","query","payout","transfer","authorization","direct_debit"].map(product=>({
         product,requested:product==="direct_debit",locally_configured:sandbox&&product==="direct_debit",provider_authorized:false})),
+      certification_summary:{as_of:"2026-12-09",profile_bound:sandbox,
+        provider_authorized:false,execution_authorized:false,dispatch_enabled:false,
+        products:["collection","reversal","query","payout","transfer","authorization","direct_debit"].map(product=>({
+          product,categories:["credentials","product_permission","certification_result","operational_restrictions"].map(category=>({
+            category,current:0,pending:sandbox&&product==="direct_debit"&&category==="product_permission"?submissions:0,stale:0,adverse:0
+          }))
+        }))},
       local_rehearsal_ready:sandbox,credential_connectivity_verified:false,provider_authorized:false,
       customer_consent_verified:false,execution_authorized:false,dispatch_enabled:false,
       activation_requirements:["provider_confirmed_application_credentials","provider_confirmed_products_and_direct_debit_terms",
@@ -242,7 +250,7 @@ test("M-PESA readiness distinguishes local flags from provider authorization", a
   await expect(panel.getByText("Not verified",{exact:true})).toBeVisible();
   await expect(panel.getByRole("row").filter({hasText:"Direct debit"})).toContainText("Pending");
   await expect(panel.getByText("Live execution disabled",{exact:true})).toBeVisible();
-  let submissions=0;
+  await expect(panel.getByRole("row").filter({hasText:"Direct debit"})).toContainText("Missing current review");
   const evidenceId="00000000-0000-4000-8000-000000000123";
   const safety={provider_authorized:false,execution_authorized:false,dispatch_enabled:false};
   const item={id:evidenceId,product:"direct_debit",category:"product_permission",provider_reference:"VOD-CASE-123",
@@ -274,9 +282,11 @@ test("M-PESA readiness distinguishes local flags from provider authorization", a
   await expect(panel.getByRole("button",{name:"Record local review"})).toHaveCount(0);
   expect(submissions).toBe(1);
   await panel.getByRole("button",{name:"Readiness checklist",exact:true}).click();
+  await expect(panel.getByRole("row").filter({hasText:"Direct debit"})).toContainText("1 pending");
   await select.selectOption("a2");
   await expect(panel.getByText("Not configured",{exact:true})).toBeVisible();
   await expect(panel.getByText("Sandbox only",{exact:true})).toBeVisible();
+  await expect(panel.getByRole("row").filter({hasText:"Direct debit"})).not.toContainText("1 pending");
   await expect(panel.getByText("Local checks passed",{exact:true})).toHaveCount(0);
   await page.getByLabel("Your approved business").selectOption("tenant-b");
   await expect(panel).toHaveCount(0);
