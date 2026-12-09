@@ -11,6 +11,17 @@ const productLabels = {
   collection:"C2B collections", reversal:"Reversals / refunds", query:"Transaction status query",
   payout:"B2C disbursements", transfer:"B2B transfers", authorization:"Two-stage C2B", direct_debit:"Direct debit",
 } as const;
+const categoryLabels = {
+  credentials:"Credentials", product_permission:"Product permission",
+  certification_result:"Certification result", operational_restrictions:"Operating restrictions",
+} as const;
+type Category = keyof typeof categoryLabels;
+type EvidenceCounts = {category:Category; current:number; pending:number; stale:number; adverse:number};
+type CertificationSummary = {
+  as_of:string; profile_bound:boolean;
+  products:{product:Product; categories:EvidenceCounts[]}[];
+  provider_authorized:false; execution_authorized:false; dispatch_enabled:false;
+};
 const checkLabels = {
   application_profile:"Independent application profile; no inherited conflict",
   credential_fields_present:"All credential fields present",
@@ -43,11 +54,34 @@ type Report = {
   credentials:Record<keyof typeof credentialLabels,boolean>;
   checks:Record<keyof typeof checkLabels,boolean>;
   capabilities:{product:Product;requested:boolean;locally_configured:boolean;provider_authorized:false}[];
+  certification_summary:CertificationSummary;
   local_rehearsal_ready:boolean; credential_connectivity_verified:false; provider_authorized:false;
   customer_consent_verified:false; execution_authorized:false; dispatch_enabled:false;
   activation_requirements:(keyof typeof requirements)[];
 };
 const owns = (obj:object,key:string) => Object.prototype.hasOwnProperty.call(obj,key);
+function validCertification(s:CertificationSummary) {
+  return !!s && typeof s.profile_bound==="boolean" && typeof s.as_of==="string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(s.as_of) &&
+    s.provider_authorized===false && s.execution_authorized===false && s.dispatch_enabled===false &&
+    Array.isArray(s.products) && s.products.length===Object.keys(productLabels).length &&
+    new Set(s.products.map(p=>p?.product)).size===Object.keys(productLabels).length &&
+    s.products.every(p=>!!p && owns(productLabels,p.product) &&
+      Array.isArray(p.categories) && p.categories.length===Object.keys(categoryLabels).length &&
+      new Set(p.categories.map(c=>c?.category)).size===Object.keys(categoryLabels).length &&
+      p.categories.every(c=>!!c && owns(categoryLabels,c.category) &&
+        [c.current,c.pending,c.stale,c.adverse].every(n=>Number.isSafeInteger(n)&&n>=0) &&
+        (s.profile_bound || (c.current===0 && c.pending===0 && c.adverse===0))));
+}
+function EvidenceCell({counts}:{counts:EvidenceCounts[]}) {
+  return <ul className="space-y-1 min-w-44">{counts.map(c=><li key={c.category} className="text-xs">
+    <span className="font-medium">{categoryLabels[c.category]}: </span>
+    <span>{c.current?c.current+" locally reviewed":"Missing current review"}</span>
+    {!!c.pending&&<span className="text-muted-foreground"> · {c.pending} pending</span>}
+    {!!c.stale&&<span className="text-amber-700 dark:text-amber-300"> · {c.stale} stale/expired</span>}
+    {!!c.adverse&&<span className="text-amber-700 dark:text-amber-300"> · {c.adverse} rejected/withdrawn</span>}
+  </li>)}</ul>;
+}
 function valid(data:Report, scope:Scope) {
   return !!data && data.source==="offline_mpesa_authorization_readiness" &&
     data.merchant_id===scope.merchantId && data.application_id===scope.applicationId && data.environment===scope.environment &&
@@ -57,6 +91,7 @@ function valid(data:Report, scope:Scope) {
     Array.isArray(data.capabilities)&&data.capabilities.length===Object.keys(productLabels).length&&
     new Set(data.capabilities.map(c=>c?.product)).size===Object.keys(productLabels).length&&
     data.capabilities.every(c=>!!c&&owns(productLabels,c.product)&&typeof c.requested==="boolean"&&typeof c.locally_configured==="boolean"&&c.provider_authorized===false) &&
+    validCertification(data.certification_summary) &&
     typeof data.local_rehearsal_ready==="boolean" &&
     data.local_rehearsal_ready===(scope.environment==="sandbox"&&Object.keys(checkLabels).every(k=>data.checks[k as keyof typeof checkLabels])) &&
     data.credential_connectivity_verified===false&&data.provider_authorized===false&&data.customer_consent_verified===false&&
@@ -87,7 +122,7 @@ export default function MpesaReadinessPanel({path,merchantId,applicationId,envir
   },[path,merchantId,applicationId,environment,revision]);
   return <section aria-label="M-PESA provider readiness" className="md:col-span-2 space-y-3">
     <div className="flex flex-wrap gap-2" aria-label="Provider readiness sections">
-      <Button type="button" variant={view==="readiness"?"default":"secondary"} aria-pressed={view==="readiness"} onClick={()=>setView("readiness")}>Readiness checklist</Button>
+      <Button type="button" variant={view==="readiness"?"default":"secondary"} aria-pressed={view==="readiness"} onClick={()=>{if(view!=="readiness"){setReport(null);setBusy(true);setRevision(v=>v+1);}setView("readiness");}}>Readiness checklist</Button>
       <Button type="button" variant={view==="evidence"?"default":"secondary"} aria-pressed={view==="evidence"} onClick={()=>setView("evidence")}>Certification evidence</Button>
     </div>
     {view==="evidence"?<MpesaCertificationPanel key={path} path={path} merchantId={merchantId} applicationId={applicationId} environment={environment}/>:<Card><CardHeader><CardTitle>Provider authorization readiness</CardTitle></CardHeader>
@@ -112,8 +147,10 @@ export default function MpesaReadinessPanel({path,merchantId,applicationId,envir
             {report.inherited_profile_present&&<p className="text-sm text-muted-foreground">An enabled inherited merchant profile exists; independent application configuration needs review.</p>}
           </div>
           <h3 className="font-medium">Product capability assessment</h3>
-          <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="border-b text-xs text-muted-foreground"><th scope="col" className="p-2">Product</th><th scope="col" className="p-2">Requested</th><th scope="col" className="p-2">Local flag</th><th scope="col" className="p-2">Provider verified</th></tr></thead><tbody>
-            {report.capabilities.map(c=><tr key={c.product} className="border-b"><td className="p-2 font-medium">{productLabels[c.product]}</td><td className="p-2">{c.requested?"Yes":"No"}</td><td className="p-2">{c.locally_configured?"Explicitly set":"Not set"}</td><td className="p-2">Pending</td></tr>)}
+          <p className="text-sm text-muted-foreground">Certification checklist as of {report.certification_summary.as_of}. Each category shows all references for this application and environment, including outstanding and historical entries. Current local reviews are documentary milestones only; they do not establish provider authorization.</p>
+          {!report.certification_summary.profile_bound&&<p className="rounded-xl border border-amber-300 p-3 text-sm">An exact current profile is required before any reference can count as a current local review.</p>}
+          <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="border-b text-xs text-muted-foreground"><th scope="col" className="p-2">Product</th><th scope="col" className="p-2">Requested</th><th scope="col" className="p-2">Local flag</th><th scope="col" className="p-2">Certification checklist</th><th scope="col" className="p-2">Provider verified</th></tr></thead><tbody>
+            {report.capabilities.map(c=><tr key={c.product} className="border-b"><td className="p-2 font-medium">{productLabels[c.product]}</td><td className="p-2">{c.requested?"Yes":"No"}</td><td className="p-2">{c.locally_configured?"Explicitly set":"Not set"}</td><td className="p-2"><EvidenceCell counts={report.certification_summary.products.find(p=>p.product===c.product)!.categories}/></td><td className="p-2">Pending</td></tr>)}
           </tbody></table></div>
           <div className="rounded-xl border border-amber-300 p-3 space-y-2 text-sm"><h3 className="font-medium">Required before live activation</h3>
             <ul className="list-disc space-y-1 pl-5">{report.activation_requirements.map(k=><li key={k}>{requirements[k]}</li>)}</ul>
