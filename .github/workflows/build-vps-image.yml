@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - feature/golink-optional-adapter
     paths:
       - 'Dockerfile'
       - 'apps/backend/**'
@@ -213,6 +212,15 @@ jobs:
           for name in required_false:
               assert os.environ.get(name, "").lower() in {"false", "0", "off", "no"}, name
           assert not any(name.startswith("GOLINK_") for name in os.environ), "retired provider environment present"
+          # Prevent a retired integration from reappearing in any delivered
+          # browser bundle, server-rendered page, route manifest or public asset.
+          retired_provider = "golink"
+          for root in (Path("/app/frontend/.next"), Path("/app/frontend/public")):
+              for asset in root.rglob("*"):
+                  assert retired_provider not in asset.name.lower(), f"Retired provider asset: {asset}"
+                  if asset.is_file() and asset.suffix.lower() in {".js", ".html", ".json", ".rsc", ".svg", ".css", ".txt"}:
+                      assert retired_provider not in asset.read_text(errors="ignore").lower(), f"Retired provider reference: {asset}"
+          print("Delivered portal contains no retired provider references")
           assert os.environ.get("ENVIRONMENT") == "staging"
           assert os.environ.get("MPESA_MODE") == "simulator"
           assert os.environ.get("MPESA_ENVIRONMENT") == "sandbox"
