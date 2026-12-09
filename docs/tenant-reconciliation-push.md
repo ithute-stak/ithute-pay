@@ -1,7 +1,7 @@
 # Tenant reconciliation push delivery (Phase 17)
 
 This component is **opt-in and OFF by default**. The existing direct M-PESA
-provider, optional Golink adapter, balances, settlements and payment routes are
+provider, balances, settlements and payment routes are
 not involved.
 
 ## Activation prerequisites

@@ -33,8 +33,6 @@ def safe_manifest():
             "MPESA_ENVIRONMENT": "sandbox",
             "ITHUTE_PUSH_ENABLED": "false",
             "ITHUTE_RECON_PUSH_DISPATCH_ENABLED": "false",
-            "GOLINK_COLLECTIONS_ENABLED": "false",
-            "GOLINK_RECONCILIATION_ENABLED": "false",
             "SANDBOX_TEST_LAB_ENABLED": "false",
             "AUTO_CREATE_PLATFORM_ADMIN": "false",
             "IVERI_SANDBOX_READONLY_ENABLED": "false",
@@ -107,8 +105,12 @@ def test_unapproved_provider_and_test_lab_flags_fail_closed():
     manifest["switches"]["GOLINK_COLLECTIONS_ENABLED"] = "true"
     manifest["switches"]["SANDBOX_TEST_LAB_ENABLED"] = "true"
     errors = validate_manifest(manifest)
-    assert any("GOLINK_COLLECTIONS_ENABLED" in error for error in errors)
+    assert any("switches has unrecognised fields" in error for error in errors)
     assert any("SANDBOX_TEST_LAB_ENABLED" in error for error in errors)
+    # Even a disabled legacy variable is no longer a valid manifest field.
+    manifest = safe_manifest()
+    manifest["switches"]["GOLINK_COLLECTIONS_ENABLED"] = "false"
+    assert validate_manifest(manifest) == ["switches has unrecognised fields"]
 
 
 def test_non_string_debug_and_missing_structural_objects_rejected():

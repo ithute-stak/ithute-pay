@@ -35,7 +35,7 @@ The new account is named `IthutePay Master Merchant`; it is a **platform record*
 
 - No API keys or LoanHub application issued; no live API binding is active.
 - No tenant contract is created: master merchant may not enroll itself as tenant.
-- No custody sharing, collections, payouts, settlements, workers, Golink, or provider flags are activated.
+- No custody sharing, collections, payouts, settlements, workers, or provider flags are activated.
 - IthutePay charges of zero are the requested policy only, not yet enforced in the fee engine. Provider charges may still apply.
 - LoanHub's own-shortcode payment paths remain unchanged; switching those paths requires separate contract and tests.
 - Direct M-PESA sandbox session authentication currently returns HTTP 400 from the VPS client and needs a separate fix.

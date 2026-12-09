@@ -24,7 +24,7 @@ be overridden by approved, versioned tenant commercial agreements.
 - Keep `PlatformMerchantSettings.shared_custody_enabled=False` and existing
   `TenantProviderAccount.enabled=False` gates untouched.
 - Preserve `integrations.mpesa`, `services.payments`, `services.fees`,
-  existing direct provider integrations, Golink, and settlement accounting.
+  existing direct provider integrations, and settlement accounting.
 - Do not use the simple reference SQL in the prior offline bundle as an Alembic
   migration. Reconcile models and accounting with the production schema first.
 - The returned provider cost is an *estimate*: 1% incoming / 0% outgoing by

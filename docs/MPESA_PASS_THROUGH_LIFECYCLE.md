@@ -36,6 +36,6 @@ an independently authenticated, tenant-checked, amount-checked integration.
 - An explicit production feature flag that defaults to disabled.
 
 This PR adds **no new API for fund transfers**, no DB table, and no live
-M-Pesa call. Existing direct M-Pesa and Golink adapters are unchanged.
+M-Pesa call. The existing direct M-Pesa adapter is unchanged.
 
 Test: `cd apps/backend && python -m pytest -q tests/test_mpesa_pass_through_lifecycle.py`.

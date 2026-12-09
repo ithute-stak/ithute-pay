@@ -7,7 +7,7 @@ Operate IthutePay as a multi-tenant payment orchestration platform. Ithute owns
 the master platform, provider connections, routing and contractual fees; each
 tenant owns its application credentials, customers, transactions, commercial
 agreement and reporting scope. Direct Vodacom Lesotho M-PESA is retained as an
-independent core rail; Golink remains optional.
+independent core rail; retired providers are not supported.
 
 ## Two approved operating modes
 1. `own_shortcode`: tenant has an approved provider shortcode. Ithute applies
@@ -155,5 +155,5 @@ risk limits, per-tenant financial exposure, audit and support operations.
 7. Independent review and regulatory/provider approvals before shared-custody
    release; stage, certify, then gradual production rollout.
 
-Do not replace existing M-PESA or Golink integrations, mutate existing
+Do not replace the existing M-PESA integration, mutate existing
 production balances, or deploy money-moving routes from this design alone.

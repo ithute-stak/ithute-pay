@@ -20,7 +20,7 @@ phone number, email address, merchant/customer destination or delivery token.
   same database transaction.
 - Drafts are tenant/application scoped and cannot be prepared for closed
   investigations. The service has no provider, SMS, push or email calls.
-- Original M-Pesa and Golink integrations remain unchanged.
+- The original M-Pesa integration remains unchanged.
 
 Alembic revision `0019_mpesa_pt_notice_drafts` creates the passive
 notification table after revision `0018_mpesa_pt_exception_cases`.

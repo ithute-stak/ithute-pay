@@ -18,7 +18,7 @@ This safe increment adds
   than synthesizing success from a successful HTTP/INS response code.
 - Does not update the database, call `reconcile_authenticated_query`, post
   accounting, submit B2B/B2C, refund or send SMS.
-- Leaves the direct M-Pesa and Golink integrations untouched.
+- Leaves the direct M-Pesa integration untouched.
 
 The raw field names in the probe are **candidate fields** that must be
 confirmed with Vodacom Lesotho. The current code does not assert Vodacom

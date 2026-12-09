@@ -35,4 +35,4 @@ populated audit records.
 - Approved provider live-payment contract, regulated funds-handling review,
   sandbox recovery testing and production deployment sign-off.
 
-Original direct M-Pesa and optional Golink integrations remain unchanged.
+The original direct M-Pesa integration remains unchanged.

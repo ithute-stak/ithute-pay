@@ -18,7 +18,7 @@ customer notifications, or settlement.
 4. For an approved staging-only scheduled capture, supply `MPESA_PT_MONITOR_SCHEDULER_ENABLED=true` and the three `MPESA_PT_MONITOR_{MERCHANT_ID,APPLICATION_ID,ACTOR_USER_ID}` UUIDs, then run the preflight with `--verify-scheduler`. The tool checks syntax only; separately confirm the actor is an active platform admin and that merchant/application scope is correct.
 5. In staging, manually run one isolated monitoring capture, and repeat it in the same UTC hour. Verify one run per tenant/app/hour, no duplicated alerts and no fund/provider calls.
 6. Test cross-tenant access denial, read-only history, alert acknowledgement audit, and that no alert triggers an outbound notification.
-7. Confirm direct M-PESA and Golink adapters remain unchanged and test their existing sandbox regressions.
+7. Confirm the direct M-PESA adapter remains unchanged and test its existing sandbox regressions.
 8. Review remaining high-severity unresolved alerts before a production monitoring rollout; obtain the operational owner's approval.
 
 ## Explicit fail-closed boundaries

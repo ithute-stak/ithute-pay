@@ -29,7 +29,7 @@ The Phase 11 code is an **internal Python module only** with no public
 endpoint or background scheduler. Operators cannot access it through a
 new API route, and no production job is activated by merging.
 
-All existing direct M-Pesa and Golink paths remain unchanged. Before
+All existing direct M-Pesa paths remain unchanged. Before
 using this operationally, implement access-controlled operator review,
 audit logging, credentials-scoped provider query, raw evidence retention,
 financial reconciliation, and alerting. Production safety also depends on

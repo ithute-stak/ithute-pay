@@ -25,4 +25,4 @@ creation, custody, provider operations or fee posting.
   PostgreSQL migration rehearsal. A disposable PostgreSQL rehearsal remains
   a release gate.
 
-The original M-Pesa and Golink integrations remain untouched.
+The original M-Pesa integration remains untouched.
