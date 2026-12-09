@@ -242,6 +242,38 @@ test("M-PESA readiness distinguishes local flags from provider authorization", a
   await expect(panel.getByText("Not verified",{exact:true})).toBeVisible();
   await expect(panel.getByRole("row").filter({hasText:"Direct debit"})).toContainText("Pending");
   await expect(panel.getByText("Live execution disabled",{exact:true})).toBeVisible();
+  let submissions=0;
+  const evidenceId="00000000-0000-4000-8000-000000000123";
+  const safety={provider_authorized:false,execution_authorized:false,dispatch_enabled:false};
+  const item={id:evidenceId,product:"direct_debit",category:"product_permission",provider_reference:"VOD-CASE-123",
+    restrictions_reference:null,issued_on:"2026-01-01",expires_on:null,submitted_at:"2026-01-01T12:00:00Z",
+    revision:0,status:"submitted",expired:false,profile_changed:false,current_local_review:false,history:[],...safety};
+  await page.route("**/api/v1/tenant-portal/merchants/tenant-a/applications/a1/mpesa/certification-evidence", async route=>{
+    if(route.request().method()==="POST"){
+      const data=route.request().postDataJSON();
+      expect(data).toMatchObject({expected_profile_revision:"a".repeat(64),product:"direct_debit",category:"product_permission",
+        provider_reference:"VOD-CASE-123",issued_on:"2026-01-01",confirm_reference_only:true});
+      expect(data.request_key).toMatch(/^[0-9a-f-]{36}$/);
+      submissions++;
+      return route.fulfill({json:item});
+    }
+    return route.fulfill({json:{source:"local_mpesa_certification_evidence",merchant_id:"tenant-a",application_id:"a1",
+      environment:"sandbox",profile_revision:"a".repeat(64),items:submissions?[item]:[],next_cursor:null,
+      can_submit:true,can_review:false,...safety}});
+  });
+  await panel.getByRole("button",{name:"Certification evidence",exact:true}).click();
+  await expect(panel.getByText("No certification evidence on this page.")).toBeVisible();
+  const submit=panel.getByRole("button",{name:"Submit for local review"});
+  await expect(submit).toBeDisabled();
+  await panel.getByLabel("Provider case / document reference").fill("VOD-CASE-123");
+  await panel.getByLabel("Issued on").fill("2026-01-01");
+  await panel.getByLabel("I am submitting a non-sensitive reference only",{exact:false}).check();
+  await submit.click();
+  await expect(panel.getByText("VOD-CASE-123",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Awaiting local review",{exact:true})).toBeVisible();
+  await expect(panel.getByRole("button",{name:"Record local review"})).toHaveCount(0);
+  expect(submissions).toBe(1);
+  await panel.getByRole("button",{name:"Readiness checklist",exact:true}).click();
   await select.selectOption("a2");
   await expect(panel.getByText("Not configured",{exact:true})).toBeVisible();
   await expect(panel.getByText("Sandbox only",{exact:true})).toBeVisible();
