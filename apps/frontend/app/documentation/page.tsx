@@ -425,7 +425,7 @@ export default function PublicDocumentationPage() {
       <header className="sticky top-0 z-40 border-b border-border/70 bg-background/90 backdrop-blur-xl">
         <div className="mx-auto flex w-full max-w-[1500px] items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:px-8">
           <Link href="/documentation" className="flex min-w-0 items-center gap-3">
-            <img src="/brand/ithute-pay-bridge-horizontal.svg" alt="Ithute Pay Bridge" className="h-11 w-auto max-w-[220px] rounded-xl bg-white p-1.5" />
+            <img src="/brand/ithute-pay-bridge-horizontal.svg" alt="IthutePay" className="h-11 w-auto max-w-[220px] rounded-xl bg-white p-1.5" />
             <span className="hidden text-xs font-black uppercase tracking-[.2em] text-muted-foreground xl:inline">Developer documentation</span>
           </Link>
           <div className="flex items-center gap-2">
@@ -441,7 +441,7 @@ export default function PublicDocumentationPage() {
             <div className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/8 px-3 py-1.5 text-xs font-bold text-slate-200">
               <BookOpenText className="h-4 w-4 text-green-300" /> Public integration guide · No sign-in required
             </div>
-            <h1 className="mt-5 max-w-4xl text-4xl font-black leading-tight sm:text-5xl lg:text-6xl">Build on Ithute Pay Bridge with predictable payment states.</h1>
+            <h1 className="mt-5 max-w-4xl text-4xl font-black leading-tight sm:text-5xl lg:text-6xl">Build on IthutePay with predictable payment states.</h1>
             <p className="mt-5 max-w-3xl text-base leading-8 text-slate-300 sm:text-lg">Use the gateway for school fees, loan repayments and disbursements, insurance premiums, merchant collections, payouts, settlements, direct debit mandates and signed webhooks.</p>
             <div className="mt-7 flex flex-wrap gap-3">
               <Button asChild size="lg" className="bg-white text-[#062b4d] hover:bg-slate-100"><a href="#quick-start"><Code2 className="h-4 w-4" />Quick start</a></Button>
@@ -558,7 +558,7 @@ export default function PublicDocumentationPage() {
         </section>
 
         <section id="callbacks" className="mt-16 scroll-mt-28 space-y-6">
-          <SectionTitle eyebrow="Provider callbacks" title="M-Pesa callback, result, timeout and return URLs" description="These are provider-facing gateway endpoints. Client systems do not receive raw M-Pesa payloads; Ithute Pay Bridge normalizes provider results and then publishes signed client webhooks." />
+          <SectionTitle eyebrow="Provider callbacks" title="M-Pesa callback, result, timeout and return URLs" description="These are provider-facing gateway endpoints. Client systems do not receive raw M-Pesa payloads; IthutePay normalizes provider results and then publishes signed client webhooks." />
           <div className="grid gap-4 lg:grid-cols-2">
             <Card><CardHeader><CardTitle>Callback URL</CardTitle></CardHeader><CardContent className="space-y-3"><Endpoint method="POST" path="/api/v1/provider-callbacks/mpesa/callback" description="Receives provider completion callbacks and applies them idempotently." /><CodeBlock language="json" code={mpesaResult} /></CardContent></Card>
             <Card><CardHeader><CardTitle>Result URL</CardTitle></CardHeader><CardContent className="space-y-3"><Endpoint method="POST" path="/api/v1/provider-callbacks/mpesa/result" description="Receives final provider result notifications for supported M-Pesa operations." /><CodeBlock language="json" code={mpesaAck} /></CardContent></Card>
@@ -568,7 +568,7 @@ export default function PublicDocumentationPage() {
         </section>
 
         <section id="webhooks" className="mt-16 scroll-mt-28 space-y-6">
-          <SectionTitle eyebrow="Client notifications" title="Signed webhooks to schools, lenders, insurers and other clients" description="After provider processing, Pay Bridge sends normalized events to the client's configured HTTPS webhook. The client should verify the signature, deduplicate by event ID, record the business event, then notify its own frontend through WebSockets or another realtime mechanism." />
+          <SectionTitle eyebrow="Client notifications" title="Signed webhooks to schools, lenders, insurers and other clients" description="After provider processing, IthutePay sends normalized events to the client's configured HTTPS webhook. The client should verify the signature, deduplicate by event ID, record the business event, then notify its own frontend through WebSockets or another realtime mechanism." />
           <Card>
             <CardHeader><CardTitle>Example payment.succeeded webhook</CardTitle></CardHeader>
             <CardContent className="space-y-4"><CodeBlock language="http" code={webhookExample} /><CodeBlock language="text" code={`signed_payload = timestamp + "." + raw_request_body\nexpected = HMAC_SHA256(webhook_signing_secret, signed_payload)\nheader = "t=<timestamp>,v1=<hex-digest>"`} /><p className="text-sm leading-6 text-muted-foreground">Return a 2xx response quickly. Perform downstream posting asynchronously and make the handler idempotent using <code>X-IPB-Event-ID</code>.</p></CardContent>
@@ -619,7 +619,7 @@ export default function PublicDocumentationPage() {
       </div>
 
       <footer className="border-t border-border/70 py-8">
-        <div className="mx-auto flex w-full max-w-[1500px] flex-col gap-2 px-4 text-xs text-muted-foreground sm:px-6 lg:px-8"><p className="font-bold text-foreground">Ithute Pay Bridge · Ithute Solutions</p><p>Public developer documentation. Credentials, provider secrets and operational controls remain protected behind platform authentication.</p></div>
+        <div className="mx-auto flex w-full max-w-[1500px] flex-col gap-2 px-4 text-xs text-muted-foreground sm:px-6 lg:px-8"><p className="font-bold text-foreground">IthutePay · Ithute Solutions</p><p>Public developer documentation. Credentials, provider secrets and operational controls remain protected behind platform authentication.</p></div>
       </footer>
     </main>
   );

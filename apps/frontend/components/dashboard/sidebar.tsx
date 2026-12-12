@@ -89,10 +89,10 @@ export function SidebarContent({
     <div className="flex h-full flex-col border-r border-sidebar-border bg-sidebar/95 text-sidebar-foreground shadow-[10px_0_40px_rgba(6,43,85,.06)] backdrop-blur-xl">
       <div className={cn("border-b border-sidebar-border py-4", collapsed ? "px-2" : "px-4")}>
         <Link href="/dashboard" onClick={onNavigate} className={cn("flex items-center", collapsed ? "justify-center" : "gap-3")} title="Choose provider">
-          <img src="/brand/ithute-pay-bridge-icon.svg" alt="Ithute Pay Bridge" className="h-11 w-11 shrink-0 rounded-2xl border border-sidebar-border bg-white p-1 shadow-sm" />
+          <img src="/brand/ithute-pay-bridge-icon.svg" alt="IthutePay" className="h-11 w-11 shrink-0 rounded-2xl border border-sidebar-border bg-white p-1 shadow-sm" />
           {!collapsed && (
             <div className="min-w-0">
-              <p className="truncate text-sm font-black text-sidebar-foreground">Ithute Pay Bridge</p>
+              <p className="truncate text-sm font-black text-sidebar-foreground">IthutePay</p>
               <p className="text-[10px] font-extrabold uppercase tracking-[.18em] text-primary">Provider-first console</p>
             </div>
           )}

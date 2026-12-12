@@ -32,7 +32,7 @@ export default function DashboardPage() {
     <div className="w-full min-w-0">
       <PageHeader
         title="Choose a payment provider"
-        description="Start by selecting the rail you want to operate. Pay Bridge will then show only the services, tests and guidance relevant to that provider, while platform administration stays available separately."
+        description="Start by selecting the rail you want to operate. IthutePay will then show only the services, tests and guidance relevant to that provider, while platform administration stays available separately."
         actions={<Button variant="secondary" onClick={() => router.push("/dashboard/providers")}><Settings2 className="h-4 w-4" />Provider setup</Button>}
       />
 

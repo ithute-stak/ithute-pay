@@ -58,12 +58,12 @@ class _PayHomePageState extends State<PayHomePage> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Row(
+        title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.account_balance_wallet_rounded, color: _blue),
-            SizedBox(width: 10),
-            Text('IthutePay', style: TextStyle(fontWeight: FontWeight.w800)),
+            Image.asset('assets/ithutepay-icon.png', width: 32, height: 32, excludeFromSemantics: true),
+            const SizedBox(width: 10),
+            const Text('IthutePay', style: TextStyle(fontWeight: FontWeight.w800)),
           ],
         ),
         actions: [

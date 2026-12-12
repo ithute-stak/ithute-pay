@@ -3,7 +3,7 @@ import "./globals.css";
 import { StoreProvider } from "@/components/providers/store-provider";
 
 export const metadata: Metadata = {
-  title: "Ithute Pay",
+  title: "IthutePay",
   description: "Centralized payment infrastructure for Ithute and external projects by Ithute Solutions",
   icons: { icon: "/brand/ithute-pay-bridge-icon.svg" },
 };
