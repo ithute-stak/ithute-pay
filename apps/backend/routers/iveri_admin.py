@@ -695,7 +695,7 @@ def sandbox_tokenization_test(merchant_id: str, application_id: str, environment
         result=tokenization.tokenize_approved_test_fixture(cfg,expiry=data.expiry,
             operator_confirmed_test=True,legacy_confirmed=True,acquirer_confirmed_test_instrument=True)
         outcome=result.outcome
-        if outcome not in ("reported_test_token","review_required","correlation_mismatch",
+        if outcome not in ("reported_test_token","review_required","uncorrelated_gateway_error","correlation_mismatch",
                            "http_review_required","response_review_required","transport_unavailable"):
             outcome="response_review_required"
         code=result.http_status
@@ -705,9 +705,18 @@ def sandbox_tokenization_test(merchant_id: str, application_id: str, environment
                 or result.token is None or result.request_id is None
                 or result.config_binding!=tokenization.config_binding(cfg)):
             outcome="response_review_required"
+        provider_code=None
+        raw_code=result.provider_code
+        if (code==200 and outcome in ("reported_test_token","review_required","uncorrelated_gateway_error")
+                and isinstance(raw_code,str) and raw_code.isascii() and raw_code.isdecimal() and 1<=len(raw_code)<=4):
+            provider_code=raw_code
+        if outcome=="uncorrelated_gateway_error" and (provider_code is None or int(provider_code)==0):
+            outcome="response_review_required"
+            provider_code=None
     except Exception:
         outcome="transport_unavailable"
         code=None
+        provider_code=None
     # Only explicitly requested, correlated fixed test tokens may be encrypted.
     # Re-lock the current profile after I/O; no stale credential evidence is retained.
     retained_id=None
@@ -729,12 +738,12 @@ def sandbox_tokenization_test(merchant_id: str, application_id: str, environment
     if audit is None:
         raise HTTPException(500,"Tokenization evidence unavailable")
     observed_at=datetime.now(timezone.utc).isoformat()
-    audit.metadata_json={**audit.metadata_json,"outcome":outcome,"http_status":code,"observed_at":observed_at,
+    audit.metadata_json={**audit.metadata_json,"outcome":outcome,"http_status":code,"provider_code":provider_code,"observed_at":observed_at,
         "token_retained":retained_id is not None,"retention_status":retention_status,"retained_token_id":retained_id}
     db.commit()
     return {"schema_version":1,"source":"sandbox_tokenization_test","environment":"sandbox",
         "profile_version":data.expected_version,"command":"PANToken","authentication":"legacy",
-        "outcome":outcome,"http_status":code,"observed_at":observed_at,"audit_id":audit_id,
+        "outcome":outcome,"http_status":code,"provider_code":provider_code,"observed_at":observed_at,"audit_id":audit_id,
         "token_reported":outcome=="reported_test_token","token_retained":retained_id is not None,
         "retention_status":retention_status,"retained_token_id":retained_id,
         "authentication_verified":False,"provider_certified":False,"payment_authorized":False,

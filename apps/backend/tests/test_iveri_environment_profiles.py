@@ -431,6 +431,7 @@ def test_staged_profiles(monkeypatch):
         assert response.status_code==200,response.text
         result=response.json()
         assert result["token_reported"] is True and result["token_retained"] is False
+        assert result["provider_code"]=="0"
         assert all(result[k] is False for k in ("authentication_verified","provider_certified",
             "payment_authorized","execution_authorized","dispatch_enabled","posting_enabled","live_enabled"))
         assert response.headers["cache-control"]=="no-store"
@@ -442,6 +443,7 @@ def test_staged_profiles(monkeypatch):
         with Session(engine) as db:
             audit=db.get(AuditLog,result["audit_id"])
             assert audit.metadata_json["outcome"]=="reported_test_token"
+            assert audit.metadata_json["provider_code"]=="0"
             assert audit.metadata_json["token_retained"] is False
             assert all(secret not in str(audit.metadata_json) for secret in (token_id,request_id,tokenization._TEST_PAN))
             from datetime import timedelta
@@ -788,8 +790,13 @@ def test_staged_profiles(monkeypatch):
         assert client.post(rehearsal_url,json=request).status_code==409
         legacy_report=client.post(rehearsal_url,json={**request,"expected_version":2})
         assert legacy_report.status_code==200,legacy_report.text
-        assert legacy_report.json()["digest_signing"]=="not_applicable"
-        assert legacy_report.json()["network_request_sent"] is False
+        legacy_evidence=legacy_report.json()
+        assert legacy_evidence["authentication"]=="legacy" and legacy_evidence["digest_signing"]=="not_applicable"
+        assert legacy_evidence["provider_authentication"]=="unverified"
+        assert all(legacy_evidence[k] is False for k in ("network_request_sent","authentication_verified",
+            "provider_certified","execution_authorized","dispatch_enabled","posting_enabled","live_enabled"))
+        assert data["certificate_id"] not in legacy_report.text
+        assert data["provider_application_id"] not in legacy_report.text
         monkeypatch.setattr(settings,"IVERI_SANDBOX_READONLY_ENABLED",True)
         assert client.post(enquiry_url,json=enquiry_request).status_code==409
         assert not gateway_calls
@@ -832,6 +839,56 @@ def test_staged_profiles(monkeypatch):
             assert unavailable["local_checks"]["dedicated_encryption_key"]=="blocked"
             assert unavailable["local_checks"]["scope_bound_envelope"]=="blocked"
             assert unavailable["activation_decision"]=="no_go"
+    engine.dispose()
+
+
+def test_uncorrelated_tokenization_evidence_is_sanitized_and_never_retained(monkeypatch):
+    from datetime import date,timedelta
+    from providers.iveri import tokenization
+    from database.models import PaymentToken
+    monkeypatch.setattr(settings,"DATA_ENCRYPTION_KEY","synthetic-test-encryption-key-only-12345")
+    monkeypatch.setattr(settings,"IVERI_SANDBOX_TOKENIZATION_ENABLED",True)
+    engine=create_engine("sqlite://",poolclass=StaticPool,connect_args={"check_same_thread":False})
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        merchant=Merchant(name="Fixture",slug="gateway-error-fixture")
+        db.add(merchant);db.flush()
+        application=Application(merchant_id=merchant.id,name="Test",environment="test")
+        db.add(application);db.commit()
+        mid,aid=merchant.id,application.id
+    api=FastAPI();api.include_router(router)
+    def session():
+        with Session(engine) as db:
+            yield db
+    api.dependency_overrides[get_db]=session
+    api.dependency_overrides[get_current_active_user]=lambda:SimpleNamespace(id="fixture-admin",role="platform_admin")
+    url=f"/admin/iveri/merchants/{mid}/applications/{aid}/environment-profiles/sandbox"
+    data={"expected_version":0,"certificate_id":"11111111-1111-4111-8111-111111111111",
+          "provider_application_id":"22222222-2222-4222-8222-222222222222",
+          "authentication":"legacy","currency":"LSL","products":["collections"]}
+    expiry=date.today().strftime("%m%y")
+    request={"expected_version":1,"expiry":expiry,"confirm_acquirer_test_application":True,
+             "confirm_legacy_authentication":True,"confirm_acquirer_test_instrument":True,"retain_test_token":True}
+    with TestClient(api) as client:
+        assert client.put(url,json=data).status_code==200
+        for raw,expected,code in (("255","uncorrelated_gateway_error","255"),("private-sentinel","response_review_required",None),
+                                  ("0000","response_review_required",None)):
+            monkeypatch.setattr(tokenization,"tokenize_approved_test_fixture",
+                lambda *args,**kwargs:tokenization.TokenizationEvidence("uncorrelated_gateway_error",200,raw))
+            response=client.post(url+"/tokenization-test",json=request)
+            assert response.status_code==200,response.text
+            result=response.json()
+            assert result["outcome"]==expected and result["provider_code"]==code
+            assert result["retention_status"]=="not_reported" and result["retained_token_id"] is None
+            assert all(result[k] is False for k in ("token_reported","token_retained","authentication_verified",
+                "provider_certified","payment_authorized","execution_authorized","dispatch_enabled","posting_enabled","live_enabled"))
+            assert "private-sentinel" not in response.text
+            with Session(engine) as db:
+                audit=db.get(AuditLog,result["audit_id"])
+                assert audit.metadata_json["provider_code"]==code
+                assert "private-sentinel" not in str(audit.metadata_json)
+                assert db.scalar(select(func.count()).select_from(PaymentToken))==0
+                audit.created_at-=timedelta(minutes=2);db.commit()
     engine.dispose()
 
 

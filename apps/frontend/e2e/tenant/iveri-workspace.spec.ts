@@ -1487,3 +1487,82 @@ test("test IDs stay hidden while awaiting a certificate and are reused on comple
   expect(writes).toHaveLength(2);
   expect(unexpected).toEqual([]);
 });
+
+test("saved authentication stays distinct from unsaved replacement and gateway errors remain diagnostic only",async({page})=>{
+  const mutations:string[]=[];
+  let invalidCode=false;
+  page.on("dialog",dialog=>dialog.accept());
+  await page.route("**/api/v1/**",async route=>{
+    const request=route.request();
+    const path=new URL(request.url()).pathname;
+    if(path.endsWith("/auth/me"))return route.fulfill({json:{id:"fixture-admin",full_name:"Fixture",email:"fixture@example.invalid",role:"platform_super_admin",is_active:true}});
+    if(path.endsWith("/admin/merchants"))return route.fulfill({json:[{id:"m1",name:"Fixture",status:"active"}]});
+    if(path.endsWith("/admin/applications"))return route.fulfill({json:[
+      {id:"a1",merchant_id:"m1",name:"Legacy test",environment:"test",status:"active"},
+      {id:"a2",merchant_id:"m1",name:"Digest test",environment:"test",status:"active"}
+    ]});
+    if(path.endsWith("/environment-profiles/sandbox")&&request.method()==="GET")return route.fulfill({json:{
+      assessment_schema:1,activation_decision:"no_go",authentication_verified:false,network_verified:false,
+      sandbox_tokenization_enabled:true,local_checks:Object.fromEntries(["dedicated_encryption_key","staged_profile","scope_bound_envelope","credential_format","requested_products","callback_registration","three_ds_return_registration","reporting_configuration","transaction_limit"].map(k=>[k,"pass"])),
+      external_checks:Object.fromEntries(["gateway_https_transport","provider_credential_authentication","environment_assignment","currency_and_product_permissions","callback_authentication","three_ds_policy","reporting_access","acquirer_certification","production_release_approval"].map(k=>[k,"unverified"])),
+      environment:"sandbox",provider_mode:"Test",gateway:"https://portal.nedsecure.co.za",version:2,state:"staged",
+      configuration_valid:true,authentication:path.includes("/applications/a1/")?"legacy":"digest",currency:"LSL",
+      products:["collections"],reporting_configured:false,callback_configured:false,three_ds_return_configured:false,
+      limit_configured:true,provider_certified:false,dispatch_enabled:false,posting_enabled:false,live_enabled:false}});
+    if(path.endsWith("/tokenization-test")&&request.method()==="POST"){
+      mutations.push(path);expect(path).toContain("/applications/a1/");
+      expect(request.postDataJSON()).toMatchObject({expected_version:2,expiry:"1229",retain_test_token:false});
+      return route.fulfill({json:{schema_version:1,source:"sandbox_tokenization_test",environment:"sandbox",profile_version:2,
+        command:"PANToken",authentication:"legacy",outcome:"uncorrelated_gateway_error",http_status:200,
+        provider_code:invalidCode?"private-sentinel":"255",token_reported:false,token_retained:false,
+        retention_status:"not_requested",retained_token_id:null,authentication_verified:false,provider_certified:false,
+        payment_authorized:false,execution_authorized:false,dispatch_enabled:false,posting_enabled:false,live_enabled:false,
+        audit_id:"fixture-audit",observed_at:"2026-12-12T09:00:00Z"}});
+    }
+    if(path.includes("/admin/iveri/")&&request.method()!=="GET")throw new Error("Unexpected mutation "+path);
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/dashboard/providers/iveri/environment-profiles");
+  const panel=page.getByRole("region",{name:"Sandbox configuration"});
+  const scope=panel.getByLabel("Internal test application");
+  const authentication=panel.getByRole("combobox",{name:"Authentication",exact:true});
+  const load=panel.getByRole("button",{name:"Load profile status"});
+  await panel.getByLabel("Merchant",{exact:true}).selectOption("m1");
+  await scope.selectOption("a1");await load.click();
+  await expect(panel.getByRole("heading",{name:"Saved authentication: Legacy"})).toBeVisible();
+  await expect(authentication).toHaveValue("legacy");
+  await expect(panel.getByLabel("Certificate ID",{exact:true})).toHaveValue("");
+  await expect(panel.getByLabel("iVeri application ID",{exact:true})).toHaveValue("");
+  await expect(panel.getByLabel("Digest secret")).toHaveCount(0);
+  await authentication.selectOption("digest");
+  await expect(panel.getByRole("heading",{name:"Saved authentication: Legacy"})).toBeVisible();
+  await expect(panel.getByText(/replacement authentication differs from the saved profile/)).toBeVisible();
+  await expect(panel.getByLabel("Digest secret")).toBeVisible();
+  await panel.getByLabel("Digest secret").fill("synthetic-unsaved-secret");
+  await load.click();
+  await expect(authentication).toHaveValue("legacy");
+  await expect(panel.getByLabel("Digest secret")).toHaveCount(0);
+  await panel.getByRole("tab",{name:"Gateway diagnostics"}).click();
+  await expect(panel.getByRole("region",{name:"Authentication troubleshooting"})).toBeVisible();
+  await panel.getByRole("tab",{name:"Transaction tests"}).click();
+  await panel.getByLabel("Approved test expiry").fill("1229");
+  await panel.getByRole("button",{name:"Run approved PANToken test"}).click();
+  await expect(panel.getByText("uncorrelated gateway error · HTTP 200 · Provider code 255")).toBeVisible();
+  await expect(panel.getByText(/no correlated enquiry was returned/)).toBeVisible();
+  await expect(panel.getByText(/No token retained. No payment verified or authorized/)).toBeVisible();
+  invalidCode=true;
+  await panel.getByRole("button",{name:"Run approved PANToken test"}).click();
+  await expect(panel.getByText(/Unexpected tokenization evidence/)).toBeVisible();
+  await expect(panel.getByText("private-sentinel")).toHaveCount(0);
+  await expect(panel.getByText(/Provider code 255/)).toHaveCount(0);
+  await panel.getByRole("tab",{name:"Credentials & settings"}).click();
+  await scope.selectOption("a2");
+  await expect(panel.getByRole("heading",{name:"Saved authentication: Legacy"})).toHaveCount(0);
+  await load.click();
+  await expect(panel.getByRole("heading",{name:"Saved authentication: Digest"})).toBeVisible();
+  await expect(authentication).toHaveValue("digest");
+  await expect(panel.getByLabel("Digest secret")).toHaveValue("");
+  await panel.getByRole("tab",{name:"Transaction tests"}).click();
+  await expect(panel.getByRole("button",{name:"Run approved PANToken test"})).toBeDisabled();
+  expect(mutations).toHaveLength(2);
+});

@@ -76,6 +76,33 @@ def test_pantoken_response(scenario, expected):
         assert evidence.token is None and evidence.request_id is None
 
 
+@pytest.mark.parametrize("payload,expected,code", [
+    ({"Result": {"Status": "-1", "Code": "255", "Description": "private-sentinel"}},
+     "uncorrelated_gateway_error", "255"),
+    ({"Result": {"Status": "0", "Code": "0", "TransactionIndex": TOKEN}},
+     "response_review_required", None),
+    ({"Result": {"Status": "-1", "Code": "0000"}}, "response_review_required", None),
+    ({"Result": {"Status": "-1", "Code": 255}}, "response_review_required", None),
+    ({"Result": {"Status": "-1", "Code": "12345"}}, "response_review_required", None),
+    ({"Result": {"Status": "-1", "Code": "private-sentinel"}}, "response_review_required", None),
+    ({"Result": {"Status": "-1", "Code": "255"}, "Enquiry": {}},
+     "response_review_required", None),
+    ({"Result": {"Status": "-1", "Code": "255"}, "Transaction": {}},
+     "response_review_required", None),
+])
+def test_uncorrelated_gateway_failure_is_diagnostic_only(payload, expected, code):
+    calls = []
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, stream=httpx.ByteStream(json.dumps(payload).encode()))
+    with httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False) as client:
+        result = adapter._exchange(client, CONFIG, expiry=EXPIRY, today=TODAY)
+    assert len(calls) == 1 and result.outcome == expected and result.provider_code == code
+    assert result.token is None and result.request_id is None and result.config_binding is None
+    assert not any((result.provider_certified, result.payment_authorized, result.posting_enabled, result.live_enabled))
+    assert "private-sentinel" not in repr(result) and TOKEN not in repr(result)
+
+
 @pytest.mark.parametrize("expiry", ["1126", "0029", "1329", "122029", "1299", None])
 def test_invalid_expiry(expiry):
     with pytest.raises(ValueError):

@@ -503,7 +503,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   function resetSchedule(){setSchedule(null);setScheduleAmount("");resetPreview();}
   function resetMandates(){resetSchedule();setMandates(null);setMandateToday("");setMandateForm(emptyMandate);setAssessmentAmount("");setMandateAssessment(null);}
   const [storedTokens,setStoredTokens] = useState<{id:string;state:"sandbox_test";version:number;payment_enabled:false}[]|null>(null);
-  const [tokenEvidence,setTokenEvidence] = useState<{outcome:string;http_status:number|null;audit_id:string;observed_at:string;token_retained:boolean;retention_status:string}|null>(null);
+  const [tokenEvidence,setTokenEvidence] = useState<{outcome:string;http_status:number|null;provider_code:string|null;audit_id:string;observed_at:string;token_retained:boolean;retention_status:string}|null>(null);
   const [suite,setSuite] = useState<SuiteReport|null>(null);
   const [history,setHistory] = useState<SuiteHistoryRow[]|null>(null);
   const [busy,setLocalBusy] = useState(false);
@@ -528,10 +528,10 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   const applications:ScopeOption[]=Array.isArray(applicationsQuery.data)?applicationsQuery.data.filter(validOption)
     .filter(a=>a.merchant_id===merchant&&a.environment===(environment==="sandbox"?"test":"live")):[];
   const scoped = !scopeLoading&&!scopeError&&merchants.some(m=>m.id===merchant)&&applications.some(a=>a.id===application);
-  function clearForm() {
+  function clearForm(savedAuthentication: Summary["authentication"] = null) {
     setEnteringIds(false);
     form.current?.reset();
-    setAuthentication("digest");
+    setAuthentication(savedAuthentication??"digest");
     setReporting(false);
   }
   function clearScope() {
@@ -544,6 +544,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     inFlight.current=true; setBusy(true); resetSettlement(); setAccountingReport(null); resetDebit(); setMessage(""); setRehearsal(null); setGatewayReference(""); setGatewayEvidence(null); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null);
     const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
       "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/"+environment;
+    let savedAuthentication: Summary["authentication"] = null;
     try {
       let body: string | undefined;
       if(action==="draft" && values && summary){
@@ -586,11 +587,12 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
       const data:Summary=await response.json();
       if(!validSummary(data,environment)){setSummary(null);setMessage("Unexpected configuration status. No activation is permitted.");return;}
       setSummary(data);
+      savedAuthentication=data.authentication;
       setMessage(action==="draft"?"Test IDs encrypted and saved.":action==="save"?"Encrypted profile staged. No transactions authorized.":action==="revoke"?"Stored credentials removed.":"Configuration status loaded.");
     } catch {
       setSummary(null);setMessage("Configuration request failed. Reload status before retrying.");
     } finally {
-      clearForm();setBusy(false);inFlight.current=false;
+      clearForm(savedAuthentication);setBusy(false);inFlight.current=false;
     }
   }
   const debitReady=environment==="sandbox"&&scoped&&summary?.configuration_valid===true&&summary.state==="staged"&&
@@ -752,16 +754,19 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
       const d=await response.json();
       if(!d||d.schema_version!==1||d.source!=="sandbox_tokenization_test"||d.environment!=="sandbox"||
           d.profile_version!==summary.version||d.command!=="PANToken"||d.authentication!=="legacy"||
-          !["reported_test_token","review_required","correlation_mismatch","http_review_required","response_review_required","transport_unavailable"].includes(d.outcome)||
+          !["reported_test_token","review_required","uncorrelated_gateway_error","correlation_mismatch","http_review_required","response_review_required","transport_unavailable"].includes(d.outcome)||
           d.token_reported!==(d.outcome==="reported_test_token")||(d.token_reported&&d.http_status!==200)||
           !(d.http_status===null||(Number.isInteger(d.http_status)&&d.http_status>=200&&d.http_status<=599))||
+          !(d.provider_code===undefined||d.provider_code===null||(typeof d.provider_code==="string"&&/^[0-9]{1,4}$/.test(d.provider_code)&&d.http_status===200&&["reported_test_token","review_required","uncorrelated_gateway_error"].includes(d.outcome)))||
+          (d.outcome==="uncorrelated_gateway_error"&&(!d.provider_code||/^0+$/.test(d.provider_code)))||
+          (d.outcome==="reported_test_token"&&d.provider_code!==undefined&&d.provider_code!=="0")||
           typeof d.token_retained!=="boolean"||!["not_requested","not_reported","retained","review_required"].includes(d.retention_status)||
           d.token_retained!==(d.retention_status==="retained")||(d.token_retained&&(!retainToken||!d.token_reported||typeof d.retained_token_id!=="string"))||(!d.token_retained&&d.retained_token_id!==null)||
           !["authentication_verified","provider_certified","payment_authorized","execution_authorized","dispatch_enabled","posting_enabled","live_enabled"].every(k=>d[k]===false)||
           typeof d.audit_id!=="string"||typeof d.observed_at!=="string"||!Number.isFinite(Date.parse(d.observed_at))){
         setMessage("Unexpected tokenization evidence. Review the audit record before retrying.");return;
       }
-      setTokenEvidence({outcome:d.outcome,http_status:d.http_status,audit_id:d.audit_id,observed_at:d.observed_at,token_retained:d.token_retained,retention_status:d.retention_status});
+      setTokenEvidence({outcome:d.outcome,http_status:d.http_status,provider_code:d.provider_code??null,audit_id:d.audit_id,observed_at:d.observed_at,token_retained:d.token_retained,retention_status:d.retention_status});
       setStoredTokens(null);
       setMessage(d.token_retained?"Encrypted sandbox test token retained. No payment authorized.":d.retention_status==="review_required"?"Token retention requires review. No token retained by this attempt.":"Sandbox tokenization evidence recorded. No token retained or payment authorized.");
     }catch{setMessage("Tokenization outcome unavailable. Review the audit record before retrying.");}
@@ -1047,6 +1052,11 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
             <button type="button" disabled={busy} className={button} onClick={()=>{clearForm();setEnteringIds(true);}}>Save test IDs first</button>
           </div>
       )}
+      {summary.state==="staged" && <section aria-label="Saved profile authentication" className="space-y-2 rounded-xl border border-border bg-muted/40 p-4 text-sm">
+        <h3 className="font-semibold">Saved authentication: {summary.authentication==="legacy"?"Legacy":summary.authentication==="digest"?"Digest":"Unavailable"}</h3>
+        <p>Profile version {summary.version} · {summary.currency??"Currency unavailable"} · {summary.configuration_valid?"Locally validated":"Local validation incomplete"} · Bank authentication unverified</p>
+        <p className="text-muted-foreground">This is the stored profile, not the replacement form below. Credentials are intentionally hidden. Loading status does not change credentials or contact Nedbank.</p>
+      </section>}
       {pending && <section className="space-y-2 rounded-xl border border-border bg-muted/40 p-4 text-sm">
         <h3 className="font-semibold">Waiting for certificate</h3>
         <p>Your Test Application ID and User Group Number are encrypted. Bank authentication is unavailable.</p>
@@ -1064,8 +1074,10 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
           <div className="grid gap-3 md:grid-cols-2">
             <label className="text-sm font-medium">Certificate ID<input name="certificate" type="password" className={field} required maxLength={38} autoComplete="off"/></label>
             {!pending && <label className="text-sm font-medium">iVeri application ID<input name="providerApplication" type="password" className={field} required maxLength={36} autoComplete="off"/></label>}
-            <label className="text-sm font-medium">Authentication<select aria-label="Authentication" className={field} value={authentication} onChange={e=>setAuthentication(e.target.value as "legacy"|"digest")}><option value="digest">Digest</option><option value="legacy">Legacy (only if approved)</option></select></label>
+            <label className="text-sm font-medium">Authentication for replacement<select aria-label="Authentication" className={field} value={authentication} onChange={e=>setAuthentication(e.target.value as "legacy"|"digest")}><option value="digest">Digest</option><option value="legacy">Legacy (only if approved)</option></select></label>
             <label className="text-sm font-medium">Currency<select className={field} name="currency" defaultValue="LSL"><option value="LSL">LSL</option><option value="ZAR">ZAR</option></select></label>
+            <p className="text-xs text-muted-foreground md:col-span-2">{authentication==="legacy"?"Legacy: no digest secret is sent. Use only with Nedbank approval.":"Digest: requires the bank-issued authentication secret; currently supported by the offline rehearsal only. Do not use a BackOffice password."}</p>
+            {summary.authentication!==null&&summary.authentication!==authentication&&<p role="alert" className="text-sm font-medium md:col-span-2">The replacement authentication differs from the saved profile. This is an unsaved choice. Confirm the method with Nedbank before replacing credentials.</p>}
             {authentication==="digest"&&<label className="text-sm font-medium md:col-span-2">Digest secret<input name="digest" type="password" className={field} required maxLength={512} autoComplete="new-password"/></label>}
             <label className="text-sm font-medium">Callback registration URL<input type="url" name="callback" className={field} placeholder="https://..." maxLength={512}/></label>
             <label className="text-sm font-medium">3D Secure return URL<input type="url" name="returnUrl" className={field} placeholder="https://..." maxLength={512}/></label>
@@ -1091,6 +1103,11 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     </div>
     <div role="tabpanel" id={tabId+"-panel-diagnostics"} aria-labelledby={tabId+"-tab-diagnostics"} hidden={section!=="diagnostics"}>
       <div className="space-y-4">
+      <section className="rounded-xl border border-border p-4 space-y-2 text-sm" aria-label="Authentication troubleshooting">
+        <h3 className="font-semibold">Authentication troubleshooting</h3>
+        <p>HTTPS reachability, local credential validation and bank authentication are separate checks. A successful local rehearsal does not establish the certificate's assignment or bank permissions.</p>
+        <p className="text-muted-foreground">If the bank returns an authentication or application error, stop further network tests and ask Nedbank to verify the issued certificate, Test Application ID, merchant profile and approved authentication method. Do not regenerate credentials to troubleshoot an unconfirmed error.</p>
+      </section>
       <section className="rounded-xl border border-border p-4 space-y-3">
         <h3 className="font-semibold">Gateway HTTPS connectivity</h3>
         <p className="text-sm text-muted-foreground">Test the shared Nedbank endpoint. Reachability does not establish bank authentication.</p>
@@ -1218,7 +1235,8 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={retainToken} disabled={busy||summary?.sandbox_tokenization_enabled!==true} onChange={e=>{setRetainToken(e.target.checked);setTokenEvidence(null);}}/> Retain successful test token in encrypted storage</label>
       <button type="button" className={primaryButton} disabled={busy||!scoped||!summary?.configuration_valid||summary.state!=="staged"||summary.authentication!=="legacy"||summary.sandbox_tokenization_enabled!==true||!/^(0[1-9]|1[0-2])[0-9]{2}$/.test(tokenExpiry)} onClick={()=>void testTokenization()}>Run approved PANToken test</button>
       {tokenEvidence&&<div role="status" className="rounded-lg border border-border p-3 space-y-1 text-sm">
-        <p className="font-semibold">{tokenEvidence.outcome.replaceAll("_"," ")}{tokenEvidence.http_status!==null?" · HTTP "+tokenEvidence.http_status:""}</p>
+        <p className="font-semibold">{tokenEvidence.outcome.replaceAll("_"," ")}{tokenEvidence.http_status!==null?" · HTTP "+tokenEvidence.http_status:""}{tokenEvidence.provider_code!==null?" · Provider code "+tokenEvidence.provider_code:""}</p>
+        {tokenEvidence.outcome==="uncorrelated_gateway_error"&&<p>Gateway-level error; no correlated enquiry was returned. The code is diagnostic only, not proof of authentication or application assignment. Confirm the cause with Nedbank before retrying.</p>}
         <p>{tokenEvidence.token_retained?"Encrypted test token retained.":tokenEvidence.retention_status==="review_required"?"Retention requires review.":"No token retained."} No payment verified or authorized. Provider certification remains pending.</p>
         <p className="text-xs break-all text-muted-foreground">Audit: {tokenEvidence.audit_id} · {new Date(tokenEvidence.observed_at).toLocaleString()}</p>
       </div>}
