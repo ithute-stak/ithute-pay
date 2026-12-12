@@ -20,7 +20,7 @@ export function PageHeader({
     <div className="mb-6 space-y-4">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="text-[11px] font-extrabold uppercase tracking-[.24em] text-primary">Ithute Pay Bridge</p>
+          <p className="text-[11px] font-extrabold uppercase tracking-[.24em] text-primary">IthutePay</p>
           <h1 className="mt-1 text-2xl font-black tracking-tight text-[var(--brand-navy)] dark:text-foreground sm:text-3xl">{title}</h1>
           {description && <p className="mt-1 max-w-3xl text-sm leading-6 text-muted-foreground">{description}</p>}
         </div>

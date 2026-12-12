@@ -114,7 +114,7 @@ export default function BulkPayoutSandboxPage() {
     <div className="paybridge-page">
       <PageHeader
         title="Bulk B2C payout test"
-        description="Send multiple M-Pesa B2C sandbox payouts as one controlled test run. Pay Bridge creates a separate payout and provider transaction for every recipient, processes them sequentially, and returns an item-by-item result."
+        description="Send multiple M-Pesa B2C sandbox payouts as one controlled test run. IthutePay creates a separate payout and provider transaction for every recipient, processes them sequentially, and returns an item-by-item result."
         actions={
           <>
             <Button asChild variant="secondary"><Link href="/dashboard/testing"><ArrowLeft className="h-4 w-4" />M-Pesa test lab</Link></Button>
@@ -265,7 +265,7 @@ export default function BulkPayoutSandboxPage() {
           <Card className="border-slate-200">
             <CardHeader><CardTitle className="flex items-center gap-2"><Users className="h-4 w-4 text-primary" />Provider path</CardTitle></CardHeader>
             <CardContent className="space-y-3 text-sm">
-              <p><strong>Pay Bridge:</strong> POST /api/v1/payouts, repeated once per payout.</p>
+              <p><strong>IthutePay:</strong> POST /api/v1/payouts, repeated once per payout.</p>
               <p><strong>M-Pesa:</strong> B2C payout endpoint for every item in live sandbox mode.</p>
               {isLive && liveInfo?.base_url && (
                 <code className="block break-all rounded-xl bg-slate-950 p-3 text-xs text-slate-100">

@@ -119,7 +119,7 @@ export default function Page() {
     <div className="paybridge-page">
       <PageHeader
         title="Platform settings"
-        description="Runtime, security and central !thute integration for Ithute Pay Bridge."
+        description="Runtime, security and central !thute integration for IthutePay."
         actions={
           <>
             <Button asChild variant="secondary"><Link href="/dashboard/documentation"><BookOpenText className="h-4 w-4" />Documentation</Link></Button>
@@ -130,8 +130,8 @@ export default function Page() {
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         {[
-          [ShieldCheck, "Central identity", "!thute Auth proves identity. Ithute Pay continues to own roles, merchant access and payment authorization."],
-          [BellRing, "Central push", "Ithute Pay publishes notifications to !thute Push; FCM/APNs/Web-Push credentials never live in this product."],
+          [ShieldCheck, "Central identity", "!thute Auth proves identity. IthutePay continues to own roles, merchant access and payment authorization."],
+          [BellRing, "Central push", "IthutePay publishes notifications to !thute Push; FCM/APNs/Web-Push credentials never live in this product."],
           [KeyRound, "Merchant auth", "Scoped ipb_test_ / ipb_live_ API keys remain separate from human SSO and keep machine integrations isolated."],
           [TerminalSquare, "Developer API", "OpenAPI docs remain at /docs and financial endpoints stay under /api/v1."],
         ].map(([Icon, title, text]: any) => (
@@ -152,7 +152,7 @@ export default function Page() {
               <div className="flex items-center justify-between"><span>Migration login</span><strong>{auth?.legacy_login_enabled ? "Enabled" : "Retired"}</strong></div>
               <div className="flex items-center justify-between"><span>Client ID</span><code>{auth?.client_id || "ithute-pay"}</code></div>
             </div>
-            <p className="leading-6 text-muted-foreground">Linking proves both identities: you must already have an Ithute Pay migration session, then authenticate on the central !thute site. Email similarity alone never links accounts. The link action is CSRF-protected before redirecting to Auth.</p>
+            <p className="leading-6 text-muted-foreground">Linking proves both identities: you must already have an IthutePay migration session, then authenticate on the central !thute site. Email similarity alone never links accounts. The link action is CSRF-protected before redirecting to Auth.</p>
             <Button onClick={linkCentralAccount} disabled={!auth?.enabled || Boolean(auth?.linked) || linkingAuth}><Link2 className="h-4 w-4" />{auth?.linked ? "Central account linked" : linkingAuth ? "Opening !thute…" : "Link !thute account"}</Button>
           </CardContent>
         </Card>
@@ -178,9 +178,9 @@ export default function Page() {
       <Card className="mt-6">
         <CardHeader><CardTitle className="flex items-center gap-2"><Network className="h-5 w-5" />Data and security boundary</CardTitle></CardHeader>
         <CardContent className="space-y-2 text-sm text-muted-foreground">
-          <p>Identity comes from <code className="rounded bg-muted px-2 py-1">auth.ithute.co.ls</code>; Ithute Pay stores only the immutable central subject link plus its own business authorization.</p>
-          <p>Push provider tokens, queues, retries and receipts stay in <code className="rounded bg-muted px-2 py-1">!thute Push</code>, not in the Ithute Pay database.</p>
-          <p>Payment, merchant, ledger, settlement, reconciliation and provider-configuration data remains isolated in the Ithute Pay database.</p>
+          <p>Identity comes from <code className="rounded bg-muted px-2 py-1">auth.ithute.co.ls</code>; IthutePay stores only the immutable central subject link plus its own business authorization.</p>
+          <p>Push provider tokens, queues, retries and receipts stay in <code className="rounded bg-muted px-2 py-1">!thute Push</code>, not in the IthutePay database.</p>
+          <p>Payment, merchant, ledger, settlement, reconciliation and provider-configuration data remains isolated in the IthutePay database.</p>
         </CardContent>
       </Card>
     </div>

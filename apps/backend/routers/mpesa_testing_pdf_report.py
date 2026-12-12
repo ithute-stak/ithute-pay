@@ -386,7 +386,7 @@ def build_mpesa_testing_pdf(payload: MpesaTestingReportRequest, *, generated_by:
         topMargin=20 * mm,
         bottomMargin=18 * mm,
         title=payload.title,
-        author="Ithute Pay Bridge",
+        author="IthutePay",
         subject="M-Pesa OpenAPI provider testing evidence",
     )
     styles = _styles()

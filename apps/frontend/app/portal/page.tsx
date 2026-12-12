@@ -199,7 +199,7 @@ export default function PartnerTestingPortal() {
       const key = apiKey.trim();
       if (!key.startsWith(keyPrefix)) {
         throw new Error(
-          `${isLive ? "Live" : "Sandbox"} mode requires an Ithute Pay API key beginning with ${keyPrefix}.`,
+          `${isLive ? "Live" : "Sandbox"} mode requires an IthutePay API key beginning with ${keyPrefix}.`,
         );
       }
 
@@ -308,7 +308,7 @@ export default function PartnerTestingPortal() {
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-5 py-4 lg:px-8">
           <div className="flex items-center gap-4">
-            <img src="/brand/ithute-pay-bridge-horizontal.svg" alt="Ithute Pay" className="h-10 w-auto" />
+            <img src="/brand/ithute-pay-bridge-horizontal.svg" alt="IthutePay" className="h-10 w-auto" />
             <div className="hidden border-l border-slate-200 pl-4 sm:block">
               <p className="text-xs font-black uppercase tracking-[.18em] text-[#116fbb]">Partner Validation Portal</p>
               <p className="text-xs text-slate-500">Temporary sandbox and live validation for integration reviewers</p>
@@ -343,9 +343,9 @@ export default function PartnerTestingPortal() {
         <div className="mb-7 grid gap-5 lg:grid-cols-[1.4fr_.6fr]">
           <div>
             <p className="text-xs font-black uppercase tracking-[.22em] text-[#116fbb]">portal.pay.ithute.co.ls</p>
-            <h1 className="mt-3 max-w-4xl text-3xl font-black tracking-tight text-[#082b4d] sm:text-4xl">Validate Ithute Pay in sandbox and live environments.</h1>
+            <h1 className="mt-3 max-w-4xl text-3xl font-black tracking-tight text-[#082b4d] sm:text-4xl">Validate IthutePay in sandbox and live environments.</h1>
             <p className="mt-3 max-w-3xl text-sm leading-7 text-slate-600">
-              This temporary partner portal lets Vodacom reviewers exercise the configured M-Pesa capabilities as an Ithute Pay product consumer. Sandbox and live keys are kept separate, and the backend independently enforces the selected environment.
+              This temporary partner portal lets Vodacom reviewers exercise the configured M-Pesa capabilities as an IthutePay product consumer. Sandbox and live keys are kept separate, and the backend independently enforces the selected environment.
             </p>
           </div>
           <Card className={isLive ? "border-red-100 bg-red-50/60" : "border-blue-100 bg-blue-50/60"}>

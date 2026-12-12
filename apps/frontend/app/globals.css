@@ -759,7 +759,7 @@
   .document-cover-page { break-after: page; box-shadow: none !important; }
 }
 
-/* Ithute Pay Bridge aliases and dashboard utilities.
+/* IthutePay aliases and dashboard utilities.
    The supplied stylesheet remains the source of the design system; these aliases
    let the gateway use the same tokens without carrying LoanHub naming into new UI. */
 @layer components {
