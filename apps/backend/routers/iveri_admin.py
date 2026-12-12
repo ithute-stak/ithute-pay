@@ -293,10 +293,13 @@ def retrieve_profile(merchant_id: str, application_id: str, environment: profile
 
 @router.put(PROFILE_PATH)
 def save_environment_profile(merchant_id: str, application_id: str, environment: profiles.Environment,
-                            data: profiles.ProfileInput, db: Session=Depends(get_db), user: User=Depends(_network_admin)):
+                            data: profiles.ProfileInput | profiles.PendingCertificate | profiles.CompletePending,
+                             db: Session=Depends(get_db), user: User=Depends(_network_admin)):
     try:
         result=profiles.save_profile(db,merchant_id=merchant_id,application_id=application_id,environment=environment,data=data)
-        write_audit(db,actor_type="user",actor_id=str(user.id),action="iveri.environment_profile.staged",
+        action = ("iveri.environment_profile.pending_certificate" if isinstance(data, profiles.PendingCertificate)
+                  else "iveri.environment_profile.staged")
+        write_audit(db,actor_type="user",actor_id=str(user.id),action=action,
             resource_type="iveri_environment_profile",resource_id=application_id,merchant_id=merchant_id,
             metadata={"environment":environment,"version":result["version"],"dispatch_enabled":False})
         db.commit()

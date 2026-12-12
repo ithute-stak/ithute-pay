@@ -78,6 +78,12 @@ A different bank-issued endpoint, authentication mode or test instrument is a ch
 
 Management UI: [IthutePay provider environment profiles](https://pay.ithute.co.ls/dashboard/providers/iveri/environment-profiles). The partner portal is a separate consumer-facing surface and not the platform administration interface.
 
+**Waiting for a certificate.** On the updated dashboard, open **Sandbox / Test**, choose the active merchant and its internal test application, then **Load profile status**. For an empty or revoked profile, select **Save test IDs first**. Enter the bank's Test Application ID and the User Group Number as supplied, keeping leading zeros. Check the Test designation against the approval before confirming. The server can check format, internal scope and local duplicates. Only the bank can confirm the ID's environment. Never enter a Live ID or a BackOffice password in this form.
+
+The server encrypts this draft in the existing versioned vault. The API shows `certificate_pending`, no identifiers and no usable credentials. **Transaction tests → Run synthetic suite** remains available offline. To correct the IDs, discard the draft and start again. A draft cannot replace an existing staged profile. Once the test certificate is active, reload status and complete the profile with the approved authentication method. The server reuses the Test Application ID. If you enable reporting when completing the draft it also uses the stored group. Otherwise the group is cleared upon completion. This workflow does not submit a certificate request or enable bank access.
+
+**Full profile setup**
+
 1. Sign in as an authorized platform administrator. Choose the active merchant and its internal **test** application in **Sandbox / Test**. The internal IthutePay application ID is not the bank-issued ApplicationID.
 2. Open **Credentials & settings**, load profile status, and use the bank-approved configuration:
    - Certificate ID and provider Application ID: nonzero UUIDs.
