@@ -15,32 +15,48 @@ Environment=Literal["sandbox","production"]
 Product=Literal["collections","recurring","batch","refunds","payment_links","pos"]
 
 
-class ReportingSettings(BaseModel):
+class ReportingFields(BaseModel):
     model_config=ConfigDict(extra="forbid")
-    user_group: str=Field(pattern=r"^[0-9]{1,10}$")
     username: SecretStr=Field(min_length=1,max_length=16)
     password: SecretStr=Field(min_length=1,max_length=32)
     acquirer: str=Field(pattern=r"^[A-Za-z0-9]{3,32}$")
     merchant_usn: str=Field(pattern=r"^[0-9]{5,20}$")
 
 
-class ProfileInput(BaseModel):
+class ReportingSettings(ReportingFields):
+    user_group: str=Field(pattern=r"^[0-9]{1,10}$")
+
+
+class PendingCertificate(BaseModel):
+    """Sandbox identifiers only. This cannot be used as an API credential."""
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=0, le=2147483646, strict=True)
+    test_application_id: UUID
+    user_group: str = Field(pattern=r"^[0-9]{1,10}$")
+    confirm_test_application: Literal[True]
+
+    @model_validator(mode="after")
+    def check_test_id(self):
+        if not self.test_application_id.int:
+            raise ValueError("Test application ID required")
+        return self
+
+
+class CertificateSettings(BaseModel):
     model_config=ConfigDict(extra="forbid")
     expected_version: int=Field(ge=0,le=2147483646,strict=True)
     certificate_id: UUID
-    provider_application_id: UUID
     authentication: Literal["legacy","digest"]
     digest_secret: SecretStr | None=Field(default=None,min_length=1,max_length=512)
     currency: Literal["LSL","ZAR"]="LSL"
     products: list[Product]=Field(default_factory=list,max_length=6)
     callback_url: str | None=Field(default=None,max_length=512)
     three_ds_return_url: str | None=Field(default=None,max_length=512)
-    reporting: ReportingSettings | None=None
     max_amount_minor: int | None=Field(default=None,gt=0,le=9999999999,strict=True)
 
     @model_validator(mode="after")
     def validate_profile(self):
-        if not self.certificate_id.int or not self.provider_application_id.int:
+        if not self.certificate_id.int:
             raise ValueError("Nonzero provider identifiers required")
         if self.authentication=="digest":
             if self.digest_secret is None:
@@ -64,6 +80,28 @@ class ProfileInput(BaseModel):
         return self
 
 
+class ProfileInput(CertificateSettings):
+    provider_application_id: UUID
+    reporting: ReportingSettings | None = None
+
+    @model_validator(mode="after")
+    def check_application_id(self):
+        if not self.provider_application_id.int:
+            raise ValueError("Nonzero provider identifiers required")
+        return self
+
+
+class CompletePending(CertificateSettings):
+    use_saved_test_ids: Literal[True]
+    reporting: ReportingFields | None = None
+
+    def complete(self, draft: PendingCertificate):
+        fields = self.model_dump(exclude={"use_saved_test_ids"})
+        if self.reporting is not None:
+            fields["reporting"]["user_group"] = draft.user_group
+        return ProfileInput(**fields, provider_application_id=draft.test_application_id)
+
+
 def scope(db, merchant_id, application_id, environment, *, active=True):
     # Serialize profile changes within a merchant, including cross-environment checks.
     merchant=db.scalar(select(Merchant).where(Merchant.id==merchant_id,Merchant.status=="active")
@@ -83,37 +121,59 @@ def scope(db, merchant_id, application_id, environment, *, active=True):
 
 def _encode(data, merchant_id, application_id, environment, version):
     payload=data.model_dump(mode="json",exclude={"expected_version"})
-    if data.digest_secret is not None:
+    purpose = "iveri_environment_staging"
+    if isinstance(data, PendingCertificate):
+        if environment != "sandbox":
+            raise ValueError("Test application required")
+        purpose = "iveri_pending_certificate"
+    elif data.digest_secret is not None:
         payload["digest_secret"]=data.digest_secret.get_secret_value()
-    if data.reporting is not None:
+    if isinstance(data, ProfileInput) and data.reporting is not None:
         payload["reporting"]["username"]=data.reporting.username.get_secret_value()
         payload["reporting"]["password"]=data.reporting.password.get_secret_value()
-    return encrypt_local_secret(json.dumps({"schema":1,"purpose":"iveri_environment_staging",
+    return encrypt_local_secret(json.dumps({"schema":1,"purpose":purpose,
         "merchant_id":merchant_id,"application_id":application_id,"environment":environment,
         "version":version,"profile":payload},separators=(",",":")))
 
 
-def _decode(row, merchant_id):
+def _read_staged(row, merchant_id) -> ProfileInput | PendingCertificate:
     require_key()
     try:
         data=json.loads(decrypt_local_secret(row.ciphertext),object_pairs_hook=_unique_fields)
         if (set(data)!={"schema","purpose","merchant_id","application_id","environment","version","profile"}
-                or data["schema"]!=1 or data["purpose"]!="iveri_environment_staging"
+                or data["schema"]!=1
                 or data["merchant_id"]!=merchant_id or data["application_id"]!=row.application_id
                 or data["environment"]!=row.environment or data["version"]!=row.version):
             raise ValueError("Scope mismatch")
-        return ProfileInput.model_validate({**data["profile"],"expected_version":0})
+        fields = {**data["profile"], "expected_version": 0}
+        if data["purpose"] == "iveri_pending_certificate" and row.environment == "sandbox":
+            return PendingCertificate.model_validate(fields)
+        if data["purpose"] != "iveri_environment_staging":
+            raise ValueError("Invalid purpose")
+        return ProfileInput.model_validate(fields)
     except Exception:
         raise ValueError("Invalid encrypted staged profile") from None
 
 
+def _decode(row, merchant_id) -> ProfileInput:
+    # Every authentication, reporting and bank operation requires a complete profile.
+    profile = _read_staged(row, merchant_id)
+    if not isinstance(profile, ProfileInput):
+        raise ValueError("Certificate pending")
+    return profile
+
+
 def summary(row, environment, merchant_id):
     valid=False
+    pending=False
     profile=None
     if row and row.state=="staged":
         try:
-            profile=_decode(row,merchant_id)
-            valid=True
+            stored = _read_staged(row, merchant_id)
+            pending = isinstance(stored, PendingCertificate)
+            if isinstance(stored, ProfileInput):
+                profile = stored
+                valid = True
         except ValueError:
             pass
     # Local checks never authenticate with Nedbank or certify any payment product.
@@ -124,8 +184,8 @@ def summary(row, environment, merchant_id):
         key_ready=False
     local_checks={
         "dedicated_encryption_key":"pass" if key_ready else "blocked",
-        "staged_profile":"pass" if row and row.state=="staged" else "blocked",
-        "scope_bound_envelope":"pass" if valid else "blocked",
+        "staged_profile":"pass" if row and row.state=="staged" and not pending else "blocked",
+        "scope_bound_envelope":"pass" if valid or pending else "blocked",
         "credential_format":"pass" if valid else "blocked",
         "requested_products":"pass" if profile and profile.products else "not_configured",
         "callback_registration":"pass" if profile and profile.callback_url else "not_configured",
@@ -143,7 +203,7 @@ def summary(row, environment, merchant_id):
         "activation_decision":"no_go","authentication_verified":False,"network_verified":False,
         "environment":environment,"provider_mode":"Test" if environment=="sandbox" else "Live",
         "gateway":NEDBANK_PORTAL,"version":row.version if row else 0,
-        "state":row.state if row else "not_configured","configuration_valid":valid,
+        "state":"certificate_pending" if pending else row.state if row else "not_configured","configuration_valid":valid,
         "authentication":profile.authentication if profile else None,
         "currency":profile.currency if profile else None,"products":profile.products if profile else [],
         "reporting_configured":bool(profile and profile.reporting),
@@ -158,11 +218,30 @@ def save_profile(db, *, merchant_id, application_id, environment, data):
     row=scope(db,merchant_id,application_id,environment)
     if data.expected_version!=(row.version if row else 0):
         raise ValueError("Stale profile version")
+    existing = row is not None and row.state == "staged"
+    if isinstance(data, PendingCertificate):
+        if environment != "sandbox" or existing:
+            raise ValueError("Start with an empty sandbox profile")
+        provider_id = data.test_application_id
+    elif isinstance(data, CompletePending):
+        if environment != "sandbox" or not existing:
+            raise ValueError("Sandbox draft required")
+        draft = _read_staged(row, merchant_id)
+        if not isinstance(draft, PendingCertificate):
+            raise ValueError("Sandbox draft required")
+        data = data.complete(draft)
+        provider_id = data.provider_application_id
+    else:
+        if existing and isinstance(_read_staged(row, merchant_id), PendingCertificate):
+            raise ValueError("Complete or discard the saved test identifiers first")
+        provider_id = data.provider_application_id
     others=db.scalars(select(IVeriEnvironmentProfile).join(Application,Application.id==IVeriEnvironmentProfile.application_id)
         .where(Application.merchant_id==merchant_id,IVeriEnvironmentProfile.application_id!=application_id,
                IVeriEnvironmentProfile.state=="staged")).all()
     for other in others:
-        if _decode(other,merchant_id).provider_application_id==data.provider_application_id:
+        stored = _read_staged(other, merchant_id)
+        other_id = stored.test_application_id if isinstance(stored, PendingCertificate) else stored.provider_application_id
+        if other_id == provider_id:
             raise ValueError("Provider application already staged for another application")
     version=data.expected_version+1
     ciphertext=_encode(data,merchant_id,application_id,environment,version)
