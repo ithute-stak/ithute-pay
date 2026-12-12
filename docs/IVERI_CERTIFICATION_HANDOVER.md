@@ -88,6 +88,7 @@ The server encrypts this draft in the existing versioned vault. The API shows `c
 2. Open **Credentials & settings**, load profile status, and use the bank-approved configuration:
    - Certificate ID and provider Application ID: nonzero UUIDs.
    - Authentication: legacy or digest as confirmed by the bank. Digest secret is required only for digest, prohibited for legacy.
+   - Load profile status to see the **saved authentication** separately from the replacement form. The selector follows the saved mode on reload; an unsaved selection does not modify credentials. Certificate IDs, application IDs, secrets and reporting credentials remain hidden. Do not save or regenerate credentials just to investigate a gateway error.
    - Currency: LSL or ZAR; the fixed Debit certification path requires LSL. Select only approved products (the UI labels them requested products, not permissions).
    - Maximum amount: integer minor units (M1.00 = 100). For the fixed M1.00 test, the approved maximum must be at least 100.
    - Callback and 3DS return URLs: exact registered HTTPS URLs, no credentials, query or fragment.
@@ -217,3 +218,7 @@ The bank may support a different custody, settlement, authentication or applicat
 7. Before live activation, complete the deferred encrypted offsite backup and restore arrangements, verify rollback and recovery, then activate only specifically approved products after explicit release authorization.
 
 No bank credential or actual transaction evidence was received when this addendum was prepared. This update records internal evidence only; it does not modify the running deployment, execute payment requests, send a bank message, authorize any capability, or change LoanHub.
+
+### Gateway-level PANToken errors
+
+An HTTP 200 response is not proof of authentication. If a response contains only a top-level failed Result (no correlated Enquiry or Transaction), the sandbox PANToken adapter records an uncorrelated gateway error and its bounded numeric provider code. It never stores the raw description, authenticates a merchant, retains a token, or authorizes a payment based on that error. An ambiguous or malformed result is review-required without a provider code. Share the audit reference and code with Nedbank through the approved support channel, not credentials or raw response contents. Confirm certificate-to-Test-application assignment and the approved authentication method before repeating a network test. Offline rehearsals remain available and do not contact Nedbank.

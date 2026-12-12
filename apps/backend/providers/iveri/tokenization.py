@@ -87,6 +87,16 @@ def _exchange(client, config, *, expiry, today):
                     return TokenizationEvidence("response_review_required", status)
                 data.extend(chunk)
         payload = json.loads(data, object_pairs_hook=_unique_pairs)
+        # A gateway-level failure may have no correlated Enquiry at all.
+        # Preserve only a bounded nonzero numeric error code; never interpret it
+        # as token evidence, authentication confirmation, or a correlated result.
+        if isinstance(payload, dict) and "Enquiry" not in payload and "Transaction" not in payload:
+            result = payload.get("Result")
+            if isinstance(result, dict) and result.get("Status") == "-1":
+                code = result.get("Code")
+                if isinstance(code, str) and re.fullmatch(r"[0-9]{1,4}", code) and int(code) != 0:
+                    return TokenizationEvidence("uncorrelated_gateway_error", status, code)
+            return TokenizationEvidence("response_review_required", status)
         enquiry = payload["Enquiry"]
         if (payload["Version"] != "2.0" or payload["Direction"] != "Response"
                 or enquiry["Command"] != "PANToken" or enquiry["Mode"].lower() != "test"
