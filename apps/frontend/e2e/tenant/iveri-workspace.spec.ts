@@ -1471,7 +1471,7 @@ test("test IDs stay hidden while awaiting a certificate and are reused on comple
   await expect(panel.getByRole("button",{name:"Rehearse sandbox authentication"})).toBeDisabled();
   await panel.getByRole("tab",{name:"Credentials & settings"}).click();
   await panel.getByLabel("Certificate ID",{exact:true}).fill(certificate);
-  await panel.getByLabel("Authentication",{exact:true}).selectOption("legacy");
+  await panel.getByRole("combobox",{name:"Authentication", exact:true}).selectOption("legacy");
   await panel.getByRole("button",{name:"Complete encrypted sandbox profile"}).click();
   await expect(panel.getByText("Encrypted profile staged. No transactions authorized.")).toBeVisible();
   expect(writes[1]).toMatchObject({expected_version:1, certificate_id:certificate, use_saved_test_ids:true});

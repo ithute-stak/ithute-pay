@@ -1064,7 +1064,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
           <div className="grid gap-3 md:grid-cols-2">
             <label className="text-sm font-medium">Certificate ID<input name="certificate" type="password" className={field} required maxLength={38} autoComplete="off"/></label>
             {!pending && <label className="text-sm font-medium">iVeri application ID<input name="providerApplication" type="password" className={field} required maxLength={36} autoComplete="off"/></label>}
-            <label className="text-sm font-medium">Authentication<select className={field} value={authentication} onChange={e=>setAuthentication(e.target.value as "legacy"|"digest")}><option value="digest">Digest</option><option value="legacy">Legacy (only if approved)</option></select></label>
+            <label className="text-sm font-medium">Authentication<select aria-label="Authentication" className={field} value={authentication} onChange={e=>setAuthentication(e.target.value as "legacy"|"digest")}><option value="digest">Digest</option><option value="legacy">Legacy (only if approved)</option></select></label>
             <label className="text-sm font-medium">Currency<select className={field} name="currency" defaultValue="LSL"><option value="LSL">LSL</option><option value="ZAR">ZAR</option></select></label>
             {authentication==="digest"&&<label className="text-sm font-medium md:col-span-2">Digest secret<input name="digest" type="password" className={field} required maxLength={512} autoComplete="new-password"/></label>}
             <label className="text-sm font-medium">Callback registration URL<input type="url" name="callback" className={field} placeholder="https://..." maxLength={512}/></label>
