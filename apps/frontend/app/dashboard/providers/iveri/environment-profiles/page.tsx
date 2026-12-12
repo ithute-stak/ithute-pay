@@ -2,6 +2,7 @@
 
 import { useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { PendingCertificateForm } from "./pending-certificate";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { useAdminMerchantsQuery, useAdminApplicationsQuery } from "@/store/gateway-api";
 
@@ -198,7 +199,7 @@ type Summary = {
   local_checks: Record<string,"pass"|"blocked"|"not_configured">;
   external_checks: Record<string,"unverified">;
   environment: Environment; provider_mode: "Test" | "Live"; gateway: string;
-  version: number; state: "not_configured" | "staged" | "revoked"; configuration_valid: boolean;
+  version: number; state: "not_configured" | "certificate_pending" | "staged" | "revoked"; configuration_valid: boolean;
   authentication: "legacy" | "digest" | null; currency: "LSL" | "ZAR" | null;
   products: string[]; reporting_configured: boolean; callback_configured: boolean;
   three_ds_return_configured: boolean; limit_configured: boolean;
@@ -224,7 +225,10 @@ function validSummary(value: Summary, environment: Environment): boolean {
     value.environment === environment &&
     value.provider_mode === (environment === "sandbox" ? "Test" : "Live") &&
     value.gateway === "https://portal.nedsecure.co.za" && Number.isSafeInteger(value.version) && value.version >= 0 &&
-    ["not_configured","staged","revoked"].includes(value.state) &&
+    (["not_configured","staged","revoked"].includes(value.state) ||
+      (value.state==="certificate_pending" && environment==="sandbox" && value.version>0 &&
+        !value.configuration_valid && value.authentication===null && !value.reporting_configured &&
+        value.local_checks.credential_format==="blocked" && value.local_checks.staged_profile==="blocked")) &&
     typeof value.configuration_valid === "boolean" &&
     [null,"legacy","digest"].includes(value.authentication) &&
     [null,"LSL","ZAR"].includes(value.currency) &&
@@ -456,6 +460,8 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   const [merchant,setMerchant] = useState("");
   const [application,setApplication] = useState("");
   const [summary,setSummary] = useState<Summary|null>(null);
+  const [enteringIds,setEnteringIds] = useState(false);
+  const pending = environment==="sandbox" && summary?.state==="certificate_pending";
   const [readinessInventory,setReadinessInventory]=useState<ReadinessInventory|null>(null);
   const [transport,setTransport] = useState<TransportResult|null>(null);
   const [rehearsal,setRehearsal] = useState<RehearsalResult|null>(null);
@@ -523,6 +529,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
     .filter(a=>a.merchant_id===merchant&&a.environment===(environment==="sandbox"?"test":"live")):[];
   const scoped = !scopeLoading&&!scopeError&&merchants.some(m=>m.id===merchant)&&applications.some(a=>a.id===application);
   function clearForm() {
+    setEnteringIds(false);
     form.current?.reset();
     setAuthentication("digest");
     setReporting(false);
@@ -530,19 +537,28 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
   function clearScope() {
     setReadinessInventory(null); setReportRehearsal(null); setReportCycle(""); setReportRequest(null); resetSettlement(); setAccountingReport(null); resetDebit(); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null); setGatewayReference(""); setGatewayEvidence(null); setSummary(null); setTransport(null); setRehearsal(null); setSuite(null); setHistory(null); setMessage(""); clearForm();
   }
-  async function run(action: "load" | "save" | "revoke", values?: FormData) {
+  async function run(action: "load" | "save" | "draft" | "revoke", values?: FormData) {
+    if(action==="draft" && (environment!=="sandbox" || !values || !summary ||
+        !["not_configured","revoked"].includes(summary.state))) return;
     if (!scoped || inFlight.current || (action !== "load" && !summary)) return;
     inFlight.current=true; setBusy(true); resetSettlement(); setAccountingReport(null); resetDebit(); setMessage(""); setRehearsal(null); setGatewayReference(""); setGatewayEvidence(null); setTokenExpiry(""); setRetainToken(false); setStoredTokens(null); resetMandates(); setTokenEvidence(null);
     const url=API+"/admin/iveri/merchants/"+encodeURIComponent(merchant.trim())+
       "/applications/"+encodeURIComponent(application.trim())+"/environment-profiles/"+environment;
     try {
       let body: string | undefined;
-      if(action==="save" && values && summary){
+      if(action==="draft" && values && summary){
+        body=JSON.stringify({
+          expected_version:summary.version,
+          test_application_id:String(values.get("testApplication")??"").trim(),
+          user_group:String(values.get("testUserGroup")??"").trim(),
+          confirm_test_application:values.get("confirmedTest")==="on"
+        });
+      } else if(action==="save" && values && summary){
         const get=(key:string)=>String(values.get(key)??"");
         body=JSON.stringify({
           expected_version:summary.version,
           certificate_id:get("certificate").trim(),
-          provider_application_id:get("providerApplication").trim(),
+          ...(pending ? {use_saved_test_ids:true} : {provider_application_id:get("providerApplication").trim()}),
           authentication,
           digest_secret:authentication==="digest"?get("digest"):null,
           currency:get("currency"),
@@ -551,7 +567,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
           three_ds_return_url:get("returnUrl").trim()||null,
           max_amount_minor:get("limit")?Number(get("limit")):null,
           reporting:reporting?{
-            user_group:get("userGroup").trim(), username:get("username"),
+            ...(pending ? {} : {user_group:get("userGroup").trim()}), username:get("username"),
             password:get("password"), acquirer:get("acquirer").trim(),
             merchant_usn:get("merchantUsn").trim()
           }:null
@@ -560,7 +576,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
         body=JSON.stringify({expected_version:summary.version});
       }
       const response=await fetch(url+(action==="revoke"?"/revoke":""),{
-        method:action==="load"?"GET":action==="save"?"PUT":"POST",
+        method:action==="load"?"GET":action==="revoke"?"POST":"PUT",
         credentials:"include",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf()},body
       });
       if(!response.ok) {
@@ -570,7 +586,7 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
       const data:Summary=await response.json();
       if(!validSummary(data,environment)){setSummary(null);setMessage("Unexpected configuration status. No activation is permitted.");return;}
       setSummary(data);
-      setMessage(action==="save"?"Encrypted profile staged. No transactions authorized.":action==="revoke"?"Staged credentials revoked.":"Configuration status loaded.");
+      setMessage(action==="draft"?"Test IDs encrypted and saved.":action==="save"?"Encrypted profile staged. No transactions authorized.":action==="revoke"?"Stored credentials removed.":"Configuration status loaded.");
     } catch {
       setSummary(null);setMessage("Configuration request failed. Reload status before retrying.");
     } finally {
@@ -1020,14 +1036,35 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
       <div className="space-y-4">
       {(!summary||!scoped)&&<p className="rounded-xl border border-dashed border-border p-5 text-sm text-muted-foreground">Select an active merchant and application, then load profile status to view or configure credentials.</p>}
       {summary&&scoped&&<>
-      <form ref={form} onSubmit={submit} autoComplete="off" className="rounded-xl border border-border p-4 md:p-5 space-y-4">
+      {environment==="sandbox" && (summary.state==="not_configured" || summary.state==="revoked") && (
+        enteringIds ? <PendingCertificateForm busy={busy} encryptionReady={summary.local_checks.dedicated_encryption_key==="pass"}
+          onSubmit={data=>void run("draft",data)} onCancel={clearForm}/> :
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/40 p-4">
+            <div>
+              <h3 className="text-sm font-semibold">Waiting for your certificate?</h3>
+              <p className="text-sm text-muted-foreground">Start with your Test Application ID and User Group Number.</p>
+            </div>
+            <button type="button" disabled={busy} className={button} onClick={()=>{clearForm();setEnteringIds(true);}}>Save test IDs first</button>
+          </div>
+      )}
+      {pending && <section className="space-y-2 rounded-xl border border-border bg-muted/40 p-4 text-sm">
+        <h3 className="font-semibold">Waiting for certificate</h3>
+        <p>Your Test Application ID and User Group Number are encrypted. Bank authentication is unavailable.</p>
+        <p className="text-muted-foreground">You can run the synthetic suite in Transaction tests now. Once the test certificate is active, complete the form below.</p>
+        <button type="button" disabled={busy} className={button} onClick={()=>{
+          if(window.confirm("Erase both saved sandbox identifiers?")) void run("revoke");
+        }}>Discard test IDs</button>
+      </section>}
+      {!enteringIds && <form ref={form} onSubmit={submit} autoComplete="off" className="rounded-xl border border-border p-4 md:p-5 space-y-4">
         <fieldset disabled={busy} className="space-y-4">
           <h3 className="text-base font-semibold">Bank-issued credentials</h3>
-          <p className="text-sm text-muted-foreground">Full replacement only. Stored credentials are never returned. Enter all bank-issued values for this environment.</p>
+          <p className="text-sm text-muted-foreground">{pending
+            ? "The saved Test Application ID will be used. Enable reporting below to include the saved user group. Otherwise the group is erased when you complete this profile."
+            : "Full replacement only. Stored credentials are never returned. Enter all bank-issued values for this environment."}</p>
           <div className="grid gap-3 md:grid-cols-2">
             <label className="text-sm font-medium">Certificate ID<input name="certificate" type="password" className={field} required maxLength={38} autoComplete="off"/></label>
-            <label className="text-sm font-medium">iVeri application ID<input name="providerApplication" type="password" className={field} required maxLength={36} autoComplete="off"/></label>
-            <label className="text-sm font-medium">Authentication<select className={field} value={authentication} onChange={e=>setAuthentication(e.target.value as "legacy"|"digest")}><option value="digest">Digest</option><option value="legacy">Legacy (only if approved)</option></select></label>
+            {!pending && <label className="text-sm font-medium">iVeri application ID<input name="providerApplication" type="password" className={field} required maxLength={36} autoComplete="off"/></label>}
+            <label className="text-sm font-medium">Authentication<select aria-label="Authentication" className={field} value={authentication} onChange={e=>setAuthentication(e.target.value as "legacy"|"digest")}><option value="digest">Digest</option><option value="legacy">Legacy (only if approved)</option></select></label>
             <label className="text-sm font-medium">Currency<select className={field} name="currency" defaultValue="LSL"><option value="LSL">LSL</option><option value="ZAR">ZAR</option></select></label>
             {authentication==="digest"&&<label className="text-sm font-medium md:col-span-2">Digest secret<input name="digest" type="password" className={field} required maxLength={512} autoComplete="new-password"/></label>}
             <label className="text-sm font-medium">Callback registration URL<input type="url" name="callback" className={field} placeholder="https://..." maxLength={512}/></label>
@@ -1037,18 +1074,18 @@ function EnvironmentPanel({ environment,onBusyChange }: { environment: Environme
           <div className="space-y-2"><h3 className="text-sm font-semibold">Requested products (not permissions)</h3><div className="flex flex-wrap gap-4">{products.map(product=><label key={product} className="flex items-center gap-2 text-sm"><input name="product" type="checkbox" value={product}/>{product.replaceAll("_"," ")}</label>)}</div></div>
           <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={reporting} onChange={e=>setReporting(e.target.checked)}/>Configure reporting credentials</label>
           {reporting&&<div className="grid gap-3 md:grid-cols-2">
-            <label className="text-sm font-medium">User group<input name="userGroup" required pattern="[0-9]{1,10}" className={field}/></label>
+            {!pending && <label className="text-sm font-medium">User group<input name="userGroup" required pattern="[0-9]{1,10}" className={field}/></label>}
             <label className="text-sm font-medium">Username<input name="username" type="password" required maxLength={16} autoComplete="off" className={field}/></label>
             <label className="text-sm font-medium">Password<input name="password" type="password" required maxLength={32} autoComplete="new-password" className={field}/></label>
             <label className="text-sm font-medium">Acquirer<input name="acquirer" required pattern="[A-Za-z0-9]{3,32}" className={field}/></label>
             <label className="text-sm font-medium">Merchant USN<input name="merchantUsn" required pattern="[0-9]{5,20}" className={field}/></label>
           </div>}
           <div className="flex flex-wrap gap-2">
-            <button className={primaryButton} type="submit">Save encrypted {environment} profile</button>
-            <button className={button} type="button" disabled={summary.state!=="staged"} onClick={()=>{if(window.confirm("Revoke this staged profile and erase its stored credential payload?"))void run("revoke");}}>Revoke staged profile</button>
+            <button className={primaryButton} type="submit">{pending?"Complete encrypted sandbox profile":"Save encrypted "+environment+" profile"}</button>
+            {!pending && <button className={button} type="button" disabled={summary.state!=="staged"} onClick={()=>{if(window.confirm("Revoke this staged profile and erase its stored credential payload?"))void run("revoke");}}>Revoke staged profile</button>}
           </div>
         </fieldset>
-      </form>
+      </form>}
       </>}
       </div>
     </div>
