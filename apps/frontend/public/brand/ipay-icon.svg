@@ -1,7 +1,43 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="iPay">
-  <title>iPay</title>
-  <rect x="12" y="12" width="488" height="488" rx="124" fill="#071d37"/>
-  <circle cx="143" cy="144" r="29" fill="#58e3a8"/>
-  <path d="M143 223V365" stroke="#58e3a8" stroke-width="58" stroke-linecap="round"/>
-  <path d="M252 365V144H316C364 144 401 176 401 219S364 294 316 294H252" fill="none" stroke="#fff" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
+  <title>iPay — money transfers</title>
+  <desc>A gold Maloti-inspired coin surrounded by two opposing payment arrows.</desc>
+  <defs>
+    <linearGradient id="surface" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#103f58"/>
+      <stop offset=".55" stop-color="#071d37"/>
+      <stop offset="1" stop-color="#082b42"/>
+    </linearGradient>
+    <linearGradient id="coin" x1=".1" y1="0" x2=".85" y2="1">
+      <stop stop-color="#fff1a3"/>
+      <stop offset=".48" stop-color="#ffc951"/>
+      <stop offset="1" stop-color="#e99719"/>
+    </linearGradient>
+    <linearGradient id="rim" x1=".15" y1="0" x2=".9" y2="1">
+      <stop stop-color="#fff5bb"/>
+      <stop offset=".55" stop-color="#f1a932"/>
+      <stop offset="1" stop-color="#b97312"/>
+    </linearGradient>
+    <linearGradient id="send" x1="0" x2="1" y1="0" y2="1">
+      <stop stop-color="#a0f5c7"/>
+      <stop offset="1" stop-color="#39d58c"/>
+    </linearGradient>
+    <linearGradient id="receive" x1="0" x2="1" y1="0" y2="1">
+      <stop stop-color="#d9fcff"/>
+      <stop offset="1" stop-color="#5fcbdc"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="488" height="488" rx="122" fill="url(#surface)"/>
+  <rect x="19" y="19" width="474" height="474" rx="115" fill="none" stroke="#2e6a74" stroke-width="3"/>
+  <!-- Separate sending and receiving paths, with obvious directional heads. -->
+  <path d="M99 190C139 118 211 82 289 92C327 97 365 116 394 145" fill="none" stroke="url(#send)" stroke-width="37" stroke-linecap="round"/>
+  <path d="M343 149L405 159L395 97" fill="none" stroke="url(#send)" stroke-width="37" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M413 322C373 394 301 430 223 420C185 415 147 396 118 367" fill="none" stroke="url(#receive)" stroke-width="37" stroke-linecap="round"/>
+  <path d="M169 363L107 353L117 415" fill="none" stroke="url(#receive)" stroke-width="37" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Gold coin, abstract rather than a reproduction of a circulating coin. -->
+  <circle cx="256" cy="263" r="110" fill="#9f6214" opacity=".65"/>
+  <circle cx="256" cy="254" r="111" fill="url(#rim)"/>
+  <circle cx="256" cy="254" r="98" fill="url(#coin)" stroke="#ffe68f" stroke-width="4"/>
+  <circle cx="256" cy="254" r="87" fill="none" stroke="#b67a19" stroke-opacity=".36" stroke-width="3"/>
+  <path d="M203 294V216L256 269L309 216V294" fill="none" stroke="#8d520d" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M211 183C234 170 269 168 293 182" fill="none" stroke="#fff7c5" stroke-width="6" stroke-linecap="round" opacity=".8"/>
 </svg>
