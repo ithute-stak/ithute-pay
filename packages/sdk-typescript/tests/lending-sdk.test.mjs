@@ -109,3 +109,36 @@ test("M-PESA lending preview and existing plan recovery never call execution rou
     globalThis.fetch = previous;
   }
 });
+
+test("durable lending request lifecycle uses original key and local routes", async () => {
+  const previous = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push({url, ...options});
+    return new Response(JSON.stringify({execution_authorized: false}), {status: calls.length === 8 ? 409 : 200});
+  };
+  try {
+    const sdk = new IPayClient({apiKey: "ipb_test_company"});
+    const payload = {reference: "loan-op-001"};
+    assert.equal((await sdk.createLendingMpesaDisbursementRequest(payload, "original-key")).execution_authorized, false);
+    await sdk.createLendingMpesaCheckoutRequest(payload, "original-key");
+    await sdk.listLendingMpesaRequests(3, "fixture-id");
+    await sdk.recoverLendingMpesaRequest("loan-op-001");
+    await sdk.getLendingMpesaRequest("fixture-id");
+    await sdk.reconcileLendingMpesaRequest("fixture-id");
+    await sdk.cancelLendingMpesaRequest("fixture-id", 0);
+    assert.deepEqual(calls.map(c => new URL(c.url).pathname.split("/requests")[1]),
+      ["/disbursement", "/checkout", "", "/recover", "/fixture-id", "/fixture-id/reconciliation", "/fixture-id/cancel"]);
+    assert.deepEqual(calls.map(c => c.method), ["POST", "POST", "GET", "GET", "GET", "GET", "POST"]);
+    assert.equal(calls[0].headers["Idempotency-Key"], "original-key");
+    assert.equal(calls[1].headers["Idempotency-Key"], "original-key");
+    assert.equal(new URL(calls[2].url).searchParams.get("after"), "fixture-id");
+    assert.equal(new URL(calls[3].url).searchParams.get("reference"), "loan-op-001");
+    assert.deepEqual(JSON.parse(calls[6].body), {expected_version: 0});
+    await assert.rejects(sdk.createLendingMpesaCheckoutRequest(payload, "original-key"), e => e instanceof IPayError && e.statusCode === 409);
+    assert.equal(calls.length, 8);
+    assert.throws(() => sdk.getLendingMpesaRequest("../other"), /Invalid resource/);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});

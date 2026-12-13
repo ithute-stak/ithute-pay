@@ -1,4 +1,5 @@
 from database.models.lending_company import LendingCompanyBinding
+from database.models.lending_mpesa_request import LendingMpesaRequest
 from database.models.mpesa_certification import MpesaCertificationEvidence, MpesaCertificationReview
 from database.models.iveri_payfac import IVeriPayfacProfile, IVeriPayfacProfileHistory, IVeriPayfacRecurringMapping, IVeriPayfacRecurringMappingHistory, IVeriPayfacInstallmentRoute, IVeriPayfacLoanBinding, IVeriPayfacCommissionDestination, IVeriPayfacCommissionDestinationHistory, IVeriPayfacSplitEvidence, IVeriPayfacDisbursement, IVeriPayfacBeneficiary, IVeriPayfacBeneficiaryHistory
 from database.models.iveri_invoice_rehearsal import IVeriSyntheticInvoice, IVeriSyntheticInvoicePayment
@@ -65,7 +66,7 @@ from database.models.user import User
 from database.models.webhook import Event, WebhookDelivery, WebhookEndpoint
 
 __all__ = [
-    'LendingCompanyBinding',
+    'LendingCompanyBinding', 'LendingMpesaRequest',
     'MpesaCertificationEvidence', 'MpesaCertificationReview',
     'IVeriPayfacProfile', 'IVeriPayfacProfileHistory', 'IVeriPayfacRecurringMapping', 'IVeriPayfacInstallmentRoute', 'IVeriPayfacLoanBinding', 'IVeriPayfacCommissionDestination', 'IVeriPayfacCommissionDestinationHistory', 'IVeriPayfacSplitEvidence', 'IVeriPayfacDisbursement', 'IVeriPayfacBeneficiary', 'IVeriPayfacBeneficiaryHistory',
     'IVeriSyntheticInvoice', 'IVeriSyntheticInvoicePayment',

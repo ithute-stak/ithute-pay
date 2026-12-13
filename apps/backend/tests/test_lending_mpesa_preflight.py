@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 
-from core.developer_scopes import LENDING_MPESA_SCOPE
+from core.developer_scopes import LENDING_MPESA_SCOPE, LENDING_MPESA_REQUEST_SCOPE
 from core.security import generate_secret, hash_password, sha256_text
 from database.models import (
     ApiKey, Application, CheckoutSession, CollectionDraft, JournalEntry, LendingCompanyBinding,
@@ -71,6 +71,9 @@ def setup():
                 external=external, profile=profile.id, customer=customer.id, admin=administrator.id,
                 loan=str(uuid4()), headers=_key(db, app, LENDING_MPESA_SCOPE),
                 collection=_key(db, app, "payments:collections:test"),
+                requests=_key(db, app, LENDING_MPESA_REQUEST_SCOPE),
+                unbound_requests=_key(db, sibling, LENDING_MPESA_REQUEST_SCOPE),
+                live_requests=_key(db, live, LENDING_MPESA_REQUEST_SCOPE, "ipb_live_"),
                 unbound=_key(db, sibling, LENDING_MPESA_SCOPE),
                 live_token=_key(db, live, LENDING_MPESA_SCOPE, "ipb_live_")))
         db.commit()

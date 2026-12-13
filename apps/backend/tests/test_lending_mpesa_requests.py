@@ -1,0 +1,161 @@
+"""Durable requests are isolated, idempotent local evidence, not payments."""
+from decimal import Decimal
+from uuid import uuid4
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+
+from database.models import (
+    Application, CheckoutSession, CollectionDraft, JournalEntry, LendingMpesaRequest,
+    MpesaDirectDisbursementPlan, PaymentIntent, PaymentLink, Payout, ProviderConfiguration, ProviderTransaction,
+)
+from database.session import SessionLocal
+from services.mpesa_direct_disbursement import create as create_admin_plan
+from services.mpesa_pass_through_lifecycle import TransactionError
+from test_lending_mpesa_preflight import ROOT as PREFLIGHT, setup, _snapshot, terms
+
+ROOT = PREFLIGHT + "/requests"
+
+
+def headers(company, key="request-key-001"):
+    return {**company["requests"], "Idempotency-Key": key}
+
+
+def post(client, company, kind, body, key="request-key-001"):
+    return client.post(ROOT + "/" + kind, headers=headers(company, key), json=body)
+
+
+def test_request_lifecycle_and_scope(client):
+    a, b = setup()
+    snap = _snapshot(client, a)
+    disbursement = terms(a, purpose="new_loan")
+    checkout = terms(a, purpose="installment", expected_snapshot_version=1,
+                     expected_snapshot_fingerprint=snap["fingerprint"])
+    assert client.post(ROOT+"/disbursement", json=disbursement).status_code == 401
+    for key in (a["headers"], a["collection"], a["unbound_requests"], a["live_requests"]):
+        assert client.post(ROOT+"/disbursement",headers={**key,"Idempotency-Key":"request-key-001"},json=disbursement).status_code == 403
+    assert client.post(ROOT+"/disbursement",headers=a["requests"],json=disbursement).status_code == 400
+    assert post(client,a,"disbursement",disbursement,"short").status_code == 409
+    assert post(client,b,"disbursement",disbursement).status_code == 409
+    assert post(client,a,"disbursement",{**disbursement,"merchant_id":b["merchant"]}).status_code == 422
+    response = post(client,a,"disbursement",disbursement)
+    assert response.status_code == 201,response.text
+    assert response.headers["Cache-Control"] == "no-store"
+    first = response.json()
+    rid = first["id"]
+    assert first["status"] == "prepared" and first["request_identity_reserved"] is True
+    assert first["external_company_id"] == a["external"] and first["amount_minor"] == 50000
+    for flag in ("dispatch_enabled","posting_enabled","execution_authorized","live_enabled","money_moved",
+                 "payout_created","checkout_issued","funds_reserved","financial_evidence","retry_authorized"):
+        assert first[flag] is False
+    assert post(client,a,"disbursement",{**disbursement,"reference":"LOAN-OPERATION-001"}).json()["id"] == rid
+    assert post(client,a,"disbursement",{**disbursement,"amount_minor":50001}).status_code == 409
+    assert post(client,a,"disbursement",disbursement,"request-key-002").status_code == 409
+    # One unresolved request across kinds for the same company's loan.
+    assert post(client,a,"checkout",{**checkout,"reference":"borrower-new-reference"},"request-key-003").status_code == 409
+    assert post(client,b,"disbursement",terms(b,purpose="new_loan")).status_code == 201
+    assert client.get(ROOT+"/"+rid,headers=b["requests"]).status_code == 404
+    assert client.get(ROOT+"/"+rid+"/reconciliation",headers=b["requests"]).status_code == 404
+    assert client.post(ROOT+"/"+rid+"/cancel",headers=b["requests"],json={"expected_version":0}).status_code == 404
+    assert client.get(ROOT+"/recover",params={"reference":"loan-operation-001"},headers=a["requests"]).json()["id"] == rid
+    assert client.get(ROOT,headers=a["requests"]).json()["items"] == [first]
+    assert client.post(PREFLIGHT+"/disbursement-preview",headers=a["headers"],json=disbursement).json()["planned_borrower_minor"] == 0
+    assert client.post(PREFLIGHT+"/disbursement-preview",headers=a["requests"],json=disbursement).status_code == 403
+    assert client.post("/api/v1/payouts",headers=a["requests"],json={}).status_code == 403
+    assert client.post("/api/v1/checkout-sessions",headers=a["requests"],json={}).status_code == 403
+
+    reconciliation = client.get(ROOT+"/"+rid+"/reconciliation",headers=a["requests"])
+    assert reconciliation.status_code == 200,reconciliation.text
+    assert reconciliation.json()["assessment"] == "local_preflight_current",reconciliation.text
+    assert reconciliation.json()["reconciliation_complete"] is False
+    # The existing sandbox administrator workflow also refuses overlapping
+    # references: creating a second local plan is not a review of this request.
+    with SessionLocal() as db:
+        import pytest
+        with pytest.raises(TransactionError):
+            create_admin_plan(db,company_id=a["merchant"],application_id=a["app"],actor_id=a["admin"],
+                amount_minor=50000,source_reference="loan-operation-001",beneficiary_reference=a["customer"],
+                idempotency_key="admin-plan-001")
+    with SessionLocal() as db:
+        profile = db.get(ProviderConfiguration,a["profile"])
+        profile.public_key = "changed-synthetic-public"
+        db.commit()
+    result = client.get(ROOT+"/"+rid+"/reconciliation",headers=a["requests"]).json()
+    assert result["assessment"] == "review_required"
+    assert "routing_or_commercial_terms_changed" in result["blockers"]
+    # Replay returns the original even when terms drift; it never re-prepares.
+    assert post(client,a,"disbursement",disbursement).json()["id"] == rid
+    assert client.post(ROOT+"/"+rid+"/cancel",headers=a["requests"],json={"expected_version":1}).status_code == 409
+    cancelled = client.post(ROOT+"/"+rid+"/cancel",headers=a["requests"],json={"expected_version":0})
+    assert cancelled.status_code == 200,cancelled.text
+    assert cancelled.json()["status"] == "cancelled" and cancelled.json()["version"] == 1
+    assert client.post(ROOT+"/"+rid+"/cancel",headers=a["requests"],json={"expected_version":0}).json()["id"] == rid
+    assert post(client,a,"disbursement",disbursement).json()["status"] == "cancelled"
+    assert post(client,a,"disbursement",disbursement,"request-key-004").status_code == 409
+    assert client.get(ROOT+"/"+rid+"/reconciliation",headers=a["requests"]).json()["assessment"] == "cancelled_locally"
+    # Cancellation releases only the local open-loan guard; a new reference
+    # and key can rehearse a different operation.
+    second = post(client,a,"checkout",{**checkout,"reference":"borrower-new-reference"},"request-key-003")
+    assert second.status_code == 201,second.text
+    assert second.json()["kind"] == "checkout"
+    assert second.json()["checkout_issued"] is False
+    assert second.json()["estimated_commission_minor"] == 500
+    second_id = second.json()["id"]
+    assert client.get(ROOT+"/"+second_id+"/reconciliation",headers=a["requests"]).json()["assessment"] == "local_preflight_current"
+    # A matching payment reference recorded elsewhere after preparation
+    # requires reconciliation, never silently retries or creates funds.
+    with SessionLocal() as db:
+        db.add(PaymentIntent(public_id="legacy-test-payment",merchant_id=a["merchant"],application_id=a["sibling"],
+            provider="mpesa",reference="BORROWER-NEW-REFERENCE",amount=Decimal("500"),status="unknown"))
+        db.commit()
+    assert "existing_reference_requires_reconciliation" in client.get(ROOT+"/"+second_id+"/reconciliation",headers=a["requests"]).json()["blockers"]
+    pages = client.get(ROOT,params={"limit":1},headers=a["requests"]).json()
+    assert len(pages["items"]) == 1 and pages["next_cursor"]
+    page2 = client.get(ROOT,params={"limit":1,"after":pages["next_cursor"]},headers=a["requests"]).json()
+    assert len(page2["items"]) == 1 and page2["items"][0]["id"] != pages["items"][0]["id"]
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count()).select_from(LendingMpesaRequest)) == 3
+        assert db.scalar(select(func.count()).select_from(PaymentIntent)) == 1
+        for model in (Payout, CheckoutSession, PaymentLink, JournalEntry, ProviderTransaction, CollectionDraft, MpesaDirectDisbursementPlan):
+            assert db.scalar(select(func.count()).select_from(model)) == 0
+        db.get(Application,a["app"]).status = "inactive"
+        db.commit()
+    assert client.get(ROOT+"/"+second_id,headers=a["requests"]).status_code == 401
+
+
+def test_lending_request_migration_and_database_constraints(client, monkeypatch):
+    """Simulate upgrading from a database without revision 0074's table."""
+    import importlib.util
+    from pathlib import Path
+    import pytest
+    from sqlalchemy import inspect
+    from database.session import engine
+    path = Path(__file__).resolve().parents[1] / "alembic/versions/0074_lending_mpesa_requests.py"
+    spec = importlib.util.spec_from_file_location("migration_0074", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with engine.begin() as conn:
+        monkeypatch.setattr(migration.op,"get_bind",lambda:conn)
+        LendingMpesaRequest.__table__.drop(conn)
+        assert not inspect(conn).has_table("lending_mpesa_requests")
+        migration.upgrade()
+        migration.upgrade()
+        assert inspect(conn).has_table("lending_mpesa_requests")
+    a, _ = setup()
+    response = post(client,a,"disbursement",terms(a,purpose="new_loan"))
+    assert response.status_code == 201,response.text
+    with SessionLocal() as db:
+        original = db.get(LendingMpesaRequest,response.json()["id"])
+        # Bypass service to prove the DB open-loan constraint rejects a
+        # different reference/key for the same merchant and loan.
+        fields = {c.name: getattr(original,c.name) for c in LendingMpesaRequest.__table__.columns
+                  if c.name not in ("id","created_at","updated_at")}
+        fields.update(reference="ANOTHER-REQUEST",idempotency_key="different-key")
+        with pytest.raises(IntegrityError):
+            with db.begin_nested():
+                db.add(LendingMpesaRequest(**fields))
+                db.flush()
+    with engine.begin() as conn:
+        monkeypatch.setattr(migration.op,"get_bind",lambda:conn)
+        with pytest.raises(RuntimeError,match="Refusing to erase"):
+            migration.downgrade()

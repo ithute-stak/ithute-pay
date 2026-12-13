@@ -5,7 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from database.models import (
-    Application, Merchant, MpesaDirectDisbursementPlan, Payout, PlatformMerchantSettings,
+    Application, LendingMpesaRequest, Merchant, MpesaDirectDisbursementPlan, Payout, PlatformMerchantSettings,
     TenantMerchantContract,
 )
 from services.audit import write_audit
@@ -27,7 +27,7 @@ def _existing_payout(db, company_id, app_environment, source_reference):
 
 
 def preview(db: Session, *, company_id: str, application_id: str,
-            amount_minor: int, source_reference: str, beneficiary_reference: str) -> dict:
+            amount_minor: int, source_reference: str, beneficiary_reference: str, exclude_lending_request_id: str | None = None) -> dict:
     environment = _scope(db, company_id, application_id)
     source_reference, beneficiary_reference = _ref(source_reference), _ref(beneficiary_reference)
     if type(amount_minor) is not int or not 1 <= amount_minor <= 100_000_000_000:
@@ -68,6 +68,14 @@ def preview(db: Session, *, company_id: str, application_id: str,
         blockers.append("commission_quote_unavailable")
     if _existing_payout(db, company_id, app.environment, source_reference):
         blockers.append("existing_payout_reference")
+    if environment == "sandbox":
+        requests = select(LendingMpesaRequest.id).where(
+            LendingMpesaRequest.merchant_id == company_id,
+            LendingMpesaRequest.reference == source_reference)
+        if exclude_lending_request_id is not None:
+            requests = requests.where(LendingMpesaRequest.id != exclude_lending_request_id)
+        if db.scalar(requests.limit(1)) is not None:
+            blockers.append("existing_lending_request_reference")
     fee = quote["commission_minor"] if quote else None
     # This is merely an illustrative accounting treatment. Principal goes
     # directly from company wallet to borrower, not through Ithute clearing.

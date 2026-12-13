@@ -1,4 +1,5 @@
 """Shared developer API scope and route identifiers."""
+LENDING_MPESA_REQUEST_SCOPE = "payments:lending:mpesa:requests:test"
 LENDING_MPESA_SCOPE = "payments:lending:mpesa:test"
 RECOVERY_SCOPE = "payments:recovery:read"
 RECOVERY_PATH = "/api/v1/developer/payment-recovery"
@@ -9,7 +10,7 @@ LENDING_EXCLUSIVE_SCOPES = frozenset({
     "payments:capabilities:read", "payments:collections:test", "payments:customers:test",
     "payments:batches:test", "payments:refunds:test", "payments:requests:test",
     "payments:pos:test", "payments:settlements:test", "payments:disbursements:test",
-    "payments:disbursements:submit:test", RECOVERY_SCOPE, LENDING_MPESA_SCOPE,
+    "payments:disbursements:submit:test", RECOVERY_SCOPE, LENDING_MPESA_SCOPE, LENDING_MPESA_REQUEST_SCOPE,
 })
 SAFE_TEST_SCOPES = LENDING_READ_SCOPES | LENDING_EXCLUSIVE_SCOPES
 

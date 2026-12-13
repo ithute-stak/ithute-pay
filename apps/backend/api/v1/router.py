@@ -35,6 +35,8 @@ from routers.lending_onboarding import router as lending_onboarding_router
 api_router.include_router(lending_onboarding_router)
 from routers.lending_mpesa import router as lending_mpesa_router
 api_router.include_router(lending_mpesa_router)
+from routers.lending_mpesa_requests import router as lending_mpesa_requests_router
+api_router.include_router(lending_mpesa_requests_router)
 api_router.include_router(tenant_reporting.router)
 api_router.include_router(tenant_reconciliation.router)
 api_router.include_router(tenant_reconciliation_cases.router)

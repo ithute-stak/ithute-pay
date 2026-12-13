@@ -1,5 +1,5 @@
 """Developer-facing lending workflow inventory (descriptive, not a grant)."""
-from core.developer_scopes import LENDING_MPESA_SCOPE, RECOVERY_PATH, RECOVERY_SCOPE
+from core.developer_scopes import LENDING_MPESA_SCOPE, LENDING_MPESA_REQUEST_SCOPE, RECOVERY_PATH, RECOVERY_SCOPE
 
 COLLECTION_SCOPE = "payments:collections:test"
 CUSTOMER_SCOPE = "payments:customers:test"
@@ -63,6 +63,13 @@ def lending_integration_contract():
             test("mpesa_lending_checkout_preview", "POST", "/payments/lending/mpesa/checkout-preview", LENDING_MPESA_SCOPE),
             test("mpesa_lending_plan_recover", "GET", "/payments/lending/mpesa/disbursement-plans", LENDING_MPESA_SCOPE),
             test("mpesa_lending_plan_status", "GET", "/payments/lending/mpesa/disbursement-plans/{plan_id}", LENDING_MPESA_SCOPE),
+            test("mpesa_lending_disbursement_request", "POST", "/payments/lending/mpesa/requests/disbursement", LENDING_MPESA_REQUEST_SCOPE, idempotency=True),
+            test("mpesa_lending_checkout_request", "POST", "/payments/lending/mpesa/requests/checkout", LENDING_MPESA_REQUEST_SCOPE, idempotency=True),
+            test("mpesa_lending_requests", "GET", "/payments/lending/mpesa/requests", LENDING_MPESA_REQUEST_SCOPE),
+            test("mpesa_lending_request_recover", "GET", "/payments/lending/mpesa/requests/recover", LENDING_MPESA_REQUEST_SCOPE),
+            test("mpesa_lending_request_status", "GET", "/payments/lending/mpesa/requests/{request_id}", LENDING_MPESA_REQUEST_SCOPE),
+            test("mpesa_lending_request_reconciliation", "GET", "/payments/lending/mpesa/requests/{request_id}/reconciliation", LENDING_MPESA_REQUEST_SCOPE),
+            test("mpesa_lending_request_cancel", "POST", "/payments/lending/mpesa/requests/{request_id}/cancel", LENDING_MPESA_REQUEST_SCOPE),
             test("customer_register", "POST", "/customers", CUSTOMER_SCOPE, idempotency=True),
             test("collection_draft", "POST", "/payments/collections", idempotency=True),
             test("repayment_preview", "POST", "/payments/collections/loan-repayment-preview"),
