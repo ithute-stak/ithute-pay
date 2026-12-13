@@ -260,7 +260,10 @@ async def get_merchant_context(
                 or application.environment != 'test' or not token.startswith('ipb_test_')):
             raise HTTPException(status_code=403, detail='Lending M-PESA rehearsal key is restricted')
     lending_request_route = (
-        route in {('POST', '/api/v1/payments/lending/mpesa/requests/disbursement'),
+        route in {('GET', '/api/v1/payments/lending/mpesa/requests/events'),
+                  ('GET', '/api/v1/payments/lending/mpesa/requests/webhook-preview'),
+                  ('POST', '/api/v1/payments/lending/mpesa/requests/reconcile-batch'),
+                  ('POST', '/api/v1/payments/lending/mpesa/requests/disbursement'),
                   ('POST', '/api/v1/payments/lending/mpesa/requests/checkout'),
                   ('GET', '/api/v1/payments/lending/mpesa/requests'),
                   ('GET', '/api/v1/payments/lending/mpesa/requests/recover')}

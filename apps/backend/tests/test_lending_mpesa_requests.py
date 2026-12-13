@@ -159,3 +159,62 @@ def test_lending_request_migration_and_database_constraints(client, monkeypatch)
         monkeypatch.setattr(migration.op,"get_bind",lambda:conn)
         with pytest.raises(RuntimeError,match="Refusing to erase"):
             migration.downgrade()
+
+
+def test_lending_events_and_batch_are_local_and_scoped(client):
+    import hashlib
+    import hmac
+    import json
+    from database.models import Event, WebhookDelivery, WebhookEndpoint
+    from services.webhooks import deliver_once
+    a, b = setup()
+    with SessionLocal() as db:
+        endpoint = WebhookEndpoint(application_id=a["app"], merchant_id=a["merchant"],
+            url="https://example.invalid/never-send", signing_secret_hash="fixture", secret_ciphertext="invalid")
+        db.add(endpoint)
+        db.commit()
+        endpoint_id = endpoint.id
+    body = terms(a, purpose="new_loan")
+    first = post(client,a,"disbursement",body).json()
+    rid = first["id"]
+    assert post(client,a,"disbursement",body).json()["id"] == rid
+    for _ in range(2):
+        assert client.post(ROOT+"/"+rid+"/cancel",headers=a["requests"],json={"expected_version":0}).status_code == 200
+    feed = ROOT+"/events"
+    assert client.get(feed,headers=a["headers"]).status_code == 403
+    assert client.get(feed,headers=b["requests"]).json()["items"] == []
+    page = client.get(feed,headers=a["requests"],params={"limit":1}).json()
+    cursor = page["next_before"]
+    assert cursor and not page["webhook_delivery_enabled"]
+    assert client.get(feed,headers=b["requests"],params={"before":cursor}).status_code == 404
+    older = client.get(feed,headers=a["requests"],params={"before":cursor}).json()
+    items = page["items"] + older["items"]
+    assert len(items) == 2 and older["next_before"] is None
+    assert {item["data"]["version"] for item in items} == {0,1}
+    for item in items:
+        assert item["data"]["request_id"] == rid and not item["data"]["financial_evidence"]
+        assert a["customer"] not in json.dumps(item) and a["loan"] not in json.dumps(item)
+    url = ROOT+"/webhook-preview"
+    assert client.get(url,headers=b["requests"],params={"event_id":cursor}).status_code == 404
+    sample = client.get(url,headers=a["requests"],params={"event_id":cursor}).json()
+    assert json.loads(sample["body"]) == items[0] and not sample["webhook_delivery_enabled"]
+    stamp, digest = sample["headers"]["X-IPB-Signature"].split(",v1=")
+    raw = (stamp[2:]+"."+sample["body"]).encode()
+    assert hmac.compare_digest(digest,hmac.new(b"ipay-lending-offline-fixture-v1",raw,hashlib.sha256).hexdigest())
+    second = post(client,a,"disbursement",{**body,"reference":"another-operation"},"another-key").json()
+    foreign = post(client,b,"disbursement",terms(b,purpose="new_loan")).json()
+    def batch(ids):
+        return client.post(ROOT+"/reconcile-batch",headers=a["requests"],json={"request_ids":ids})
+    assert batch([rid,foreign["id"]]).status_code == 404
+    assert batch([rid,rid]).status_code == 422
+    assert batch([str(uuid4()) for _ in range(21)]).status_code == 422
+    result = batch([second["id"],rid]).json()
+    assert [i["assessment"] for i in result["items"]] == ["local_preflight_current","cancelled_locally"]
+    assert not result["financial_evidence"] and not result["reconciliation_complete"]
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count()).select_from(WebhookDelivery)) == 0
+        event = db.scalar(select(Event).where(Event.public_id == cursor))
+        delivery = WebhookDelivery(event_id=event.id,webhook_endpoint_id=endpoint_id)
+        db.add(delivery); db.flush()
+        assert deliver_once(db,delivery).status == "cancelled"
+        assert delivery.attempt_count == 0

@@ -322,3 +322,26 @@ cancel methods for these endpoints; callers must instantiate a separate
 request-scoped client per company. Upgrade the iPay database to revision
 `0074_lending_mpesa_requests` before deploying Phase 3B. The additive revision
 preserves references and refuses downgrade if durable requests exist.
+
+### Phase 3C — Local notifications and batch review
+
+Use the same dedicated company test request credential. Under
+`/api/v1/payments/lending/mpesa/requests`:
+
+- GET `/events?limit=50` lists the newest local transitions. Pass
+  `before=next_before` for older pages. Poll again from the newest page with
+  overlap; deduplicate by company, application and event ID and use the highest
+  version per request. Refresh the request itself if delivery order is unclear.
+  Only new transitions after this release generate events, not historical
+  requests or duplicate submissions. No borrower details are included.
+- GET `/webhook-preview?event_id=evt_...` returns an offline sample for testing
+  a receiver. Compute HMAC-SHA256 over the ASCII timestamp, a period and the
+  exact UTF-8 body, comparing the hex digest with v1 in X-IPB-Signature.
+  The public test key is `ipay-lending-offline-fixture-v1`. Anyone can sign
+  these samples; never trust them on a production endpoint. No external push
+  delivery is enabled. Prepared and cancelled are local states, not payments.
+- POST `/reconcile-batch` with `{"request_ids":["<UUID>"]}` accepts 1–20
+  distinct IDs, preserving input order. Mixed or unknown ownership returns
+  404 without partial results. Poll this read-only operation from your own
+  scheduler; it does not query the provider, retry, book a payment, or settle a loan.
+  Review flagged entries individually. No additional migration beyond 0074.

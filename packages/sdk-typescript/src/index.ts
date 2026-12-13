@@ -119,6 +119,18 @@ export class IthutePayBridgeClient {
       { expected_version: expectedVersion });
   }
 
+  lendingMpesaEvents<T = GatewayPayload>(limit = 50, before?: string) {
+    return this.request<T>("GET", "/payments/lending/mpesa/requests/events", undefined, undefined,
+      { limit, ...(before ? { before: identifier(before) } : {}) });
+  }
+  lendingMpesaWebhookPreview<T = GatewayPayload>(eventId: string) {
+    return this.request<T>("GET", "/payments/lending/mpesa/requests/webhook-preview", undefined, undefined,
+      { event_id: identifier(eventId) });
+  }
+  reconcileLendingMpesaBatch<T = GatewayPayload>(requestIds: string[]) {
+    return this.request<T>("POST", "/payments/lending/mpesa/requests/reconcile-batch", { request_ids: requestIds });
+  }
+
   collectionSchedule<T = GatewayPayload>(horizonDays = 7, limit = 50, after?: string) {
     return this.request<T>("GET", "/payments/collections/mpesa-collection-schedule", undefined, undefined,
       { horizon_days: horizonDays, limit, ...(after ? { after: identifier(after) } : {}) });
