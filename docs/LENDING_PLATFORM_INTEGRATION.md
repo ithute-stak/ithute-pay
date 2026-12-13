@@ -273,3 +273,52 @@ credentials. A missing record is unresolved, never authority to retry. Durable
 developer-submitted requests and actual hosted payment execution are separate
 future stages. These preflights require revision 0073 from Phase 2 but introduce
 no additional database migration.
+
+### Phase 3B — Durable developer-submitted M-PESA test requests
+
+Issue a separate, expiring and reviewed test credential with exactly
+`payments:lending:mpesa:requests:test`. It is not interchangeable with the
+discovery, preflight, financial execution or administration scopes. First use
+the Phase 3A preflight credential to validate the synthetic payload shown
+above; the request API independently repeats that validation before persisting.
+No real borrower data should be sent.
+
+| Method and path (relative to /api/v1) | Purpose |
+|---|---|
+| POST /payments/lending/mpesa/requests/disbursement | Save a synthetic new-loan or cash top-up request |
+| POST /payments/lending/mpesa/requests/checkout | Save a synthetic installment, partial repayment or early settlement request |
+| GET /payments/lending/mpesa/requests?limit=50&after=... | Cursor-paginated local requests |
+| GET /payments/lending/mpesa/requests/recover?reference=... | Recover the original request by its company reference |
+| GET /payments/lending/mpesa/requests/{request_id} | Retrieve local request identity and original terms |
+| GET /payments/lending/mpesa/requests/{request_id}/reconciliation | Recheck local terms, route, snapshot and blockers |
+| POST /payments/lending/mpesa/requests/{request_id}/cancel | Cancel the local request using `{"expected_version":0}` |
+
+Both create endpoints take the same typed preflight payload and require the
+caller's stable `Idempotency-Key` (8–80 letters, digits, underscores, periods,
+colons or hyphens; starting with a letter or digit). Persist the business reference and original key in the
+lender's own company-specific outbox before submitting. A repeat of the same
+normalized terms and key returns the original local identity, including after
+cancellation. Changed terms with the same key, a different key for the same
+company reference, and a second prepared request for the same company loan
+are rejected with HTTP 409. No automatic retry or fallback. On timeout recover
+the original reference; a missing record is not financial evidence and does not
+authorize a new key. Cancellation transitions prepared version 0 to cancelled
+version 1; repeating the cancellation with the original version is safe. The
+original reference and key remain reserved; cancellation releases only the
+local open-loan guard. A separate request may be prepared under a new reference
+after the original is cancelled and preflight is valid.
+
+The local record retains the company binding, app, synthetic customer, opaque
+loan reference, validated minor-unit amount, request fingerprint, and preflight
+snapshot. Local reconciliation checks whether these still match current
+configuration. It is **not** a provider status enquiry, financial receipt or
+permission to collect or disburse. No payer checkout URL, actual mandate,
+provider call, financial ledger entry, funds reservation or execution is
+created. This local identity guard does not claim to serialize every existing
+financial API or replace the provider's idempotency contract.
+
+Python and TypeScript SDKs expose create, list, recover, get, reconcile and
+cancel methods for these endpoints; callers must instantiate a separate
+request-scoped client per company. Upgrade the iPay database to revision
+`0074_lending_mpesa_requests` before deploying Phase 3B. The additive revision
+preserves references and refuses downgrade if durable requests exist.

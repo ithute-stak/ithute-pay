@@ -73,6 +73,34 @@ class LendingSDKTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sdk.get_lending_mpesa_plan("../foreign")
 
+    def test_durable_lending_request_routes_and_original_key(self):
+        with patch("paybridge.client.httpx.request") as request:
+            request.return_value = httpx.Response(201, json={"execution_authorized": False})
+            sdk = IPayClient("ipb_test_company")
+            for create, suffix in ((sdk.create_lending_mpesa_disbursement_request, "disbursement"),
+                                   (sdk.create_lending_mpesa_checkout_request, "checkout")):
+                self.assertFalse(create({"reference": "loan-op-001"}, idempotency_key="original-key")["execution_authorized"])
+                self.assertTrue(request.call_args.args[1].endswith("/requests/" + suffix))
+                self.assertEqual(request.call_args.kwargs["headers"]["Idempotency-Key"], "original-key")
+            sdk.list_lending_mpesa_requests(limit=3, after="fixture-id")
+            self.assertEqual(request.call_args.kwargs["params"], {"limit": 3, "after": "fixture-id"})
+            sdk.recover_lending_mpesa_request("loan-op-001")
+            self.assertEqual(request.call_args.kwargs["params"], {"reference": "loan-op-001"})
+            sdk.get_lending_mpesa_request("fixture-id")
+            self.assertTrue(request.call_args.args[1].endswith("/requests/fixture-id"))
+            sdk.reconcile_lending_mpesa_request("fixture-id")
+            self.assertTrue(request.call_args.args[1].endswith("/requests/fixture-id/reconciliation"))
+            sdk.cancel_lending_mpesa_request("fixture-id", expected_version=0)
+            self.assertEqual(json.loads(request.call_args.kwargs["content"]), {"expected_version": 0})
+            self.assertTrue(request.call_args.args[1].endswith("/requests/fixture-id/cancel"))
+            request.return_value = httpx.Response(409, json={})
+            count = request.call_count
+            with self.assertRaises(IPayError):
+                sdk.create_lending_mpesa_checkout_request({}, idempotency_key="original-key")
+            self.assertEqual(request.call_count, count + 1)
+            with self.assertRaises(ValueError):
+                sdk.get_lending_mpesa_request("../other")
+
     def test_payment_and_planner_requests_and_no_automatic_retry(self):
         with patch("paybridge.client.httpx.request") as request:
             request.return_value = httpx.Response(200, json={"status": "unknown"})

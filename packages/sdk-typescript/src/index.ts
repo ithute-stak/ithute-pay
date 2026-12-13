@@ -94,6 +94,31 @@ export class IthutePayBridgeClient {
     return this.request<T>("GET", "/payments/lending/mpesa/disbursement-plans/" + identifier(planId));
   }
 
+  /** Create a durable local test request, not a payout or checkout session. */
+  createLendingMpesaDisbursementRequest<T = GatewayPayload>(payload: GatewayPayload, idempotencyKey: string) {
+    return this.request<T>("POST", "/payments/lending/mpesa/requests/disbursement", payload, idempotencyKey);
+  }
+  createLendingMpesaCheckoutRequest<T = GatewayPayload>(payload: GatewayPayload, idempotencyKey: string) {
+    return this.request<T>("POST", "/payments/lending/mpesa/requests/checkout", payload, idempotencyKey);
+  }
+  listLendingMpesaRequests<T = GatewayPayload>(limit = 50, after?: string) {
+    return this.request<T>("GET", "/payments/lending/mpesa/requests", undefined, undefined,
+      { limit, ...(after ? { after: identifier(after) } : {}) });
+  }
+  recoverLendingMpesaRequest<T = GatewayPayload>(reference: string) {
+    return this.request<T>("GET", "/payments/lending/mpesa/requests/recover", undefined, undefined, { reference });
+  }
+  getLendingMpesaRequest<T = GatewayPayload>(requestId: string) {
+    return this.request<T>("GET", "/payments/lending/mpesa/requests/" + identifier(requestId));
+  }
+  reconcileLendingMpesaRequest<T = GatewayPayload>(requestId: string) {
+    return this.request<T>("GET", "/payments/lending/mpesa/requests/" + identifier(requestId) + "/reconciliation");
+  }
+  cancelLendingMpesaRequest<T = GatewayPayload>(requestId: string, expectedVersion: number) {
+    return this.request<T>("POST", "/payments/lending/mpesa/requests/" + identifier(requestId) + "/cancel",
+      { expected_version: expectedVersion });
+  }
+
   collectionSchedule<T = GatewayPayload>(horizonDays = 7, limit = 50, after?: string) {
     return this.request<T>("GET", "/payments/collections/mpesa-collection-schedule", undefined, undefined,
       { horizon_days: horizonDays, limit, ...(after ? { after: identifier(after) } : {}) });

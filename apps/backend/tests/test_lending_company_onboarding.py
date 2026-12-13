@@ -175,7 +175,7 @@ def test_additive_migration_creates_binding_table_and_refuses_destructive_rollba
     from pathlib import Path
     import pytest
     from sqlalchemy import inspect
-    from database.models import LendingCompanyBinding
+    from database.models import LendingCompanyBinding, LendingMpesaRequest
     from database.session import engine
 
     path = Path(__file__).resolve().parents[1] / "alembic/versions/0073_lending_company_binding.py"
@@ -184,11 +184,13 @@ def test_additive_migration_creates_binding_table_and_refuses_destructive_rollba
     spec.loader.exec_module(migration)
     with engine.begin() as conn:
         monkeypatch.setattr(migration.op, "get_bind", lambda: conn)
+        LendingMpesaRequest.__table__.drop(conn)
         LendingCompanyBinding.__table__.drop(conn)
         assert not inspect(conn).has_table("lending_company_bindings")
         migration.upgrade()
         migration.upgrade()  # Already present after metadata bootstrap is also valid.
         assert inspect(conn).has_table("lending_company_bindings")
+        LendingMpesaRequest.__table__.create(conn)
     a, _ = fixtures()
     bind(client, a)
     with engine.begin() as conn:

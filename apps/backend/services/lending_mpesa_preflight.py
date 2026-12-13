@@ -5,6 +5,8 @@ The lending system owns approval, balances, settlement and replacement-loan
 calculations. Duplicate checks are observations, not transactional reservations.
 """
 from datetime import date
+import hashlib
+import json
 from typing import Literal
 from uuid import UUID
 
@@ -13,11 +15,12 @@ from sqlalchemy import func, select
 
 from database.models import (
     Application, CardPaymentRequest, CheckoutSession, CollectionDraft,
-    MandateCharge, MpesaDirectDisbursementPlan, PaymentAuthorization,
+    LendingMpesaRequest, MandateCharge, MpesaDirectDisbursementPlan, PaymentAuthorization,
     PaymentCustomer, PaymentIntent, PaymentLink, Payout,
 )
 from database.models.collection import LoanRepaymentHold
 from services.lender_repayment_snapshots import latest_snapshot
+from services.lending_company import utc
 from services.mpesa_direct_b2b_preview import _company_profile, _profile_checks
 from services.mpesa_direct_commission import commission_quote
 from services.mpesa_direct_disbursement import preview as preview_disbursement
@@ -79,7 +82,7 @@ def _customer(db, application_id, customer_id):
         raise ValueError("Unavailable customer")
 
 
-def _existing_reference(db, merchant_id, reference):
+def _existing_reference(db, merchant_id, reference, exclude_request_id=None):
     """Check exact normalized references across company's test applications/rails.
 
     Any match needs investigation, regardless of local terminal status. No
@@ -94,10 +97,27 @@ def _existing_reference(db, merchant_id, reference):
         # themselves blockers, so the trusted application join is authoritative.
         if db.scalar(query.limit(1)) is not None:
             return True
+    requests = select(LendingMpesaRequest.id).where(
+        LendingMpesaRequest.merchant_id == merchant_id,
+        LendingMpesaRequest.reference == reference)
+    if exclude_request_id is not None:
+        requests = requests.where(LendingMpesaRequest.id != exclude_request_id)
+    if db.scalar(requests.limit(1)) is not None:
+        return True
     return db.scalar(select(MpesaDirectDisbursementPlan.id).where(
         MpesaDirectDisbursementPlan.company_id == merchant_id,
         MpesaDirectDisbursementPlan.environment == "sandbox",
         MpesaDirectDisbursementPlan.source_reference == reference).limit(1)) is not None
+
+
+def _open_request_exists(db, merchant_id, loan_reference, exclude_request_id=None):
+    query = select(LendingMpesaRequest.id).where(
+        LendingMpesaRequest.merchant_id == merchant_id,
+        LendingMpesaRequest.loan_reference == loan_reference,
+        LendingMpesaRequest.status == "prepared")
+    if exclude_request_id is not None:
+        query = query.where(LendingMpesaRequest.id != exclude_request_id)
+    return db.scalar(query.limit(1)) is not None
 
 
 def _hold_exists(db, merchant_id, loan_reference):
@@ -112,6 +132,7 @@ def _route(db, merchant_id, application_id, capability, amount_minor, direction)
     app = db.get(Application, application_id)
     blockers = []
     profile = None
+    readiness = None
     if not app or app.merchant_id != merchant_id or app.environment != "test" or app.status != "active":
         raise ValueError("Unavailable test application")
     try:
@@ -137,10 +158,25 @@ def _route(db, merchant_id, application_id, capability, amount_minor, direction)
     except TransactionError:
         quote = None
         blockers.append("commission_quote_unavailable")
-    return blockers, quote
+    if readiness is not None and quote is not None and readiness.agreement_version != quote["agreement_version"]:
+        blockers.append("commercial_agreement_mismatch")
+    # Digest the exact profile revision and verified account association, never
+    # expose credentials or account numbers. Terms changes invalidate a saved
+    # preflight; this is not a certification or provider signature.
+    fingerprint = None
+    if profile is not None and readiness is not None and quote is not None and not blockers:
+        canonical = {"merchant_id": merchant_id, "application_id": application_id,
+                     "profile_id": profile.id, "profile_revision": utc(profile.updated_at).isoformat(),
+                     "funding_shortcode": readiness.funding_shortcode,
+                     "gateway_shortcode": readiness.gateway_shortcode,
+                     "agreement_version": quote["agreement_version"],
+                     "commission_minor": quote["commission_minor"], "provider_cost_payer": quote["provider_cost_payer"],
+                     "capability": capability}
+        fingerprint = hashlib.sha256(json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return blockers, quote, fingerprint
 
 
-def _base(data, merchant_id, application_id, binding, blockers, quote):
+def _base(data, merchant_id, application_id, binding, blockers, quote, fingerprint):
     return {
         "schema_version": 1, "source": "offline_lending_preflight", "provider": "mpesa",
         "environment": "test", "currency": "LSL", "merchant_id": merchant_id,
@@ -151,23 +187,26 @@ def _base(data, merchant_id, application_id, binding, blockers, quote):
         "estimated_commission_minor": quote["commission_minor"] if quote else None,
         "agreement_version": quote["agreement_version"] if quote else None,
         "provider_cost_payer": quote["provider_cost_payer"] if quote else None,
-        "provider_cost_minor": None, "configuration_and_reference_checks_passed": not blockers,
+        "provider_cost_minor": None, "routing_fingerprint": fingerprint,
+        "configuration_and_reference_checks_passed": not blockers,
         "blockers": list(dict.fromkeys(blockers)),
         "outcome": "offline_plan_prepared" if not blockers else "review_required",
         "retry_authorized": False, "persisted": False, **FALSE_FLAGS,
     }
 
 
-def disbursement_preflight(db, *, merchant_id, application_id, binding, data, today: date):
+def disbursement_preflight(db, *, merchant_id, application_id, binding, data, today: date, exclude_request_id=None):
     _customer(db, application_id, data.customer_id)
     loan = str(data.loan_reference)
     snapshot = latest_snapshot(db, merchant_id=merchant_id, application_id=application_id,
                                loan_reference=loan, today=today)
     if snapshot and snapshot["customer_id"] != str(data.customer_id):
         raise ValueError("Loan customer mismatch")
-    blockers, quote = _route(db, merchant_id, application_id, "payout", data.amount_minor, "outgoing")
-    if _existing_reference(db, merchant_id, data.reference.upper()):
+    blockers, quote, fingerprint = _route(db, merchant_id, application_id, "payout", data.amount_minor, "outgoing")
+    if _existing_reference(db, merchant_id, data.reference.upper(), exclude_request_id):
         blockers.append("existing_reference_requires_reconciliation")
+    if _open_request_exists(db, merchant_id, loan, exclude_request_id):
+        blockers.append("open_lending_request_requires_review")
     if _hold_exists(db, merchant_id, loan):
         blockers.append("existing_loan_hold_requires_reconciliation")
     # Reuse the existing company-funded B2C readiness checks without exposing
@@ -175,19 +214,19 @@ def disbursement_preflight(db, *, merchant_id, application_id, binding, data, to
     try:
         plan = preview_disbursement(db, company_id=merchant_id, application_id=application_id,
             amount_minor=data.amount_minor, source_reference=data.reference,
-            beneficiary_reference=str(data.customer_id))
+            beneficiary_reference=str(data.customer_id), exclude_lending_request_id=exclude_request_id)
         if not plan["configuration_checks_passed"]:
             blockers.append("direct_disbursement_configuration_incomplete")
     except TransactionError:
         blockers.append("direct_disbursement_configuration_incomplete")
-    result = _base(data, merchant_id, application_id, binding, blockers, quote)
+    result = _base(data, merchant_id, application_id, binding, blockers, quote, fingerprint)
     result.update(planned_borrower_minor=data.amount_minor if not blockers else 0,
                   funding_source="company_own_shortcode", borrower_verified=False,
                   loan_approval_verified=False, funding_available_verified=False)
     return result
 
 
-def checkout_preflight(db, *, merchant_id, application_id, binding, data, today: date):
+def checkout_preflight(db, *, merchant_id, application_id, binding, data, today: date, exclude_request_id=None):
     _customer(db, application_id, data.customer_id)
     loan = str(data.loan_reference)
     snapshot = latest_snapshot(db, merchant_id=merchant_id, application_id=application_id,
@@ -197,7 +236,7 @@ def checkout_preflight(db, *, merchant_id, application_id, binding, data, today:
             or snapshot["fingerprint"] != data.expected_snapshot_fingerprint
             or not snapshot["current_business_date"]):
         raise ValueError("Current owned lender snapshot required")
-    blockers, quote = _route(db, merchant_id, application_id, "collection", data.amount_minor, "incoming")
+    blockers, quote, fingerprint = _route(db, merchant_id, application_id, "collection", data.amount_minor, "incoming")
     outstanding, remaining = snapshot["outstanding_minor"], snapshot["installment_remaining_minor"]
     if data.amount_minor > outstanding:
         blockers.append("amount_exceeds_outstanding")
@@ -205,11 +244,13 @@ def checkout_preflight(db, *, merchant_id, application_id, binding, data, today:
         blockers.append("exact_installment_amount_required")
     if data.purpose == "partial_repayment" and not data.amount_minor < remaining:
         blockers.append("partial_amount_must_be_below_installment")
-    if _existing_reference(db, merchant_id, data.reference.upper()):
+    if _existing_reference(db, merchant_id, data.reference.upper(), exclude_request_id):
         blockers.append("existing_reference_requires_reconciliation")
+    if _open_request_exists(db, merchant_id, loan, exclude_request_id):
+        blockers.append("open_lending_request_requires_review")
     if _hold_exists(db, merchant_id, loan):
         blockers.append("existing_loan_hold_requires_reconciliation")
-    result = _base(data, merchant_id, application_id, binding, blockers, quote)
+    result = _base(data, merchant_id, application_id, binding, blockers, quote, fingerprint)
     result.update(snapshot_version=snapshot["version"], snapshot_fingerprint=snapshot["fingerprint"],
                   snapshot_as_of=snapshot["as_of"], planned_collection_minor=data.amount_minor if not blockers else 0,
                   outstanding_minor=outstanding, installment_remaining_minor=remaining,

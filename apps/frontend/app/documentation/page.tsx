@@ -488,6 +488,10 @@ export default function PublicDocumentationPage() {
                 <Endpoint method="POST" path="/api/v1/payments/lending/mpesa/disbursement-preview" description="Reviewed test company. Preview company-funded new-loan or cash top-up payout; no money movement." />
                 <Endpoint method="POST" path="/api/v1/payments/lending/mpesa/checkout-preview" description="Reviewed test company. Plan full, partial or lender-quoted early settlement against a current test snapshot; no checkout URL issued." />
                 <Endpoint method="GET" path="/api/v1/payments/lending/mpesa/disbursement-plans" description="Recover an existing local plan by reference; no authority to retry. Dedicated payments:lending:mpesa:test key." />
+                <Endpoint method="POST" path="/api/v1/payments/lending/mpesa/requests/disbursement" description="Save a company-owned test payout request with an original Idempotency-Key. No funds move. Dedicated payments:lending:mpesa:requests:test key." />
+                <Endpoint method="POST" path="/api/v1/payments/lending/mpesa/requests/checkout" description="Save a test repayment request, not a customer-facing checkout session." />
+                <Endpoint method="GET" path="/api/v1/payments/lending/mpesa/requests/recover" description="Recover the original local request by reference; list, retrieve and inspect reconciliation under /requests." />
+                <Endpoint method="POST" path="/api/v1/payments/lending/mpesa/requests/{request_id}/cancel" description="Cancel a local test request with expected_version; original identity is retained." />
                 <p className="text-sm leading-6 text-muted-foreground">Plan installments, partial repayments, mandates, 50-loan batches and upcoming collections up to 31 days. Synthetic disbursement and reconciliation workflows are separate. Tenant live dispatch is locked.</p>
                 <p className="text-sm leading-6 text-muted-foreground">The lender owns loan approval, balances, interest, settlement quotes and repayment allocation. iPay owns payment records and provider routing.</p>
               </CardContent>

@@ -98,6 +98,35 @@ class IthutePayBridgeClient:
     def get_lending_mpesa_plan(self, plan_id: str) -> dict:
         return self._request("GET", "/payments/lending/mpesa/disbursement-plans/" + _identifier(plan_id))
 
+    def create_lending_mpesa_disbursement_request(self, payload: dict[str, Any], *, idempotency_key: str) -> dict:
+        """Create a durable local test request, not a payout."""
+        return self._request("POST", "/payments/lending/mpesa/requests/disbursement",
+                             json=payload, idempotency_key=idempotency_key)
+
+    def create_lending_mpesa_checkout_request(self, payload: dict[str, Any], *, idempotency_key: str) -> dict:
+        """Create a durable local test request, not a checkout session."""
+        return self._request("POST", "/payments/lending/mpesa/requests/checkout",
+                             json=payload, idempotency_key=idempotency_key)
+
+    def list_lending_mpesa_requests(self, *, limit: int = 50, after: str | None = None) -> dict:
+        params = {"limit": limit}
+        if after is not None:
+            params["after"] = _identifier(after)
+        return self._request("GET", "/payments/lending/mpesa/requests", params=params)
+
+    def recover_lending_mpesa_request(self, reference: str) -> dict:
+        return self._request("GET", "/payments/lending/mpesa/requests/recover", params={"reference": reference})
+
+    def get_lending_mpesa_request(self, request_id: str) -> dict:
+        return self._request("GET", "/payments/lending/mpesa/requests/" + _identifier(request_id))
+
+    def reconcile_lending_mpesa_request(self, request_id: str) -> dict:
+        return self._request("GET", "/payments/lending/mpesa/requests/" + _identifier(request_id) + "/reconciliation")
+
+    def cancel_lending_mpesa_request(self, request_id: str, *, expected_version: int) -> dict:
+        return self._request("POST", "/payments/lending/mpesa/requests/" + _identifier(request_id) + "/cancel",
+                             json={"expected_version": expected_version})
+
     def collection_schedule(self, *, horizon_days: int = 7, limit: int = 50,
                             after: str | None = None) -> dict:
         params = {"horizon_days": horizon_days, "limit": limit}

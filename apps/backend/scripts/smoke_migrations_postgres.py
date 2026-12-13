@@ -37,8 +37,15 @@ with engine.connect() as db:
     assert "manual_retries" in columns, columns
     assert "attempts" in columns, columns
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0073_lending_company_binding"], versions
+    assert versions == ["0074_lending_mpesa_requests"], versions
     draft = inspect(db)
+    assert draft.get_pk_constraint("lending_mpesa_requests")["constrained_columns"] == ["id"]
+    assert {"uq_lending_request_key", "uq_lending_request_reference"} <= {c["name"] for c in draft.get_unique_constraints("lending_mpesa_requests")}
+    assert {"ck_lending_request_test_amount", "ck_lending_request_kind", "ck_lending_request_identifiers", "ck_lending_request_lifecycle"} <= {c["name"] for c in draft.get_check_constraints("lending_mpesa_requests")}
+    assert "fk_lending_request_customer_scope" in {c["name"] for c in draft.get_foreign_keys("lending_mpesa_requests")}
+    active_guard = next(c for c in draft.get_indexes("lending_mpesa_requests") if c["name"] == "uq_lending_open_loan")
+    assert active_guard["unique"] and active_guard["column_names"] == ["merchant_id", "loan_reference"]
+    assert "prepared" in str(active_guard["dialect_options"]["postgresql_where"])
     assert draft.get_pk_constraint("lending_company_bindings")["constrained_columns"] == ["id"]
     assert {("platform", "external_company_id", "environment"), ("merchant_id",), ("application_id",), ("contract_id",)} <= {
         tuple(c["column_names"]) for c in draft.get_unique_constraints("lending_company_bindings")
@@ -121,7 +128,7 @@ with engine.connect() as db:
     unique=[c["column_names"] for c in inspector.get_unique_constraints("iveri_billing_previews")]
     assert ["application_id","starts_on","revision"] in unique and ["supersedes_id"] in unique
     assert ["application_id","starts_on"] not in unique
-    assert db.scalar(text("SELECT version_num FROM alembic_version"))=="0073_lending_company_binding"
+    assert db.scalar(text("SELECT version_num FROM alembic_version"))=="0074_lending_mpesa_requests"
     assert "ck_iveri_application_isolation" in {c["name"] for c in inspector.get_check_constraints("provider_configurations")}
     assert "ck_iveri_gateway_isolation" in {c["name"] for c in inspector.get_check_constraints("gateway_provider_configurations")}
 
