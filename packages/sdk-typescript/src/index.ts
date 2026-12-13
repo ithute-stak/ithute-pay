@@ -58,6 +58,21 @@ export class IthutePayBridgeClient {
     return this.request<T>("GET", "/payments/capabilities", undefined, undefined, { currency });
   }
 
+  /** Check discovery credentials against trusted server-side company configuration. */
+  async verifyLendingCompany(expected: {platform: string; externalCompanyId: string; merchantId: string; applicationId: string}) {
+    const result = await this.capabilities();
+    const binding = result?.lending_company as GatewayPayload | null;
+    if (!binding || !Object.values(expected).every(value => typeof value === "string" && value.length > 0)
+      || binding.platform !== expected.platform || binding.external_company_id !== expected.externalCompanyId
+      || binding.merchant_id !== expected.merchantId || binding.application_id !== expected.applicationId
+      || binding.environment !== "test" || binding.status !== "active"
+      || result.merchant_id !== expected.merchantId || result.application_id !== expected.applicationId
+      || result.application_environment !== "test" || binding.execution_authorized !== false || binding.live_enabled !== false) {
+      throw new Error("iPay lending company identity mismatch");
+    }
+    return binding;
+  }
+
   /** Local identity only; not payment evidence or authority to retry. */
   recoverPayment<T = GatewayPayload>(resourceType: RecoveryKind, idempotencyKey: string) {
     return this.request<T>("POST", "/developer/payment-recovery",

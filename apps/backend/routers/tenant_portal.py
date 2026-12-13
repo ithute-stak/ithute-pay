@@ -20,6 +20,7 @@ from database.session import get_db
 from routers.merchant_network_admin import _network_admin
 from routers.tenant_management import ShortcodeRequest
 from services.audit import write_audit
+from services.lending_company import find_binding, get_contract, binding_active, binding_payload
 
 router = APIRouter(prefix="/tenant-portal", tags=["Tenant Merchant Portal"])
 admin_router = APIRouter(prefix="/admin/tenant-access", tags=["Tenant User Access"])
@@ -263,10 +264,16 @@ def list_tenant_applications(
     rows = db.scalars(select(Application).where(
         Application.merchant_id == merchant_id,
     ).order_by(Application.created_at.desc())).all()
-    return [{
-        "id": row.id, "name": row.name,
-        "environment": row.environment, "status": row.status,
-    } for row in rows]
+    contract = get_contract(db, merchant_id)
+    items = []
+    for row in rows:
+        item = {"id": row.id, "name": row.name, "environment": row.environment, "status": row.status}
+        binding = find_binding(db, row.id)
+        if binding is not None and binding.merchant_id == merchant_id:
+            item["lending_binding"] = binding_payload(binding)
+            item["reviewed_test_access"] = binding_active(db, binding, row, contract)
+        items.append(item)
+    return items
 
 
 @router.post("/merchants/{merchant_id}/applications", status_code=201)
@@ -324,6 +331,9 @@ def disable_tenant_application(
     if row.status != "active":
         raise HTTPException(status_code=409, detail="Application is not active")
     row.status = "inactive"
+    binding = find_binding(db, row.id, lock=True)
+    if binding is not None:
+        binding.status = "disabled"
     # Explicitly revoke any existing credentials as defence in depth.
     from datetime import datetime, timezone
     revoked_at = datetime.now(timezone.utc)

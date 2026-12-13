@@ -4,6 +4,7 @@ from database.models import ProviderConfiguration
 from providers.iveri.credential_binding import open_credentials
 from .payment_methods import payment_method_catalog, payout_provider_catalog
 from .lending_integration_contract import lending_integration_contract
+from .lending_company import find_binding, binding_payload
 
 
 def payment_capabilities(db, *, currency: str, environment: str, merchant_id: str, application_id: str):
@@ -31,9 +32,11 @@ def payment_capabilities(db, *, currency: str, environment: str, merchant_id: st
     def card(name, implementation, path=None):
         return {"operation":name,"endpoint":path,"implementation":implementation,
                 "platform_catalog_available":False,"execution_authorized":False}
+    binding = find_binding(db, application_id)
+    identity = binding_payload(binding) if binding and binding.merchant_id == merchant_id and binding.status == "active" else None
     return {"schema_version":"1.0","currency":currency,"application_environment":environment,
             "discovery_only":True,"merchant_id":merchant_id,"application_id":application_id,
-            "lending_integration":lending_integration_contract(),"providers":[
+            "lending_company":identity,"lending_integration":lending_integration_contract(),"providers":[
         {"provider":"mpesa","payment_method":"mobile_money","operations":[
             operation("collection","/api/v1/payment-intents",collection),
             operation("payout","/api/v1/payouts",payout),

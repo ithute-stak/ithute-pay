@@ -31,6 +31,25 @@ class LendingSDKTests(unittest.TestCase):
             self.assertNotEqual(request.call_args_list[0].kwargs["headers"]["X-IPB-Nonce"],
                                 request.call_args_list[1].kwargs["headers"]["X-IPB-Nonce"])
 
+    def test_company_verification_rejects_cross_company_and_unreviewed_keys(self):
+        identity = {"platform": "loanhub", "external_company_id": "company-a",
+                    "merchant_id": "merchant-a", "application_id": "app-a"}
+        binding = {**identity, "environment": "test", "status": "active",
+                   "execution_authorized": False, "live_enabled": False}
+        data = {**identity, "application_environment": "test", "lending_company": binding}
+        with patch("paybridge.client.httpx.request") as request:
+            sdk = IPayClient("ipb_test_company")
+            request.return_value = httpx.Response(200, json=data)
+            self.assertEqual(sdk.verify_lending_company(**identity), binding)
+            for wrong in ({"external_company_id": "company-b"}, {"merchant_id": "merchant-b"},
+                          {"application_id": "app-b"}, {"live_enabled": True}, {"status": "pending"}):
+                request.return_value = httpx.Response(200, json={**data, "lending_company": {**binding, **wrong}})
+                with self.assertRaises(ValueError):
+                    sdk.verify_lending_company(**identity)
+            request.return_value = httpx.Response(200, json={**data, "lending_company": None})
+            with self.assertRaises(ValueError):
+                sdk.verify_lending_company(**identity)
+
     def test_payment_and_planner_requests_and_no_automatic_retry(self):
         with patch("paybridge.client.httpx.request") as request:
             request.return_value = httpx.Response(200, json={"status": "unknown"})

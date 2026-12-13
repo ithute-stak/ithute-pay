@@ -23,8 +23,48 @@ profile, not permission to route through another company's account.
 Tenant onboarding uses the existing membership, contract, KYC and shortcode
 ownership checks. Tenant-created test apps and issued credentials are inactive
 until reviewed; they are not ready simply because the key exists. The platform
-administrator can provision approved test applications and keys. No live tenant
-dispatch is enabled by this work. Legacy merchant execution stays unchanged.
+administrator reviews each company binding and activates restricted test API
+access. No live tenant dispatch is enabled by this work. Legacy merchant execution
+stays unchanged.
+
+### Reviewed company onboarding
+
+1. Register each lending company as its own approved, verified own-shortcode
+   merchant. Create a separate **inactive test** application in the business
+   portal. Do not use the master merchant or another lender's application.
+2. In Merchant network → Lending company API onboarding, choose the exact
+   company and test application, then bind the immutable lending platform slug
+   and external company UUID (e.g. the LoanHub company ID). The platform
+   administrator can also call:
+   `POST /api/v1/admin/lending/merchants/{merchant_id}/applications/{application_id}/binding`
+   with `{"platform":"loanhub","external_company_id":"<company UUID>","confirm_test_only":true}`.
+   A company, merchant, application and tenant contract can each have only
+   one binding for test access. An existing identity cannot be reassigned.
+3. The business owner/developer creates an exclusive
+   `payments:capabilities:read` test credential under the selected application.
+   Store the returned secret once in a server-side vault. It is inert until review.
+4. The platform administrator reviews the exact stored identity and activates
+   test access. API: `POST /api/v1/admin/lending/merchants/{merchant_id}/applications/{application_id}/activate-test`
+   with `{"binding_id":"<binding UUID>","confirm_test_only":true}`.
+   An unexpired dedicated discovery key is required. Incompatible keys must be
+   revoked first. No live credentials or dispatch permissions are granted.
+5. Call capabilities using the dedicated discovery key. Compare the
+   `lending_company` object and top-level merchant, application, and environment
+   with the trusted local company configuration. The SDK
+   `verify_lending_company` / `verifyLendingCompany` helpers fail closed on
+   mismatch, absent binding, unreviewed identity or any live/execution flag.
+   Use separate keys for each workflow scope, not the discovery credential.
+6. Owners/developers can issue, rotate (old key revoked atomically), and revoke
+   restricted expiring test credentials after review. Disabling the application
+   disables the binding and revokes every key. Revived access requires new keys
+   and explicit administrator review. Suspended/expired tenant contracts
+   block existing keys. Never reuse a shared lending-platform key.
+
+Database revision `0073_lending_company_binding` is required **before** deploying
+this code. It adds a constrained identity table without rewriting existing
+merchant records. Run against a disposable database first; back up the iPay
+database and use the approved migration release procedure. No LoanHub migration
+is required.
 
 ## Discover the supported workflows
 

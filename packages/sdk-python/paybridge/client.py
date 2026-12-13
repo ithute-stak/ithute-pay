@@ -60,6 +60,24 @@ class IthutePayBridgeClient:
     def capabilities(self, currency: str = "LSL") -> dict:
         return self._request("GET", "/payments/capabilities", params={"currency": currency})
 
+    def verify_lending_company(self, *, platform: str, external_company_id: str,
+                               merchant_id: str, application_id: str) -> dict:
+        """Check the discovery credential against trusted server-side company configuration."""
+        result = self.capabilities()
+        expected = {"platform": platform, "external_company_id": external_company_id,
+                    "merchant_id": merchant_id, "application_id": application_id,
+                    "environment": "test", "status": "active"}
+        binding = result.get("lending_company") if isinstance(result, dict) else None
+        if (not isinstance(binding, dict) or not all(expected.values())
+                or any(binding.get(key) != value for key, value in expected.items())
+                or result.get("merchant_id") != merchant_id
+                or result.get("application_id") != application_id
+                or result.get("application_environment") != "test"
+                or binding.get("execution_authorized") is not False
+                or binding.get("live_enabled") is not False):
+            raise ValueError("iPay lending company identity mismatch")
+        return binding
+
     def recover_payment(self, resource_type: str, idempotency_key: str) -> dict:
         """Local identity only; not proof of funds movement or authority to retry."""
         return self._request("POST", "/developer/payment-recovery",

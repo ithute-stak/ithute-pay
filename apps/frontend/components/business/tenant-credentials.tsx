@@ -2,7 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
-type App = { id: string; name: string; environment: string; status: string };
+type App = { id: string; name: string; environment: string; status: string; reviewed_test_access?: boolean; lending_binding?: {platform: string; external_company_id: string; status: string} };
 type Credential = {
   id: string; name: string; prefix: string; last4: string; scopes: string[];
   revoked: boolean; expires_at: string | null; created_at: string | null;
@@ -37,7 +37,7 @@ export default function TenantCredentials({ merchantId, role, applications }: Pr
   const [appId, setAppId] = useState("");
   const [credentials, setCredentials] = useState<Credential[]>([]);
   const [name, setName] = useState("POS diagnostics");
-  const [scope, setScope] = useState<"events:read" | "webhooks:read" | "payments:disbursements:test" | "payments:disbursements:submit:test">("events:read");
+  const [scope, setScope] = useState("events:read");
   const [days, setDays] = useState(30);
   const [issued, setIssued] = useState<Issued | null>(null);
   const [busy, setBusy] = useState(false);
@@ -47,6 +47,7 @@ export default function TenantCredentials({ merchantId, role, applications }: Pr
   const requestScope = useRef("");
   requestScope.current = permitted ? merchantId + ":" + appId : "";
   const selected = applications.find((app) => app.id === appId);
+  const canIssue = selected?.environment === "test" && (selected.status === "inactive" || selected.reviewed_test_access === true);
   const base = `/tenant-portal/merchants/${encodeURIComponent(merchantId)}/applications/${encodeURIComponent(appId)}`;
 
   useEffect(() => {
@@ -93,7 +94,7 @@ export default function TenantCredentials({ merchantId, role, applications }: Pr
 
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selected || selected.environment !== "test" || selected.status !== "inactive") return;
+    if (!canIssue) return;
     void execute(() => apiRequest<Issued>(base + "/test-credentials", {
       method: "POST",
       body: JSON.stringify({ name: name.trim(), scopes: [scope], validity_days: days }),
@@ -103,7 +104,7 @@ export default function TenantCredentials({ merchantId, role, applications }: Pr
   if (!permitted) return <p className="text-sm text-muted-foreground">Only business owners and developers may manage credentials.</p>;
 
   return <section className="mt-5 rounded-2xl border border-border bg-card p-4 sm:p-5">
-    <h3 className="text-lg font-bold">POS API credentials</h3>
+    <h3 className="text-lg font-bold">{applications.some(app => app.lending_binding) ? "POS & lending API credentials" : "POS API credentials"}</h3>
     <p className="mt-1 text-sm text-muted-foreground">
       Restricted test keys only. All new POS applications remain inactive and cannot process payments.
       PayFac developer credentials are also available; status and proposal permissions must use separate keys. Never place API secrets in browser-side code.
@@ -115,7 +116,12 @@ export default function TenantCredentials({ merchantId, role, applications }: Pr
       {applications.map((app) => <option key={app.id} value={app.id}>{app.name} · {app.environment} · {app.status}</option>)}
     </select>
     {selected && <>
-      {selected.status === "inactive" && selected.environment === "test" &&
+      {selected.lending_binding && <div className="mt-3 rounded-xl border border-border p-3 text-sm">
+        <p className="font-semibold">Lending company · {selected.lending_binding.platform}</p>
+        <p className="break-all">Company ID: {selected.lending_binding.external_company_id}</p>
+        <p>{selected.reviewed_test_access ? "Reviewed test API access; financial execution disabled." : "Binding: " + selected.lending_binding.status + " — awaiting platform review."}</p>
+      </div>}
+      {canIssue &&
         <form className="mt-4 grid gap-3 sm:grid-cols-3" onSubmit={create}>
           <label className="text-sm font-semibold">Key label
             <input value={name} onChange={(e) => setName(e.target.value)} required minLength={2} maxLength={120}
@@ -126,6 +132,15 @@ export default function TenantCredentials({ merchantId, role, applications }: Pr
               className="mt-1 h-11 w-full rounded-xl border border-border bg-background px-3">
               <option value="events:read">Events: read</option>
               <option value="webhooks:read">Webhooks: read</option>
+              <option value="payments:capabilities:read">Lending company identity (discovery)</option>
+              <option value="payments:recovery:read">Payment recovery (read-only)</option>
+              <option value="payments:collections:test">Collections &amp; mandates (test)</option>
+              <option value="payments:customers:test">Customers (test)</option>
+              <option value="payments:batches:test">Batches (test)</option>
+              <option value="payments:refunds:test">Refund fixtures (test)</option>
+              <option value="payments:requests:test">Card requests (test)</option>
+              <option value="payments:pos:test">POS (test)</option>
+              <option value="payments:settlements:test">Settlements (test)</option>
               <option value="payments:disbursements:test">PayFac status &amp; events (test)</option>
               <option value="payments:disbursements:submit:test">PayFac proposal only (test)</option>
             </select>
@@ -137,14 +152,14 @@ export default function TenantCredentials({ merchantId, role, applications }: Pr
             </select>
           </label>
           <button type="submit" disabled={busy} className="rounded-xl border border-border px-4 py-2 text-sm font-semibold disabled:opacity-50 sm:col-span-3">
-            Generate inactive test credential
+            {selected.reviewed_test_access ? "Generate restricted test credential" : "Generate inactive test credential"}
           </button>
         </form>}
-      {selected.environment === "test" && selected.status === "active" && <p className="mt-3 text-sm">For an active PayFac test company, ask a platform administrator to issue or rotate a dedicated test credential from the PayFac companies dashboard.</p>}
+      {selected.environment === "test" && selected.status === "active" && !selected.reviewed_test_access && <p className="mt-3 text-sm">For an active PayFac test company, ask a platform administrator to issue or rotate a dedicated test credential from the PayFac companies dashboard.</p>}
       {selected.environment !== "test" && <p className="mt-3 text-sm">Live credential issuance is not enabled.</p>}
       {issued && <div role="status" className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-950">
         <p className="font-bold">One-time secret — copy into a secure server-side vault now</p>
-        <p className="mt-1 text-sm">It cannot be retrieved again. This key is inactive and cannot process transactions.</p>
+        <p className="mt-1 text-sm">{issued.usable ? "It cannot be retrieved again. Restricted test API access only; cannot move funds." : "It cannot be retrieved again. This key is inactive and cannot process transactions."}</p>
         <code className="mt-3 block break-all rounded-lg bg-white p-3 text-sm">{issued.secret}</code>
         <button type="button" onClick={() => setIssued(null)} className="mt-3 rounded-lg border border-amber-800 px-3 py-2 text-sm font-semibold">I have stored it — hide secret</button>
       </div>}
@@ -163,7 +178,7 @@ export default function TenantCredentials({ merchantId, role, applications }: Pr
               </p>
             </div>
             {!key.revoked && <div className="flex flex-wrap gap-2">
-              {selected.environment === "test" && selected.status === "inactive" && !expired &&
+              {canIssue && !expired &&
                 <button type="button" disabled={busy} onClick={() => void execute(
                   () => apiRequest<Issued>(base + `/credentials/${encodeURIComponent(key.id)}/rotate`, { method: "POST" }),
                   "Credential rotated")}
