@@ -377,3 +377,18 @@ returns not_queued, pending, retrying, delivered, failed or cancelled, with
 attempt count, last HTTP status and next attempt time. Python: lending_mpesa_delivery;
 TypeScript: lendingMpesaDelivery. Delivered means HTTP acceptance of a test
 notification only, never funds movement or a verified loan repayment.
+
+### Business portal: sandbox playground
+
+Choose an application linked to a reviewed test company under Developer
+integrations, then Playground. Owners and developers use their current portal
+session; no developer secret is entered. The selector lists up to 50 active
+test customers and 50 latest-per-loan snapshots for the current Maseru
+business date. Supply synthetic records through the customer and snapshot
+APIs first. Refresh after updating fixtures. A new loan uses a generated
+UUID; the top-up scenario requires a listed loan and the amount is cash
+only. For settlement enter a synthetic lender quote ID and its exact amount.
+The lender owns quote correctness. The playground converts LSL to minor
+units and shows the equivalent public preview request and response.
+Neither a successful preview nor an estimated commission is a provider
+confirmation. No developer credential is tested by this portal workflow.

@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { Activity, Cable, KeyRound, RefreshCw, Webhook } from "lucide-react";
+import { FlaskConical, Activity, Cable, KeyRound, RefreshCw, Webhook } from "lucide-react";
+import LendingPlayground from "./lending-playground";
 
 const tabs = [
-  ["Connection", Cable], ["API keys", KeyRound], ["Webhooks", Webhook], ["Delivery history", Activity],
+  ["Connection", Cable], ["API keys", KeyRound], ["Webhooks", Webhook], ["Delivery history", Activity], ["Playground", FlaskConical],
 ] as const;
 const scopes = [
   ["Company discovery", "payments:capabilities:read"],
@@ -56,7 +57,7 @@ export default function LendingDashboard({base,merchant,application,owner,busy,r
   }
   const history = report?.history.filter(row=>filter==="all" || row.status===filter) ?? [];
   return <div className="mt-4 min-w-0 text-sm">
-    <nav aria-label="Integration sections" className="grid grid-cols-2 gap-1 rounded-xl bg-muted p-1 lg:grid-cols-4">
+    <nav aria-label="Integration sections" className="grid grid-cols-2 gap-1 rounded-xl bg-muted p-1 lg:grid-cols-5">
       {tabs.map(([title,Icon],i)=><button key={title} type="button" aria-pressed={tab===i} disabled={busy||stopping}
         className={`flex items-center justify-center gap-2 rounded-lg px-2 py-3 font-semibold ${tab===i?"bg-primary text-primary-foreground shadow-sm":"text-muted-foreground hover:bg-background"}`}
         onClick={()=>{if(i!==tab){hideSecret();setTab(i);}}}><Icon size={16}/>{title}</button>)}
@@ -68,6 +69,7 @@ export default function LendingDashboard({base,merchant,application,owner,busy,r
       </div>
       {error && <p role="alert" className="mb-3 text-red-700">{error}</p>}
       {!report && !error && <p role="status">Checking integration…</p>}
+      {report && tab===4 && (report.reviewed ? <LendingPlayground url={url+"/playground"} request={request} merchant={merchant} application={application}/> : <p>Reviewed test access is required to run previews.</p>)}
       {report && tab===0 && <div className="grid gap-4 lg:grid-cols-2">
         <div className="min-w-0 rounded-xl border border-border p-4">
           <h4 className="font-bold">{report.platform==="loanhub"?"LoanHub":report.platform}</h4>

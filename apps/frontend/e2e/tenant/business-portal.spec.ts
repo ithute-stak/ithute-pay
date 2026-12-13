@@ -343,3 +343,43 @@ test("lending dashboard isolates company history and selects the requested key s
   await page.getByLabel("Your approved business").selectOption("tenant-b");
   await expect(page.getByText("evt_dashboard")).toHaveCount(0);
 });
+
+test("sandbox previews use minor units and clear stale results",async ({page})=>{
+  await mockPortal(page);
+  const base="**/api/v1/tenant-portal/merchants/tenant-a/applications";
+  const identity={merchant_id:"tenant-a",application_id:"a1"};
+  await page.route(base,route=>route.fulfill({json:[{id:"a1",name:"Lending",environment:"test",status:"active",
+    reviewed_test_access:true,lending_binding:{platform:"loanhub",external_company_id:"company-a",status:"active"}}]}));
+  await page.route(base+"/a1/credentials",route=>route.fulfill({json:[]}));
+  await page.route(base+"/a1/integration",route=>route.fulfill({json:{...identity,platform:"loanhub",company_id:"company-a",
+    checked_at:"2026-12-13T09:00:00Z",reviewed:true,history:[],subscriptions:[],keys:{}}}));
+  const sent:Record<string,unknown>[]=[];
+  await page.route(base+"/a1/integration/playground",async route=>{
+    if(route.request().method()==="GET") return route.fulfill({json:{...identity,customers:["test-id"],as_of:"2026-12-13",
+      loans:[{customer_id:"test-id",loan_reference:"loan-id",expected_snapshot_version:3,expected_snapshot_fingerprint:"a".repeat(64),
+        outstanding_minor:75000,installment_remaining_minor:50000}]}});
+    const body=route.request().postDataJSON();
+    sent.push(body);
+    return route.fulfill({json:{...identity,requested_minor:body.amount_minor,estimated_commission_minor:123,
+      blockers:[],configuration_and_reference_checks_passed:true,execution_authorized:false,persisted:false,money_moved:false}});
+  });
+  await page.goto("/business");
+  await page.locator("#credential-app").selectOption("a1");
+  await page.getByRole("button",{name:"Playground",exact:true}).click();
+  const form=page.locator("form").filter({hasText:"M-PESA sandbox"});
+  await form.getByLabel("Scenario").selectOption("partial_repayment");
+  await form.getByLabel("Amount (LSL)").fill("123.45");
+  const run=form.getByRole("button",{name:"Run preview"});
+  await expect(run).toBeDisabled();
+  await form.getByRole("checkbox").check();
+  await run.click();
+  await expect(page.getByText("Local checks passed",{exact:true})).toBeVisible();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({purpose:"partial_repayment",amount_minor:12345,expected_snapshot_version:3,
+    customer_id:"test-id",loan_reference:"loan-id",confirm_synthetic_only:true});
+  await form.getByLabel("Amount (LSL)").fill("12.345");
+  await expect(page.getByText("Local checks passed",{exact:true})).toHaveCount(0);
+  await run.click();
+  await expect(form.getByRole("alert")).toContainText("two decimal places");
+  expect(sent).toHaveLength(1);
+});
