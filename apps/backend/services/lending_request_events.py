@@ -1,4 +1,4 @@
-"""Transactional test notifications. No realtime fan-out or external deliveries."""
+"""Transactional test notifications. No generic fan-out; dedicated subscriptions only."""
 import json
 import time
 
@@ -18,14 +18,17 @@ def record(db, row):
     # Called only on a new transition, in the same transaction as the request.
     if row.environment != "test" or (row.status, row.version) not in {("prepared", 0), ("cancelled", 1)}:
         raise ValueError("Unexpected rehearsal transition")
-    db.add(Event(public_id=public_id("evt"), merchant_id=row.merchant_id,
+    event = Event(public_id=public_id("evt"), merchant_id=row.merchant_id,
                  application_id=row.application_id, event_type=PREFIX + row.status,
                  data_json={"schema_version": 1, "environment": "test",
                             "application_id": row.application_id, "merchant_id": row.merchant_id,
                             "request_id": row.id, "kind": row.kind, "version": row.version,
                             "status": row.status, "execution_authorized": False,
-                            "financial_evidence": False, "money_moved": False}))
+                            "financial_evidence": False, "money_moved": False})
+    db.add(event)
     db.flush()
+    from services.lending_delivery import enqueue
+    enqueue(db, event)
 
 
 def _query(ctx):
@@ -47,9 +50,10 @@ def history(db, ctx, limit, before):
         query = query.where(or_(Event.created_at < cursor.created_at,
             and_(Event.created_at == cursor.created_at, Event.id < cursor.id)))
     rows = db.scalars(query.order_by(Event.created_at.desc(), Event.id.desc()).limit(limit + 1)).all()
+    from services.lending_delivery import approved
     return {"items": [event_payload(e) for e in rows[:limit]],
             "next_before": rows[limit - 1].public_id if len(rows) > limit else None,
-            "webhook_delivery_enabled": False}
+            "webhook_delivery_enabled": bool(approved(db, ctx.application.id, ctx.merchant.id))}
 
 
 def fixture(event):

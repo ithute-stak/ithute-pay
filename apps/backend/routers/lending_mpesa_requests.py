@@ -93,6 +93,16 @@ def history(limit: int = Query(50, ge=1, le=50),
     return page
 
 
+@router.get("/delivery")
+def delivery(event_id: str = Query(pattern=r"^evt_[A-Za-z0-9]{1,32}$"),
+             db: Session = Depends(get_db), access=Depends(request_context)):
+    from services.lending_delivery import monitor
+    event = events.find(db, access[0], event_id)
+    if event is None:
+        raise HTTPException(404, "Lending event not found")
+    return monitor(db, access[0], event)
+
+
 @router.get("/webhook-preview")
 def preview(event_id: str = Query(pattern=r"^evt_[A-Za-z0-9]{1,32}$"),
             db: Session = Depends(get_db), access=Depends(request_context)):

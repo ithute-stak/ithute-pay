@@ -92,6 +92,7 @@ class Settings(BaseSettings):
     API_SIGNATURE_REQUIRED_BY_DEFAULT: bool = False
     WEBHOOK_SIGNING_CLOCK_TOLERANCE_SECONDS: int = 300
     WEBHOOK_MAX_ATTEMPTS: int = 12
+    LENDING_TEST_WEBHOOKS: dict[str, dict[str, str]] = Field(default_factory=dict)
     PROVIDER_CALLBACK_TOKEN: str = ''
 
     RATE_LIMIT_ENABLED: bool = True

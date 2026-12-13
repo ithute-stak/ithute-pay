@@ -345,3 +345,35 @@ Use the same dedicated company test request credential. Under
   404 without partial results. Poll this read-only operation from your own
   scheduler; it does not query the provider, retry, book a payment, or settle a loan.
   Review flagged entries individually. No additional migration beyond 0074.
+
+### Phase 3D — Controlled test notification delivery (off by default)
+
+No ordinary or wildcard subscriber receives lending events. An operator must
+first verify a dedicated HTTPS test receiver and provision an enabled endpoint
+for the exact merchant and test application with a unique generated private
+signing secret. Subscribe to exactly `lending.rehearsal.mpesa.prepared` and
+`lending.rehearsal.mpesa.cancelled`. The operator setting LENDING_TEST_WEBHOOKS
+is a JSON map on API and workers, default {}. Each application UUID maps to
+an object with merchant_id, endpoint_id, url (exact HTTPS hostname and simple
+path, port 443), ipv4 (reviewed public address) and secret_sha256 (lowercase
+hex digest of the endpoint secret). Do not put the secret in this map. Remove
+the entry on all instances or disable the endpoint to stop future attempts.
+No old events are backfilled. Approval is checked at enqueue and delivery;
+already in-flight HTTP requests cannot be recalled. Address or key changes
+require operator review. Use separate test receivers and keys from live ones.
+
+The worker uses the pinned address with original TLS hostname, no redirects
+or environment proxies. Verify the raw-body signature as in Phase 3C using
+the actual private endpoint secret, never the sample key. Reject stale timestamps
+(e.g. beyond 300 seconds), mismatched company/application and unexpected types.
+Deduplicate by signed event ID. A crash after receipt may cause redelivery.
+Respond with 2xx after durable acceptance. Network errors, 408, 429 and 5xx
+are retried after at least 1, 5, 30 and 120 minutes by the existing minute
+scheduler and worker. Other non-2xx results are terminal. Reconcile through
+the event feed if a notification fails. No manual replay via generic routes.
+
+GET /api/v1/payments/lending/mpesa/requests/delivery?event_id=evt_...
+returns not_queued, pending, retrying, delivered, failed or cancelled, with
+attempt count, last HTTP status and next attempt time. Python: lending_mpesa_delivery;
+TypeScript: lendingMpesaDelivery. Delivered means HTTP acceptance of a test
+notification only, never funds movement or a verified loan repayment.

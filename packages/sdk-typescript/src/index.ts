@@ -123,6 +123,10 @@ export class IthutePayBridgeClient {
     return this.request<T>("GET", "/payments/lending/mpesa/requests/events", undefined, undefined,
       { limit, ...(before ? { before: identifier(before) } : {}) });
   }
+  lendingMpesaDelivery<T = GatewayPayload>(eventId: string) {
+    return this.request<T>("GET", "/payments/lending/mpesa/requests/delivery", undefined, undefined,
+      { event_id: identifier(eventId) });
+  }
   lendingMpesaWebhookPreview<T = GatewayPayload>(eventId: string) {
     return this.request<T>("GET", "/payments/lending/mpesa/requests/webhook-preview", undefined, undefined,
       { event_id: identifier(eventId) });

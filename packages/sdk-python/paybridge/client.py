@@ -133,6 +133,10 @@ class IthutePayBridgeClient:
             params["before"] = _identifier(before)
         return self._request("GET", "/payments/lending/mpesa/requests/events", params=params)
 
+    def lending_mpesa_delivery(self, event_id: str) -> dict:
+        return self._request("GET", "/payments/lending/mpesa/requests/delivery",
+                             params={"event_id": _identifier(event_id)})
+
     def lending_mpesa_webhook_preview(self, event_id: str) -> dict:
         return self._request("GET", "/payments/lending/mpesa/requests/webhook-preview",
                              params={"event_id": _identifier(event_id)})

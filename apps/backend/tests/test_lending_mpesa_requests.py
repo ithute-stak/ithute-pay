@@ -218,3 +218,65 @@ def test_lending_events_and_batch_are_local_and_scoped(client):
         db.add(delivery); db.flush()
         assert deliver_once(db,delivery).status == "cancelled"
         assert delivery.attempt_count == 0
+
+
+def test_controlled_delivery_retry_monitor_and_revocation(client, monkeypatch):
+    import json
+    from datetime import timedelta
+    from database.config.config import settings
+    from database.models import WebhookDelivery, WebhookEndpoint
+    from services import lending_delivery as service
+    from services.crypto_service import encrypt_local_secret
+    from services.webhooks import deliver_once
+    from core.security import sha256_text, webhook_signature
+    from utils.helpers import utcnow
+    a, b = setup()
+    secret = "synthetic-private-webhook-key-001"
+    url = "https://receiver.example.invalid/lending"
+    with SessionLocal() as db:
+        endpoint = WebhookEndpoint(application_id=a["app"], merchant_id=a["merchant"], url=url,
+            signing_secret_hash=sha256_text(secret), secret_ciphertext=encrypt_local_secret(secret),
+            event_types=list(service.TYPES))
+        db.add(endpoint); db.commit()
+        config = {"endpoint_id": endpoint.id, "merchant_id": a["merchant"], "url": url,
+                  "ipv4": "127.0.0.1", "secret_sha256": sha256_text(secret)}
+        monkeypatch.setattr(settings, "LENDING_TEST_WEBHOOKS", {a["app"]: config})
+        assert not service.approved(db, a["app"], a["merchant"])
+        config["ipv4"] = "8.8.8.8"  # mocked transport only
+        assert service.approved(db, a["app"], a["merchant"])
+    calls = []
+    def fake_send(ip, host, path, body, headers):
+        assert (ip, host, path) == ("8.8.8.8", "receiver.example.invalid", "/lending")
+        sig = headers["X-IPB-Signature"]
+        assert sig == webhook_signature(secret, int(sig.split(",")[0][2:]), body)
+        assert json.loads(body)["data"]["money_moved"] is False
+        calls.append(headers["X-IPB-Event-ID"])
+        return 503 if len(calls) == 1 else 204
+    monkeypatch.setattr(service, "_send", fake_send)
+    body = terms(a,purpose="new_loan")
+    rid = post(client,a,"disbursement",body).json()["id"]
+    assert post(client,a,"disbursement",body).json()["id"] == rid
+    page = client.get(ROOT+"/events",headers=a["requests"]).json()
+    assert page["webhook_delivery_enabled"]
+    event_id = page["items"][0]["id"]
+    def monitor(company):
+        return client.get(ROOT+"/delivery",params={"event_id":event_id},headers=company["requests"])
+    assert monitor(b).status_code == 404
+    assert monitor(a).json()["status"] == "pending"
+    with SessionLocal() as db:
+        row = db.scalars(select(WebhookDelivery)).one()
+        assert deliver_once(db,row).status == "retrying"
+        assert deliver_once(db,row).attempt_count == 1
+        row.next_attempt_at = utcnow()-timedelta(seconds=2)
+        db.commit()
+        assert deliver_once(db,row).status == "delivered"
+        assert deliver_once(db,row).attempt_count == 2
+    result = monitor(a).json()
+    assert result["status"] == "delivered" and result["last_status_code"] == 204
+    assert secret not in str(result) and url not in str(result)
+    assert client.post(ROOT+"/"+rid+"/cancel",headers=a["requests"],json={"expected_version":0}).status_code == 200
+    monkeypatch.setattr(settings, "LENDING_TEST_WEBHOOKS", {})
+    with SessionLocal() as db:
+        row = db.scalars(select(WebhookDelivery).where(WebhookDelivery.status=="pending")).one()
+        assert deliver_once(db,row).status == "cancelled" and row.attempt_count == 0
+    assert calls == [event_id,event_id]
