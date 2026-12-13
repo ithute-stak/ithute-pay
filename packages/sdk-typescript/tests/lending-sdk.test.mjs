@@ -80,3 +80,32 @@ test("reviewed discovery identity refuses other company and live or pending mapp
     globalThis.fetch = previous;
   }
 });
+
+test("M-PESA lending preview and existing plan recovery never call execution routes", async () => {
+  const previous = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push({url, ...options});
+    return new Response(JSON.stringify({execution_authorized: false}), {status: 200});
+  };
+  try {
+    const sdk = new IPayClient({apiKey: "ipb_test_company"});
+    const payload = {reference: "loan-operation-001", confirm_synthetic_only: true};
+    assert.equal((await sdk.previewLendingMpesaDisbursement(payload)).execution_authorized, false);
+    await sdk.previewLendingMpesaCheckout(payload);
+    await sdk.recoverLendingMpesaPlan("loan-operation-001");
+    await sdk.getLendingMpesaPlan("fixture-id");
+    assert.deepEqual(calls.map(c => new URL(c.url).pathname), [
+      "/api/v1/payments/lending/mpesa/disbursement-preview",
+      "/api/v1/payments/lending/mpesa/checkout-preview",
+      "/api/v1/payments/lending/mpesa/disbursement-plans",
+      "/api/v1/payments/lending/mpesa/disbursement-plans/fixture-id",
+    ]);
+    assert.deepEqual(calls.map(c => c.method), ["POST","POST","GET","GET"]);
+    assert.equal(new URL(calls[2].url).searchParams.get("reference"), "loan-operation-001");
+    calls.forEach(c => assert.equal(c.headers["Idempotency-Key"], undefined));
+    assert.throws(() => sdk.getLendingMpesaPlan("../foreign"), /Invalid resource/);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});

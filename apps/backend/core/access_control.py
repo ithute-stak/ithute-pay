@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.security import get_current_user
-from core.developer_scopes import RECOVERY_PATH, RECOVERY_SCOPE, safe_test_scopes
+from core.developer_scopes import LENDING_MPESA_SCOPE, RECOVERY_PATH, RECOVERY_SCOPE, safe_test_scopes
 from database.config.config import settings
 from database.models.merchant import ApiKey, Application, Merchant
 from database.models.tenancy import TenantMerchantContract
@@ -249,12 +249,24 @@ async def get_merchant_context(
             raise HTTPException(status_code=403, detail='Disbursement submission key is restricted')
         if application.environment != 'test' or not token.startswith('ipb_test_'):
             raise HTTPException(status_code=403, detail='Disbursement submission requires a test application')
+    lending_mpesa_route = (
+        route in {('POST', '/api/v1/payments/lending/mpesa/disbursement-preview'),
+                  ('POST', '/api/v1/payments/lending/mpesa/checkout-preview'),
+                  ('GET', '/api/v1/payments/lending/mpesa/disbursement-plans')}
+        or (route[0] == 'GET' and re.fullmatch(r'/api/v1/payments/lending/mpesa/disbursement-plans/[0-9a-f-]{36}', route[1]) is not None)
+    )
+    if lending_mpesa_route or LENDING_MPESA_SCOPE in scopes:
+        if (scopes != {LENDING_MPESA_SCOPE} or not lending_mpesa_route
+                or application.environment != 'test' or not token.startswith('ipb_test_')):
+            raise HTTPException(status_code=403, detail='Lending M-PESA rehearsal key is restricted')
     # Tenant API credentials have a separate fail-closed policy. Legacy
     # merchant applications without a tenant contract retain existing behavior.
     tenant = db.scalar(select(TenantMerchantContract).where(
         TenantMerchantContract.tenant_merchant_id == merchant.id,
     ))
     binding = find_binding(db, application.id)
+    if lending_mpesa_route and binding is None:
+        raise HTTPException(status_code=403, detail="Reviewed lending company required")
     if binding is not None:
         # A bound test application must never fall through to legacy merchant
         # behavior even if the original tenant contract or owner changes.
@@ -297,7 +309,7 @@ async def get_merchant_context(
             if (tenant.effective_at is not None and utc(tenant.effective_at) > now
                     or tenant.expires_at is not None and utc(tenant.expires_at) <= now):
                 raise HTTPException(status_code=403, detail='Tenant contract not effective')
-            required = disbursement_submit_scope if disbursement_submit_route else disbursement_scope if disbursement_route else settlement_scope if settlement_route else pos_scope if pos_route else request_scope if payment_request_route else refund_scope if refund_route else batch_scope if batch_route else customer_scope if customer_route else collection_scope if collection_route else allowed_reads.get(route)
+            required = LENDING_MPESA_SCOPE if lending_mpesa_route else disbursement_submit_scope if disbursement_submit_route else disbursement_scope if disbursement_route else settlement_scope if settlement_route else pos_scope if pos_route else request_scope if payment_request_route else refund_scope if refund_route else batch_scope if batch_route else customer_scope if customer_route else collection_scope if collection_route else allowed_reads.get(route)
             if disbursement_context_route:
                 # Both exclusive PayFac credentials may inspect only their own
                 # authenticated identity; no other tenant scope is added.
