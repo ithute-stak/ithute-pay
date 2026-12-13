@@ -69,6 +69,7 @@ def lending_integration_contract():
             test("mpesa_lending_request_recover", "GET", "/payments/lending/mpesa/requests/recover", LENDING_MPESA_REQUEST_SCOPE),
             test("mpesa_lending_request_status", "GET", "/payments/lending/mpesa/requests/{request_id}", LENDING_MPESA_REQUEST_SCOPE),
             test("mpesa_lending_request_reconciliation", "GET", "/payments/lending/mpesa/requests/{request_id}/reconciliation", LENDING_MPESA_REQUEST_SCOPE),
+            test("mpesa_lending_delivery", "GET", "/payments/lending/mpesa/requests/delivery", LENDING_MPESA_REQUEST_SCOPE),
             test("mpesa_lending_events", "GET", "/payments/lending/mpesa/requests/events", LENDING_MPESA_REQUEST_SCOPE),
             test("mpesa_lending_webhook_preview", "GET", "/payments/lending/mpesa/requests/webhook-preview", LENDING_MPESA_REQUEST_SCOPE),
             test("mpesa_lending_reconcile_batch", "POST", "/payments/lending/mpesa/requests/reconcile-batch", LENDING_MPESA_REQUEST_SCOPE),

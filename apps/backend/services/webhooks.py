@@ -27,6 +27,9 @@ def event_payload(event: Event) -> dict:
 
 def deliver_once(db: Session, delivery: WebhookDelivery) -> WebhookDelivery:
     event = db.get(Event, delivery.event_id)
+    if event and event.event_type.startswith("lending.rehearsal."):
+        from services.lending_delivery import deliver
+        return deliver(db, delivery.id)
     endpoint = db.get(WebhookEndpoint, delivery.webhook_endpoint_id)
     # PayFac rehearsal notifications are local fixtures, never external messages.
     if (not event or not endpoint or not endpoint.enabled

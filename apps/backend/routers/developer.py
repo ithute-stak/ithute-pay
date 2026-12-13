@@ -62,6 +62,9 @@ def replay(delivery_id: str, db: Session = Depends(get_db), ctx: MerchantContext
     if not row: raise HTTPException(status_code=404, detail="Delivery not found")
     endpoint = db.get(WebhookEndpoint, row.webhook_endpoint_id)
     if not endpoint or endpoint.application_id != ctx.application.id: raise HTTPException(status_code=404, detail="Delivery not found")
+    event = db.get(Event, row.event_id)
+    if event and event.event_type.startswith("lending.rehearsal."):
+        raise HTTPException(403, "Lending test deliveries use automatic retries only")
     row.status = "pending"; row.next_attempt_at = None; db.add(row); db.commit()
     try:
         from workers.tasks import deliver_webhook
