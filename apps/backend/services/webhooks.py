@@ -30,7 +30,7 @@ def deliver_once(db: Session, delivery: WebhookDelivery) -> WebhookDelivery:
     endpoint = db.get(WebhookEndpoint, delivery.webhook_endpoint_id)
     # PayFac rehearsal notifications are local fixtures, never external messages.
     if (not event or not endpoint or not endpoint.enabled
-            or event.event_type.startswith("payfac.rehearsal.")):
+            or event.event_type.startswith(("payfac.rehearsal.", "lending.rehearsal."))):
         delivery.status = "cancelled"
         db.commit()
         return delivery

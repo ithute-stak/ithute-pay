@@ -127,6 +127,20 @@ class IthutePayBridgeClient:
         return self._request("POST", "/payments/lending/mpesa/requests/" + _identifier(request_id) + "/cancel",
                              json={"expected_version": expected_version})
 
+    def lending_mpesa_events(self, *, limit: int = 50, before: str | None = None) -> dict:
+        params = {"limit": limit}
+        if before is not None:
+            params["before"] = _identifier(before)
+        return self._request("GET", "/payments/lending/mpesa/requests/events", params=params)
+
+    def lending_mpesa_webhook_preview(self, event_id: str) -> dict:
+        return self._request("GET", "/payments/lending/mpesa/requests/webhook-preview",
+                             params={"event_id": _identifier(event_id)})
+
+    def reconcile_lending_mpesa_batch(self, request_ids: list[str]) -> dict:
+        return self._request("POST", "/payments/lending/mpesa/requests/reconcile-batch",
+                             json={"request_ids": request_ids})
+
     def collection_schedule(self, *, horizon_days: int = 7, limit: int = 50,
                             after: str | None = None) -> dict:
         params = {"horizon_days": horizon_days, "limit": limit}

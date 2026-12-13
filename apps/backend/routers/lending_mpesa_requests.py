@@ -11,6 +11,7 @@ from database.models import LendingMpesaRequest
 from database.session import get_db
 from routers.collections import CollectionRoute
 from routers.lending_mpesa import _today
+from services import lending_request_events as events
 from services.lending_company import binding_active, find_binding, get_contract
 from services.lending_mpesa_preflight import CheckoutPreflight, DisbursementPreflight, REFERENCE
 from services.lending_mpesa_requests import create_request, cancel_request, owned_query, reconcile_request, request_payload
@@ -80,6 +81,45 @@ def _owned(db, access, request_id):
     if row is None:
         raise HTTPException(404, "Lending request not found")
     return row
+
+
+@router.get("/events")
+def history(limit: int = Query(50, ge=1, le=50),
+            before: str | None = Query(None, pattern=r"^evt_[A-Za-z0-9]{1,32}$"),
+            db: Session = Depends(get_db), access=Depends(request_context)):
+    page = events.history(db, access[0], limit, before)
+    if page is None:
+        raise HTTPException(404, "Lending event not found")
+    return page
+
+
+@router.get("/webhook-preview")
+def preview(event_id: str = Query(pattern=r"^evt_[A-Za-z0-9]{1,32}$"),
+            db: Session = Depends(get_db), access=Depends(request_context)):
+    event = events.find(db, access[0], event_id)
+    if event is None:
+        raise HTTPException(404, "Lending event not found")
+    return events.fixture(event)
+
+
+class Batch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_ids: list[UUID] = Field(min_length=1, max_length=20)
+
+
+@router.post("/reconcile-batch")
+def reconcile_batch(data: Batch, db: Session = Depends(get_db), access=Depends(request_context)):
+    ctx, binding = access
+    ids = [str(i) for i in data.request_ids]
+    if len(set(ids)) != len(ids):
+        raise HTTPException(422, "Duplicate request IDs")
+    rows = {r.id: r for r in db.scalars(owned_query(ctx, binding).where(LendingMpesaRequest.id.in_(ids)))}
+    if len(rows) != len(ids):
+        raise HTTPException(404, "Lending request not found")
+    today = _today()
+    items = [reconcile_request(db, ctx=ctx, binding=binding, row=rows[i], today=today) for i in ids]
+    return {"items": items, "review_required": sum(i["assessment"] == "review_required" for i in items),
+            "financial_evidence": False, "reconciliation_complete": False}
 
 
 @router.get("/{request_id}")

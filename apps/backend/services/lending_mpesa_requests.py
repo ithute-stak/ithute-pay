@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from core.developer_scopes import LENDING_MPESA_REQUEST_SCOPE
 from database.models import ApiKey, Application, LendingCompanyBinding, LendingMpesaRequest, Merchant, TenantMerchantContract
 from services.audit import write_audit
+from services.lending_request_events import record
 from services.lending_company import binding_active, utc
 from services.lending_mpesa_preflight import (
     CheckoutPreflight, DisbursementPreflight, FALSE_FLAGS, checkout_preflight, disbursement_preflight,
@@ -89,6 +90,7 @@ def create_request(db, *, ctx, binding, kind, data, key, today: date):
                 reference=terms["reference"], idempotency_key=key, request_fingerprint=fingerprint,
                 amount_minor=terms["amount_minor"], currency="LSL", terms=terms, preflight_snapshot=preflight)
             db.add(row); db.flush()
+            record(db, row)
             write_audit(db, actor_type="api_key", actor_id=credential.id, action="lending_mpesa.request_prepared",
                         resource_type="lending_mpesa_request", resource_id=row.id, merchant_id=merchant.id,
                         metadata={"application_id": app.id, "kind": kind, "test_only": True})
@@ -115,6 +117,7 @@ def cancel_request(db, *, ctx, binding, request_id, expected_version):
     row.cancelled_by_key_id = credential.id
     row.cancelled_at = datetime.now(timezone.utc)
     db.flush()
+    record(db, row)
     write_audit(db, actor_type="api_key", actor_id=credential.id, action="lending_mpesa.request_cancelled",
                 resource_type="lending_mpesa_request", resource_id=row.id, merchant_id=merchant.id,
                 metadata={"application_id": app.id, "kind": row.kind, "test_only": True})
