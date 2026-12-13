@@ -185,3 +185,57 @@ def test_duplicate_references_and_profile_fallback_block_checkout(client):
     result = call(client,"/checkout-preview",alpha,{**checkout,"reference":"another-operation"}).json()
     assert result["planned_collection_minor"] == 0
     assert "exact_application_profile_required" in result["blockers"]
+
+
+def test_company_playground_uses_scoped_preflights_without_persistence(client):
+    from database.models import Event, LendingMpesaRequest, TenantUserMembership, WebhookDelivery
+    from fastapi.testclient import TestClient
+    from main import app
+    a, b = setup()
+    snap = _snapshot(client, a)
+    _snapshot(client, b)
+    with SessionLocal() as db:
+        developer = User(email="playground@example.com", full_name="Developer",
+                         role="merchant_user", password_hash=hash_password("Password123!"))
+        db.add(developer); db.flush()
+        db.add(TenantUserMembership(user_id=developer.id, merchant_id=a["merchant"],
+                                     role="developer", status="active"))
+        db.commit()
+    def path(company):
+        return f"/api/v1/tenant-portal/merchants/{company['merchant']}/applications/{company['app']}/integration/playground"
+    portal = TestClient(app)
+    assert portal.post("/api/v1/auth/login",json={"email":"playground@example.com","password":"Password123!"}).status_code == 200
+    def run(body):
+        return portal.post(path(a), headers={"X-CSRF-Token":portal.cookies.get("ipb_csrf","")}, json=body)
+    report = portal.get(path(a))
+    assert report.status_code == 200 and "no-store" in report.headers["cache-control"]
+    assert report.json()["customers"] == [a["customer"]]
+    assert report.json()["loans"][0]["expected_snapshot_fingerprint"] == snap["fingerprint"]
+    assert b["customer"] not in report.text and b["loan"] not in report.text
+    assert portal.get(path(b)).status_code == 404
+    assert run(terms(b,purpose="new_loan")).status_code == 409
+    assert run(terms(a,purpose="new_loan",merchant_id=b["merchant"])).status_code == 422
+    def counts():
+        with SessionLocal() as db:
+            return [db.scalar(select(func.count()).select_from(m)) for m in
+                    (Event,WebhookDelivery,LendingMpesaRequest,Payout,CheckoutSession,JournalEntry,ProviderTransaction)]
+    before = counts()
+    for purpose in ("new_loan","top_up_cash","installment","partial_repayment","early_settlement"):
+        body = terms(a,purpose=purpose)
+        if purpose not in ("new_loan","top_up_cash"):
+            body.update(expected_snapshot_version=1,expected_snapshot_fingerprint=snap["fingerprint"])
+        if purpose == "partial_repayment":
+            assert "partial_amount_must_be_below_installment" in run(body).json()["blockers"]
+            body["amount_minor"] = 10000
+        if purpose == "early_settlement":
+            body.update(settlement_quote_reference=str(uuid4()),settlement_quote_amount_minor=50000)
+        result = run(body)
+        assert result.status_code == 200,result.text
+        assert result.json()["configuration_and_reference_checks_passed"]
+        assert not any(result.json()[k] for k in ("persisted","money_moved","execution_authorized"))
+    assert run({**body,"expected_snapshot_version":2}).status_code == 409
+    assert counts() == before
+    with SessionLocal() as db:
+        db.get(Application,a["app"]).status = "inactive"
+        db.commit()
+    assert portal.get(path(a)).status_code == run(body).status_code == 403
