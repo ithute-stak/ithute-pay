@@ -197,3 +197,48 @@ def test_additive_migration_creates_binding_table_and_refuses_destructive_rollba
         monkeypatch.setattr(migration.op, "get_bind", lambda: conn)
         with pytest.raises(RuntimeError, match="Refusing to erase"):
             migration.downgrade()
+
+
+def test_dashboard_scope_redaction_and_subscription_shutdown(client, admin_token):
+    from database.models import Event, WebhookEndpoint, WebhookDelivery
+    from services.lending_request_events import TYPES
+    a,b = fixtures()
+    portal = owner(a)
+    path = tenant_base(a)+"/integration"
+    assert portal.get(path).status_code == 404
+    bind(client,a)
+    key = stage(portal,a)
+    with SessionLocal() as db:
+        def endpoint(company, types):
+            row = WebhookEndpoint(application_id=company["application"], merchant_id=company["merchant"],
+                event_types=types, url="https://private.invalid/hook", signing_secret_hash="private-hash",
+                secret_ciphertext="private-cipher")
+            db.add(row); db.flush()
+            return row.id
+        own, foreign, generic = endpoint(a,list(TYPES)), endpoint(b,list(TYPES)), endpoint(a,[])
+        for company, identifier in [(a,"evt_own"),(b,"evt_foreign")]:
+            e = Event(application_id=company["application"], merchant_id=company["merchant"],
+                      public_id=identifier, event_type=TYPES[0], data_json={"private":"private-payload"})
+            db.add(e); db.flush()
+            db.add(WebhookDelivery(event_id=e.id, webhook_endpoint_id=own if company == a else foreign,
+                status="retrying", attempt_count=1, last_status_code=503, last_error="private-error"))
+        db.commit()
+    response = portal.get(path)
+    assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+    report = response.json()
+    assert report["keys"][DISCOVERY] == 1 and not report["reviewed"] and not report["delivery_enabled"]
+    assert report["subscriptions"] == [{"id":own,"state":"unapproved"}]
+    assert len(report["history"]) == 1 and report["history"][0]["http_status"] == 503
+    assert all(value not in response.text for value in ("private",key["secret"],"evt_foreign",foreign,generic))
+    assert portal.get(tenant_base(b)+"/integration").status_code in (403,404)
+    def stop(eid):
+        return portal.post(path+"/subscriptions/"+eid+"/disable",headers=csrf(portal))
+    assert stop(generic).status_code == stop(foreign).status_code == 404
+    assert stop(own).status_code == stop(own).status_code == 200
+    assert portal.get(path).json()["subscriptions"][0]["state"] == "disabled"
+    with SessionLocal() as db:
+        member = db.query(TenantUserMembership).filter_by(merchant_id=a["merchant"]).one()
+        member.role = "developer"; db.commit()
+        assert portal.get(path).status_code == 200 and stop(own).status_code == 403
+        member.role = "viewer"; db.commit()
+        assert portal.get(path).status_code == 403

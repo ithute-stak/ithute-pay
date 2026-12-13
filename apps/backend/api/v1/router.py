@@ -6,7 +6,7 @@ from providers.mpesa.routes import ROUTERS as MPESA_ROUTERS
 from routers import (
     admin, auth, authorizations, checkout, developer, finance, gateway_admin, health,
     loanhub_fee_preview, loanhub_intent_preview, loanhub_signed_handshake, loanhub_signed_intent_preview, loanhub_funding_accounts, loanhub_funding_status, loanhub_master_binding, mandates, merchant_network_admin, notifications, operations,
-    payments, platform, portal, provider_catalog, providers, public, tenant_credentials, tenant_management, tenant_portal, tenant_reconciliation, tenant_reconciliation_cases, tenant_reconciliation_operations, tenant_reconciliation_alerts, tenant_push_operations, tenant_reporting, ws,
+    payments, platform, portal, provider_catalog, providers, public, tenant_credentials, tenant_lending_dashboard, tenant_management, tenant_portal, tenant_reconciliation, tenant_reconciliation_cases, tenant_reconciliation_operations, tenant_reconciliation_alerts, tenant_push_operations, tenant_reporting, ws,
 )
 
 api_router = APIRouter()
@@ -30,6 +30,7 @@ api_router.include_router(tenant_management.admin_router)
 api_router.include_router(tenant_portal.router)
 api_router.include_router(tenant_portal.admin_router)
 api_router.include_router(tenant_credentials.router)
+api_router.include_router(tenant_lending_dashboard.router)
 
 from routers.lending_onboarding import router as lending_onboarding_router
 api_router.include_router(lending_onboarding_router)

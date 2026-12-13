@@ -1,5 +1,6 @@
 "use client";
 
+import LendingDashboard from "./lending-dashboard";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
 type App = { id: string; name: string; environment: string; status: string; reviewed_test_access?: boolean; lending_binding?: {platform: string; external_company_id: string; status: string} };
@@ -104,23 +105,19 @@ export default function TenantCredentials({ merchantId, role, applications }: Pr
   if (!permitted) return <p className="text-sm text-muted-foreground">Only business owners and developers may manage credentials.</p>;
 
   return <section className="mt-5 rounded-2xl border border-border bg-card p-4 sm:p-5">
-    <h3 className="text-lg font-bold">{applications.some(app => app.lending_binding) ? "POS & lending API credentials" : "POS API credentials"}</h3>
+    <h3 className="text-lg font-bold">{applications.some(app => app.lending_binding) ? "Developer integrations" : "POS API credentials"}</h3>
     <p className="mt-1 text-sm text-muted-foreground">
       Restricted test keys only. All new POS applications remain inactive and cannot process payments.
       PayFac developer credentials are also available; status and proposal permissions must use separate keys. Never place API secrets in browser-side code.
     </p>
-    <label htmlFor="credential-app" className="mt-4 block text-sm font-semibold">POS application</label>
-    <select id="credential-app" disabled={busy} value={appId} onChange={(e) => { setIssued(null); setError(""); setMessage(""); setAppId(e.target.value); }}
+    <label htmlFor="credential-app" className="mt-4 block text-sm font-semibold">{applications.some(app => app.lending_binding) ? "Application" : "POS application"}</label>
+    <select id="credential-app" disabled={busy} value={appId} onChange={(e) => { setIssued(null); setError(""); setMessage(""); setCredentials([]); setAppId(e.target.value); setName(applications.find(a=>a.id===e.target.value)?.lending_binding ? "Lending diagnostics" : "POS diagnostics"); }}
       className="mt-1 h-11 w-full rounded-xl border border-border bg-background px-3 text-sm">
       <option value="">Choose an application</option>
       {applications.map((app) => <option key={app.id} value={app.id}>{app.name} · {app.environment} · {app.status}</option>)}
     </select>
-    {selected && <>
-      {selected.lending_binding && <div className="mt-3 rounded-xl border border-border p-3 text-sm">
-        <p className="font-semibold">Lending company · {selected.lending_binding.platform}</p>
-        <p className="break-all">Company ID: {selected.lending_binding.external_company_id}</p>
-        <p>{selected.reviewed_test_access ? "Reviewed test API access; financial execution disabled." : "Binding: " + selected.lending_binding.status + " — awaiting platform review."}</p>
-      </div>}
+    {selected && (() => {
+      const controls = <>
       {canIssue &&
         <form className="mt-4 grid gap-3 sm:grid-cols-3" onSubmit={create}>
           <label className="text-sm font-semibold">Key label
@@ -193,6 +190,11 @@ export default function TenantCredentials({ merchantId, role, applications }: Pr
           </div>;
         })}
       </div>
-    </>}
+      </>;
+      if (!selected.lending_binding || selected.environment !== "test") return controls;
+      return <LendingDashboard key={base} base={base} merchant={merchantId} application={appId}
+        owner={role==="owner"} busy={busy} request={apiRequest} hideSecret={()=>setIssued(null)}
+        onScope={setScope}>{controls}</LendingDashboard>;
+    })()}
   </section>;
 }

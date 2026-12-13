@@ -313,3 +313,33 @@ test("M-PESA readiness distinguishes local flags from provider authorization", a
   await expect(panel).toHaveCount(0);
   expect(calls.every(c=>c.startsWith("GET /api/v1/tenant-portal/merchants/tenant-a/"))).toBe(true);
 });
+
+test("lending dashboard isolates company history and selects the requested key scope", async ({page}) => {
+  await mockPortal(page);
+  const base = "**/api/v1/tenant-portal/merchants/tenant-a/applications";
+  await page.route(base, route=>route.fulfill({json:[{id:"a1",name:"Integration A",environment:"test",
+    status:"active",reviewed_test_access:true,lending_binding:{platform:"loanhub",external_company_id:"company-a",status:"active"}}]}));
+  await page.route(base+"/a1/credentials",route=>route.fulfill({json:[]}));
+  await page.route(base+"/a1/integration",route=>route.fulfill({json:{
+    application_id:"a1",merchant_id:"tenant-a",platform:"loanhub",company_id:"company-a",binding_status:"active",
+    reviewed:true,keys:{},checked_at:"2026-12-13T10:00:00Z",delivery_enabled:false,subscriptions:[],
+    history:[{id:"evt_dashboard",type:"prepared",status:"retrying",attempts:1,http_status:503,
+      created_at:"2026-12-13T09:00:00Z",next_attempt:"2026-12-13T09:01:00Z"}],
+  }}));
+  await page.goto("/business");
+  await page.locator("#credential-app").selectOption("a1");
+  const panel = page.locator("section").filter({has:page.locator("#credential-app")}).last();
+  await expect(panel.getByText("company-a",{exact:true})).toBeVisible();
+  await panel.getByRole("button",{name:"0 · Manage"}).last().click();
+  await expect(panel.getByLabel("Credential scope")).toHaveValue("payments:lending:mpesa:requests:test");
+  await panel.getByRole("button",{name:"Webhooks",exact:true}).click();
+  await expect(panel.getByText("Test delivery off")).toBeVisible();
+  await panel.getByRole("button",{name:"Delivery history",exact:true}).click();
+  await expect(panel.getByText("evt_dashboard")).toBeVisible();
+  await panel.getByLabel("Delivery status",{exact:true}).selectOption("failed");
+  await expect(panel.getByText("No matching events.")).toBeVisible();
+  await panel.getByLabel("Delivery status",{exact:true}).selectOption("all");
+  await expect(panel.getByText("evt_dashboard")).toBeVisible();
+  await page.getByLabel("Your approved business").selectOption("tenant-b");
+  await expect(page.getByText("evt_dashboard")).toHaveCount(0);
+});
