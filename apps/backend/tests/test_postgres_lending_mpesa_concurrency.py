@@ -23,10 +23,14 @@ def race(company, variants):
     barrier = Barrier(2)
     def execute(pair):
         key, data = pair
-        with TestClient(app) as client:
+        # Match the shared API fixture: no production bootstrap in race workers.
+        client = TestClient(app)
+        try:
             barrier.wait(timeout=10)
             r = client.post(ROOT+"/disbursement",headers=headers(company,key),json=data)
             return r.status_code, r.json()
+        finally:
+            client.close()
     with ThreadPoolExecutor(max_workers=2) as pool:
         jobs = [pool.submit(execute,pair) for pair in variants]
         return [job.result(timeout=30) for job in jobs]
