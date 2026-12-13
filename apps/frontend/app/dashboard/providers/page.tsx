@@ -280,7 +280,7 @@ export default function Page() {
     if (form.provider === "mpesa") {
       payload.service_provider_code = String(form.service_provider_code || "").trim();
       if (form.mode === "live" && !payload.service_provider_code) {
-        setFormError("Enter the exact Service Provider Code attached to this M-Pesa application. IthutePay does not guess a sandbox or production shortcode.");
+        setFormError("Enter the exact Service Provider Code attached to this M-Pesa application. iPay does not guess a sandbox or production shortcode.");
         setConfigureStep(2);
         return;
       }
@@ -742,7 +742,7 @@ export default function Page() {
 
                     <div className="rounded-2xl border border-blue-100 bg-blue-50/70 p-4 text-xs leading-5 text-blue-950">
                       <p className="font-bold">Timeout safety</p>
-                      <p className="mt-1">A provider timeout is treated as an unknown transaction and recovered through provider status reconciliation. IthutePay does not immediately create a new payment attempt.</p>
+                      <p className="mt-1">A provider timeout is treated as an unknown transaction and recovered through provider status reconciliation. iPay does not immediately create a new payment attempt.</p>
                     </div>
                   </div>
                 )}

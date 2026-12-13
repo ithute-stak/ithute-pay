@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="iPay">
+  <title>iPay</title>
+  <rect x="12" y="12" width="488" height="488" rx="124" fill="#071d37"/>
+  <circle cx="143" cy="144" r="29" fill="#58e3a8"/>
+  <path d="M143 223V365" stroke="#58e3a8" stroke-width="58" stroke-linecap="round"/>
+  <path d="M252 365V144H316C364 144 401 176 401 219S364 294 316 294H252" fill="none" stroke="#fff" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

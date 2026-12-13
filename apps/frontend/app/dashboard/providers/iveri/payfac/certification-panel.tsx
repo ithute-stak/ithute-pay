@@ -42,7 +42,7 @@ const blockers = {
 // Evidence requests, not proof of completion or approval.
 const handoff: Record<keyof typeof blockers, {owner: string; requestedEvidence: string}> = {
   bank_approved_payfac_submerchant_onboarding: {
-    owner: "Nedbank / iVeri and IthutePay onboarding",
+    owner: "Nedbank / iVeri and iPay onboarding",
     requestedEvidence: "Approved master and submerchant registration process, identifiers and application scope.",
   },
   verified_company_settlement_and_funding_accounts: {
@@ -50,27 +50,27 @@ const handoff: Record<keyof typeof blockers, {owner: string; requestedEvidence: 
     requestedEvidence: "Bank-confirmed ownership and approved collection and funding account roles.",
   },
   bank_approved_master_token_and_mandate_chain: {
-    owner: "Nedbank / iVeri and IthutePay engineering",
+    owner: "Nedbank / iVeri and iPay engineering",
     requestedEvidence: "Approved token scope, mandate and consent requirements, recurring and retry rules.",
   },
   authenticated_collection_outcomes_and_settlement_reports: {
-    owner: "Nedbank / iVeri and IthutePay reconciliation",
+    owner: "Nedbank / iVeri and iPay reconciliation",
     requestedEvidence: "Authenticated transaction, reversal and settlement evidence with reconciliation identifiers.",
   },
   bank_approved_commission_settlement_arrangement: {
-    owner: "Nedbank and IthutePay finance",
+    owner: "Nedbank and iPay finance",
     requestedEvidence: "Written approval of Model A separate commission or an explicitly approved alternative.",
   },
   bank_approved_disbursement_rail_and_beneficiary_verification: {
-    owner: "Nedbank and IthutePay risk / engineering",
+    owner: "Nedbank and iPay risk / engineering",
     requestedEvidence: "Approved transfer rail, funding controls, beneficiary verification and outcome evidence.",
   },
   bank_certification_and_controlled_uat: {
-    owner: "Nedbank / iVeri and IthutePay QA",
+    owner: "Nedbank / iVeri and iPay QA",
     requestedEvidence: "Agreed test cases, authorized sandbox instruments and independent certification results.",
   },
   production_activation_approval: {
-    owner: "Nedbank and authorized IthutePay release owners",
+    owner: "Nedbank and authorized iPay release owners",
     requestedEvidence: "Explicit activation approval, release scope, rollback and operational sign-off.",
   },
 };

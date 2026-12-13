@@ -1,14 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="IthutePay">
-  <title>IthutePay</title>
-  <defs>
-    <linearGradient id="brand-surface" x1="0" y1="0" x2="1" y2="1">
-      <stop stop-color="#082b4d"/>
-      <stop offset="1" stop-color="#1469b0"/>
-    </linearGradient>
-  </defs>
-  <rect x="12" y="12" width="488" height="488" rx="122" fill="url(#brand-surface)"/>
-  <g fill="none" stroke-width="40" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M124 274V203a49 49 0 0 1 49-49h207m-54-54 54 54-54 54" stroke="#fff"/>
-    <path d="M388 238v71a49 49 0 0 1-49 49H132m54-54-54 54 54 54" stroke="#9be34f"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="iPay">
+  <title>iPay</title>
+  <rect x="12" y="12" width="488" height="488" rx="124" fill="#071d37"/>
+  <circle cx="143" cy="144" r="29" fill="#58e3a8"/>
+  <path d="M143 223V365" stroke="#58e3a8" stroke-width="58" stroke-linecap="round"/>
+  <path d="M252 365V144H316C364 144 401 176 401 219S364 294 316 294H252" fill="none" stroke="#fff" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
