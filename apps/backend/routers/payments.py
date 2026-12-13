@@ -231,7 +231,12 @@ async def create_reversal(transaction_id:str,payload:ReversalCreate,db:Session=D
     tx=db.get(ProviderTransaction,transaction_id)
     if not tx or tx.application_id!=ctx.application.id:raise HTTPException(status_code=404,detail="Transaction not found")
     h=json_hash(payload.model_dump());existing=get_existing(db,application_id=ctx.application.id,key=key,operation="reversal.create",request_hash=h)
-    if existing and existing.resource_id:return db.get(Reversal,existing.resource_id)
+    if existing and existing.resource_id:
+        reversal = db.get(Reversal, existing.resource_id)
+        if (reversal is None or reversal.provider_transaction_id != tx.id
+                or reversal.application_id != ctx.application.id or reversal.merchant_id != ctx.merchant.id):
+            raise HTTPException(409, "Idempotency-Key belongs to a different reversal")
+        return reversal
     reversal=await reverse_transaction(db,transaction=tx,application_id=ctx.application.id,merchant_id=ctx.merchant.id,amount=payload.amount,reason=payload.reason);save_record(db,application_id=ctx.application.id,key=key,operation="reversal.create",request_hash=h,resource_type="reversal",resource_id=reversal.id,response_json={"id":reversal.public_id});db.commit();db.refresh(reversal);return reversal
 
 
