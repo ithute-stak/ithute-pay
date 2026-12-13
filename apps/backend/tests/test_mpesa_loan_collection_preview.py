@@ -432,6 +432,7 @@ def test_human_collection_monitor_role_scope_and_no_store(client, admin_token):
     item = saved.json()
     assert item["status"] == "submitted" and item["revision"] == 0
     assert item["provider_authorized"] is False and item["execution_authorized"] is False
+    assert item["submitted_at"].endswith("+00:00")
     assert client.post(evidence_url, headers=owner, json=record).json() == item
     assert client.post(evidence_url, headers=owner, json={**record, "provider_reference": "OTHER-CASE"}).status_code == 409
     assert client.post(evidence_url, headers=owner, json={**record, "request_key": str(uuid4())}).status_code == 409
@@ -454,6 +455,7 @@ def test_human_collection_monitor_role_scope_and_no_store(client, admin_token):
     accepted = reviewed.json()
     assert accepted["current_local_review"] is True and accepted["provider_authorized"] is False
     assert accepted["revision"] == 1 and len(accepted["history"]) == 1
+    assert accepted["history"][0]["reviewed_at"].endswith("+00:00")
     assert summary_counts(readiness_url, finance) == expected_counts(current=1)
     assert summary_counts(admin_readiness, admin) == expected_counts(current=1)
     assert summary_counts(readiness_url.replace(app_id, live_id), finance) == expected_counts()

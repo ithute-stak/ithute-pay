@@ -162,3 +162,19 @@ def test_test_key_expiration_is_bounded(client):
             "validity_days": duration,
         })
         assert response.status_code == 422
+
+
+def test_recovery_test_key_is_inert_and_exclusive(client):
+    merchant, _, app, _ = _seed()
+    headers = _login(client)
+    url = _base(merchant, app) + "/test-credentials"
+    scope = "payments:recovery:read"
+    rejected = client.post(url, headers=headers, json={"name": "Mixed", "scopes": [scope, "events:read"]})
+    assert rejected.status_code == 422
+    response = client.post(url, headers=headers, json={"name": "Recovery", "scopes": [scope]})
+    assert response.status_code == 201, response.text
+    assert response.json()["usable"] is False
+    assert response.json()["scopes"] == [scope]
+    assert client.post("/api/v1/developer/payment-recovery",
+        headers={"Authorization": "Bearer " + response.json()["secret"]},
+        json={"resource_type": "payout", "idempotency_key": "fixture"}).status_code == 401

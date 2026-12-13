@@ -44,6 +44,8 @@ def test_real_discovery_authentication(monkeypatch):
         mid,aid,kid,cid,pid=tenant.id,app.id,key.id,contract.id,config.id
     api=FastAPI()
     api.include_router(router,prefix="/api/v1")
+    from routers.developer import router as developer_router
+    api.include_router(developer_router,prefix="/api/v1")
     @api.post("/api/v1/payment-intents")
     def forbidden(ctx=Depends(merchant_context)):
         return {"unexpected":True}
@@ -60,6 +62,10 @@ def test_real_discovery_authentication(monkeypatch):
         assert r.headers["cache-control"]=="no-store"
         body=r.json()
         assert body["merchant_id"]==mid and body["application_id"]==aid
+        assert body["lending_integration"]["tenant_live_enabled"] is False
+        assert body["lending_integration"]["operations"]
+        assert client.post("/api/v1/developer/payment-recovery",headers=headers,json={
+            "resource_type":"payout","idempotency_key":"fixture"}).status_code==403
         card=next(p for p in body["providers"] if p["provider"]=="iveri")
         assert card["local_test_credentials_configured"] is False
         assert all(op["execution_authorized"] is False for p in body["providers"] for op in p["operations"])

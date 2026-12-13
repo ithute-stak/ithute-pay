@@ -1,10 +1,15 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.access_control import MerchantContext, merchant_context
+from core.developer_scopes import RECOVERY_SCOPE
+from services.payment_recovery import RecoveryKind, recover_payment
 from services.crypto_service import encrypt_local_secret
 from core.security import generate_secret, sha256_text
 from database.session import get_db
@@ -65,3 +70,54 @@ def replay(delivery_id: str, db: Session = Depends(get_db), ctx: MerchantContext
         # The database record remains pending and can be delivered by the worker later.
         pass
     return {"message": "Webhook replay queued"}
+
+
+class PaymentRecoveryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    resource_type: RecoveryKind
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def normalize_key(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Idempotency key required")
+        return value
+
+
+class PaymentRecoveryResult(BaseModel):
+    schema_version: Literal["1.0"]
+    merchant_id: str
+    application_id: str
+    resource_type: RecoveryKind
+    public_id: str
+    parent_id: str | None
+    status: str
+    amount: str | None
+    currency: str | None
+    source: Literal["local_idempotency_record"]
+    provider_queried: Literal[False]
+    financial_evidence: Literal[False]
+    retry_authorized: Literal[False]
+
+
+@router.post("/payment-recovery", response_model=PaymentRecoveryResult, responses={
+    403: {"description": "Dedicated scope or eligible application required"},
+    404: {"description": "No matching local resource; outcome is unresolved"},
+})
+def payment_recovery(data: PaymentRecoveryRequest, response: Response,
+                     db: Session = Depends(get_db), ctx: MerchantContext = Depends(merchant_context)):
+    """Recover a local resource ID without resubmitting a financial request."""
+    if (set(ctx.api_key.scopes or []) != {RECOVERY_SCOPE}
+            or ctx.application.environment not in {"test", "live"}
+            or not ctx.api_key.prefix.startswith(f"ipb_{ctx.application.environment}_")):
+        raise HTTPException(403, "Dedicated recovery permission required")
+    result = recover_payment(db, merchant_id=ctx.merchant.id,
+                             application_id=ctx.application.id,
+                             resource_type=data.resource_type, key=data.idempotency_key)
+    if result is None:
+        raise HTTPException(404, "No matching local resource; outcome is unresolved",
+                            headers={"Cache-Control": "no-store"})
+    response.headers["Cache-Control"] = "no-store"
+    return result

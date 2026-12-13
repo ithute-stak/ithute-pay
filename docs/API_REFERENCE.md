@@ -154,3 +154,9 @@ GET  /api/v1/admin/testing/history
 ```
 
 The test lab always uses a system-managed `test` application with the provider adapter forced to `simulator` mode. See `docs/SANDBOX_TESTING_GUIDE.md`.
+
+## Multi-company lending integration
+
+See [Multi-company lending platform integration](LENDING_PLATFORM_INTEGRATION.md)
+for the current authenticated capability inventory, company boundaries, loan
+workflow scope requirements, and the read-only payment recovery contract.

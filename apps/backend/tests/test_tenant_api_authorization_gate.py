@@ -105,3 +105,12 @@ def test_future_expiration_retains_legacy_compatibility(client):
         db.commit()
     response = client.get("/api/v1/developer/events", headers=_auth(secret))
     assert response.status_code == 200
+
+
+def test_expired_tenant_contract_cannot_read_events(client):
+    from datetime import datetime, timedelta, timezone
+    secret = _seed()
+    with SessionLocal() as db:
+        db.query(TenantMerchantContract).one().expires_at = datetime.now(timezone.utc) - timedelta(days=1)
+        db.commit()
+    assert client.get("/api/v1/developer/events", headers=_auth(secret)).status_code == 403

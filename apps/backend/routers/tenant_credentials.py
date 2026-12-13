@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.access_control import get_current_active_user
+from core.developer_scopes import RECOVERY_SCOPE
 from core.security import generate_secret, sha256_text
 from database.models import ApiKey, Application, TenantUserMembership, User
 from database.session import get_db
@@ -24,13 +25,21 @@ router = APIRouter(prefix="/tenant-portal", tags=["Tenant POS Credentials"])
 
 # Do not issue payment/transfer/payout scopes before payment routing enforces
 # tenant KYC, shortcode activation and signed commercial agreement gates.
-SAFE_TEST_SCOPES = frozenset({"events:read", "webhooks:read", "payments:capabilities:read", "payments:collections:test", "payments:customers:test", "payments:batches:test", "payments:refunds:test", "payments:requests:test", "payments:pos:test", "payments:settlements:test", "payments:disbursements:test", "payments:disbursements:submit:test"})
+_READ_SCOPES = frozenset({"events:read", "webhooks:read"})
+_EXCLUSIVE_SCOPES = frozenset({
+    "payments:capabilities:read", "payments:collections:test", "payments:customers:test",
+    "payments:batches:test", "payments:refunds:test", "payments:requests:test",
+    "payments:pos:test", "payments:settlements:test", "payments:disbursements:test",
+    "payments:disbursements:submit:test", RECOVERY_SCOPE,
+})
+SAFE_TEST_SCOPES = _READ_SCOPES | _EXCLUSIVE_SCOPES
 
 
 def _safe_scopes(scopes):
-    return bool(scopes) and scopes.issubset(SAFE_TEST_SCOPES) and (
-        not scopes.intersection({"payments:capabilities:read", "payments:collections:test", "payments:customers:test", "payments:batches:test", "payments:refunds:test", "payments:requests:test", "payments:pos:test", "payments:settlements:test", "payments:disbursements:test", "payments:disbursements:submit:test"})
-        or scopes in ({"payments:capabilities:read"}, {"payments:collections:test"}, {"payments:customers:test"}, {"payments:batches:test"}, {"payments:refunds:test"}, {"payments:requests:test"}, {"payments:pos:test"}, {"payments:settlements:test"}, {"payments:disbursements:test"}, {"payments:disbursements:submit:test"}))
+    return bool(scopes) and (
+        scopes.issubset(_READ_SCOPES)
+        or (len(scopes) == 1 and scopes.issubset(_EXCLUSIVE_SCOPES))
+    )
 
 
 class TestCredentialCreate(BaseModel):

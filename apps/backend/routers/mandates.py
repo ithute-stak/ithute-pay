@@ -80,7 +80,12 @@ async def create_charge(mandate_id: str, payload: MandateChargeCreate, db: Sessi
     mandate = owned(db, mandate_id, ctx)
     h = json_hash(payload.model_dump())
     existing = get_existing(db, application_id=ctx.application.id, key=key, operation="mandate.charge", request_hash=h)
-    if existing and existing.resource_id: return db.get(MandateCharge, existing.resource_id)
+    if existing and existing.resource_id:
+        charge = db.get(MandateCharge, existing.resource_id)
+        if (charge is None or charge.mandate_id != mandate.id
+                or charge.application_id != ctx.application.id or charge.merchant_id != ctx.merchant.id):
+            raise HTTPException(409, "Idempotency-Key belongs to a different mandate charge")
+        return charge
     _preflight_direct_debit(db, ctx, mandate.provider)
     charge = MandateCharge(public_id=public_id("mc"), mandate_id=mandate.id, application_id=ctx.application.id,
                            merchant_id=ctx.merchant.id, amount=payload.amount, currency=payload.currency.upper(),

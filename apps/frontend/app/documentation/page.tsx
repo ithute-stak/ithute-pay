@@ -467,6 +467,7 @@ export default function PublicDocumentationPage() {
           {[
             ["#quick-start", "Quick start"],
             ["#endpoints", "Endpoints"],
+            ["#lending", "Lending platforms"],
             ["#statuses", "Statuses"],
             ["#callbacks", "Callbacks"],
             ["#webhooks", "Webhooks"],
@@ -475,6 +476,29 @@ export default function PublicDocumentationPage() {
             ["#errors", "Errors"],
           ].map(([href, label]) => <a key={href} href={href} className="rounded-xl px-3 py-2 text-sm font-bold text-muted-foreground transition hover:bg-muted hover:text-foreground">{label}</a>)}
         </nav>
+
+        <section id="lending" className="scroll-mt-28 space-y-5 mb-12">
+          <SectionTitle eyebrow="Lending platforms" title="Connect each lending company independently" description="Use one merchant and separate test/live applications per company. Keep each scope's API key server-side and verify the returned merchant and application identity." />
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card>
+              <CardHeader><CardTitle>Discover lending workflows</CardTitle></CardHeader>
+              <CardContent className="space-y-3">
+                <Endpoint method="GET" path="/api/v1/payments/capabilities" description="Dedicated payments:capabilities:read test key. The lending_integration contract lists routes, scopes and current tenant availability." />
+                <p className="text-sm leading-6 text-muted-foreground">Plan installments, partial repayments, mandates, 50-loan batches and upcoming collections up to 31 days. Synthetic disbursement and reconciliation workflows are separate. Tenant live dispatch is locked.</p>
+                <p className="text-sm leading-6 text-muted-foreground">The lender owns loan approval, balances, interest, settlement quotes and repayment allocation. iPay owns payment records and provider routing.</p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader><CardTitle>Recover an interrupted request</CardTitle></CardHeader>
+              <CardContent className="space-y-3">
+                <Endpoint method="POST" path="/api/v1/developer/payment-recovery" description="Read-only recovery using a dedicated payments:recovery:read key for the same application." />
+                <CodeBlock language="json" code={`{"resource_type":"payout","idempotency_key":"synthetic-disbursement-001"}`} />
+                <p className="text-sm leading-6 text-muted-foreground">Returns the original local resource ID and status without resubmitting or querying the provider. A missing record or timeout is unresolved, not evidence of failure. Never start another debit or payout based on recovery alone.</p>
+                <p className="text-sm leading-6 text-muted-foreground">Approved tenant test applications only; existing non-tenant merchants may use a separately issued environment-matched read-only key.</p>
+              </CardContent>
+            </Card>
+          </div>
+        </section>
 
         <section id="quick-start" className="scroll-mt-28 space-y-6">
           <SectionTitle eyebrow="Quick start" title="A routed collection in one request" description="For visitor integrations such as school-fee portals, the public routed collection endpoint resolves the destination merchant from merchant_number while customer_reference remains meaningful to the client system." />

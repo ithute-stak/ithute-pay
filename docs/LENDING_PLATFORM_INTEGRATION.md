@@ -1,0 +1,167 @@
+# iPay integration for multi-company lending platforms
+
+This is the server-to-server contract for systems such as LoanHub. LoanHub was
+reviewed as a read-only reference: borrower checkout, normal and partial loan
+repayments, early settlement, disbursements, mandate collections, payment
+status, reversals, top-ups and payment accounting. No LoanHub code or settings
+are changed by this release.
+
+## Company boundary
+
+Each lender/company must have its own iPay merchant and a separate application
+for each environment. On the lending server, keep a trusted mapping from its
+immutable company ID to iPay merchant ID, test/live application ID and secret
+reference for each required scope. A company owner must never receive another
+company's key. Use a server-side secret manager; no key, provider credential
+or webhook secret belongs in browser code or arbitrary customer metadata.
+Verify that the authenticated iPay merchant/application identity matches the
+mapping before accepting results. A company ID in metadata is correlation
+only, never authority to choose a merchant or provider account. A supplied
+M-PESA business shortcode is a match against the application's own configured
+profile, not permission to route through another company's account.
+
+Tenant onboarding uses the existing membership, contract, KYC and shortcode
+ownership checks. Tenant-created test apps and issued credentials are inactive
+until reviewed; they are not ready simply because the key exists. The platform
+administrator can provision approved test applications and keys. No live tenant
+dispatch is enabled by this work. Legacy merchant execution stays unchanged.
+
+## Discover the supported workflows
+
+Use a dedicated active test credential with the exclusive
+`payments:capabilities:read` scope:
+
+```http
+GET /api/v1/payments/capabilities?currency=LSL
+Authorization: Bearer <company-specific-test-discovery-key>
+```
+
+The `lending_integration` object lists method, endpoint, current tenant
+availability, required dedicated scope and idempotency-header requirements.
+`execution_authorized` is always false. This is an inventory, not an execution
+grant, a certification check, a provider health check or proof of any balance.
+The response's merchant/application IDs are the caller's authenticated identity.
+
+| Business activity | Existing iPay API / current tenant contract |
+| --- | --- |
+| Loan disbursement and payout quote | `/payouts`, `/payouts/quote` existing execution API; tenant locked. Synthetic reviewed disbursement and beneficiary proposals under `/payments/payfac`. |
+| Borrower repayment, top-up and early settlement checkout | `/payment-intents`, `/checkout-sessions`, `/payment-links` existing APIs; tenant locked. Lender calculates amount and purpose. |
+| Partial / installment repayment | `POST /payments/collections/loan-repayment-preview` synthetic planning including outstanding and mandate caps. |
+| Recurring mandate preparation | `/payments/collections/mpesa-mandate-fixtures` synthetic fixtures; separate real `/mandates` API remains tenant locked. |
+| Bulk loan collection | `POST /payments/collections/mpesa-batch-preview`, maximum 50 synthetic loans. |
+| Upcoming / missed installments | `GET /payments/collections/mpesa-collection-schedule` 0–31 days; no job or retry executes. |
+| Snapshot synchronization | `POST /payments/collections/lender-snapshots`, `GET /payments/collections/lender-snapshots/{loan_reference}`. |
+| Recovery after lost response | New `POST /developer/payment-recovery`: recover local identity by original idempotency key. |
+| Transaction/reversal/status and company funding reconciliation | Existing APIs remain tenant locked; no new financial access. |
+| Events and webhook setup | Read-only tenant test events/endpoints; existing webhook registration/replay remains tenant locked. |
+
+The platform does not calculate a lender's interest, approve loans, allocate
+repayments to principal/interest, calculate early settlement discounts, or
+finalize top-ups. Those remain authoritative lending-system decisions. Use decimal
+major units for legacy payment/payout/checkout APIs (e.g. `"23.45"` = M23.45);
+use integer minor units for the synthetic lender snapshot / batch / repayment
+contract (2345 = M23.45).
+
+## Recover an unknown request without submitting a second payment
+
+Persist one idempotency key **before** submitting the original create action.
+Store the key alongside company, application, business operation, loan and
+installment reference, amount, currency and payment purpose. Never reuse it for
+another operation of the same kind or another mandate/transaction parent.
+
+If the result is lost or times out, use a different, dedicated
+`payments:recovery:read` key for the **same application**:
+
+```http
+POST /api/v1/developer/payment-recovery
+Authorization: Bearer <company-specific-recovery-key>
+Content-Type: application/json
+
+{"resource_type":"payout","idempotency_key":"synthetic-disbursement-001"}
+```
+
+The POST is read-only; the key is in the body so optional request HMAC binds
+it. No provider call, financial write, replay, new transaction or funding
+reservation occurs. It reads an existing idempotency record and verifies both
+the associated application's and merchant's ownership of the underlying row.
+Supported resource types: `payment_intent`, `payout`, `checkout_session`,
+`payment_link`, `transfer`, `mandate`, `mandate_charge`, `reversal`.
+
+Example local result:
+
+```json
+{
+  "schema_version": "1.0",
+  "merchant_id": "11111111-1111-4111-8111-111111111111",
+  "application_id": "22222222-2222-4222-8222-222222222222",
+  "resource_type": "payout",
+  "public_id": "po_fixture",
+  "parent_id": null,
+  "status": "unknown",
+  "amount": "23.45",
+  "currency": "LSL",
+  "source": "local_idempotency_record",
+  "provider_queried": false,
+  "financial_evidence": false,
+  "retry_authorized": false
+}
+```
+
+A mandate charge includes its parent mandate public ID; a reversal includes
+its parent transaction ID. A 404 means no matching accessible local record,
+including a mismatched/corrupt binding. It does **not** establish that money
+did not move. In particular an older operation may have failed before a local
+idempotency record was saved. Keep the original loan workflow unresolved;
+reconcile manually or use separately authorized provider-status/status APIs.
+Do not start a new transaction based on a 404, unknown, pending, timeout or
+local success. No credentials, phone numbers, checkout tokens, request hashes
+or arbitrary stored provider responses are returned.
+
+The recovery scope cannot be combined with other scopes and cannot call
+payment, provider status, webhook or discovery routes. Approved tenants can
+use it with active test apps only; existing non-tenant merchants can use a
+separately administrator-issued recovery key matching their test or live
+application. No live tenant credentials, settings or authorization are created.
+Tenant test key issuance/rotation remains inert while the application is inactive.
+
+## SDK example
+
+The Python and TypeScript source SDKs include lending workflow methods. Existing
+class names and API-key prefixes remain compatible. Use the `IPayClient` alias.
+
+```python
+from paybridge import IPayClient, IPayError
+
+# Resolve independently via the authenticated company's stored mapping.
+client = IPayClient(company_recovery_key, base_url=ipay_api_base, sign_requests=True)
+try:
+    result = client.recover_payment("payout", original_idempotency_key)
+except IPayError as error:
+    # HTTP failure is not a confirmed provider decline. Hold for reconciliation.
+    raise
+assert result["application_id"] == expected_company_application_id
+assert result["merchant_id"] == expected_company_merchant_id
+```
+
+Use distinct discovery, collection rehearsal, customer, disbursement submission,
+disbursement read, events and recovery keys as required. SDK methods do not
+override server scopes, activate apps, or grant product access. Neither SDK
+automatically repeats a failed request. Optional HMAC signs the exact JSON body
+and path, with a fresh timestamp and nonce. Set `sign_requests=True` (Python)
+or `signRequests: true` (TypeScript) when required. The TypeScript signed client
+requires server-side Web Crypto (e.g. a supported modern Node runtime).
+Use HTTPS in every remote environment.
+
+## Integration acceptance
+
+Before actual tenant execution: complete company-specific merchant onboarding,
+provider authorization and credential activation; prove two-company isolation,
+confirm direct merchant routing and settlement, certify consent/mandates,
+verify duplicate/out-of-order signed payment events and immutable reference
+mapping, and reconcile the provider outcome against the exact amount/currency
+and original company-owned record. Treat redirects, previews, recovery records,
+synthetic events and unverified callbacks as nonfinancial evidence.
+
+M-PESA scheduling remains a read-only rehearsal and iVeri dispatch remains
+locked. This work does not authorize automatic debits, speculative retries
+or changes to LoanHub.

@@ -1,44 +1,222 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json as jsonlib
+import re
+import secrets
+import time
 from typing import Any
+
 import httpx
 
 
+class IPayError(RuntimeError):
+    """An HTTP error. Do not infer a declined payment from an HTTP failure."""
+
+    def __init__(self, status_code: int):
+        super().__init__(f"iPay request failed ({status_code}); reconcile the original request")
+        self.status_code = status_code
+
+
+def _identifier(value: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value):
+        raise ValueError("Invalid resource identifier")
+    return value
+
+
 class IthutePayBridgeClient:
-    def __init__(self, api_key: str, base_url: str = "http://localhost:8001/api/v1", timeout: float = 30.0):
+    """Server-side client. Instantiate separately per company, application and scope."""
+
+    def __init__(self, api_key: str, base_url: str = "http://localhost:8001/api/v1",
+                 timeout: float = 30.0, *, sign_requests: bool = False):
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.sign_requests = sign_requests
 
     def _request(self, method: str, path: str, *, json: dict[str, Any] | None = None,
-                 idempotency_key: str | None = None) -> Any:
+                 idempotency_key: str | None = None, params: dict | None = None) -> Any:
         headers = {"Authorization": f"Bearer {self.api_key}", "Accept": "application/json"}
         if idempotency_key:
             headers["Idempotency-Key"] = idempotency_key
-        response = httpx.request(method, f"{self.base_url}{path}", headers=headers, json=json, timeout=self.timeout)
-        try:
-            body = response.json()
-        except ValueError:
-            body = {"detail": response.text}
+        url = f"{self.base_url}{path}"
+        raw = jsonlib.dumps(json, separators=(",", ":"), ensure_ascii=False).encode("utf-8") if json is not None else b""
+        if json is not None:
+            headers["Content-Type"] = "application/json"
+        if self.sign_requests:
+            stamp = str(int(time.time()))
+            nonce = secrets.token_urlsafe(18)
+            canonical = f"{stamp}\n{nonce}\n{method.upper()}\n{httpx.URL(url).path}\n{hashlib.sha256(raw).hexdigest()}"
+            digest = hmac.new(self.api_key.encode(), canonical.encode(), hashlib.sha256).hexdigest()
+            headers.update({"X-IPB-Timestamp": stamp, "X-IPB-Nonce": nonce, "X-IPB-Signature": f"sha256={digest}"})
+        # No automatic retry or fallback to another company's credentials.
+        response = httpx.request(method, url, headers=headers, content=raw,
+                                 params=params, timeout=self.timeout)
         if not response.is_success:
-            raise RuntimeError(body.get("detail") or f"Ithute Pay Bridge request failed ({response.status_code})")
-        return body
+            raise IPayError(response.status_code)
+        return response.json()
+
+    def capabilities(self, currency: str = "LSL") -> dict:
+        return self._request("GET", "/payments/capabilities", params={"currency": currency})
+
+    def recover_payment(self, resource_type: str, idempotency_key: str) -> dict:
+        """Local identity only; not proof of funds movement or authority to retry."""
+        return self._request("POST", "/developer/payment-recovery",
+                             json={"resource_type": resource_type, "idempotency_key": idempotency_key})
+
+    def collection_schedule(self, *, horizon_days: int = 7, limit: int = 50,
+                            after: str | None = None) -> dict:
+        params = {"horizon_days": horizon_days, "limit": limit}
+        if after is not None:
+            params["after"] = _identifier(after)
+        return self._request("GET", "/payments/collections/mpesa-collection-schedule", params=params)
+
+    def list_mandate_fixtures(self, *, limit: int = 50, after: str | None = None) -> dict:
+        params = {"limit": limit}
+        if after is not None:
+            params["after"] = _identifier(after)
+        return self._request("GET", "/payments/collections/mpesa-mandate-fixtures", params=params)
+
+    def list_events(self, *, limit: int = 50) -> list[dict]:
+        return self._request("GET", "/developer/events", params={"limit": limit})
+
+    def payfac_events(self, *, limit: int = 50, before: str | None = None) -> dict:
+        params = {"limit": limit}
+        if before is not None:
+            params["before"] = _identifier(before)
+        return self._request("GET", "/payments/payfac/events", params=params)
 
     def create_payment_intent(self, payload: dict[str, Any], *, idempotency_key: str) -> dict[str, Any]:
         return self._request("POST", "/payment-intents", json=payload, idempotency_key=idempotency_key)
 
     def get_payment_intent(self, payment_id: str) -> dict[str, Any]:
-        return self._request("GET", f"/payment-intents/{payment_id}")
+        return self._request("GET", f"/payment-intents/{_identifier(payment_id)}")
+
+    def refresh_payment_intent(self, payment_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/payment-intents/{_identifier(payment_id)}/refresh-status")
+
+    def cancel_payment_intent(self, payment_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/payment-intents/{_identifier(payment_id)}/cancel")
+
+    def confirm_payment_intent(self, payment_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/payment-intents/{_identifier(payment_id)}/confirm")
+
+    def create_checkout_session(self, payload: dict[str, Any], *, idempotency_key: str) -> dict[str, Any]:
+        return self._request("POST", "/checkout-sessions", json=payload, idempotency_key=idempotency_key)
+
+    def get_checkout_session(self, session_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/checkout-sessions/{_identifier(session_id)}")
+
+    def create_payment_link(self, payload: dict[str, Any], *, idempotency_key: str) -> dict[str, Any]:
+        return self._request("POST", "/payment-links", json=payload, idempotency_key=idempotency_key)
+
+    def get_payment_link(self, link_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/payment-links/{_identifier(link_id)}")
+
+    def quote_payout(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", "/payouts/quote", json=payload)
 
     def create_payout(self, payload: dict[str, Any], *, idempotency_key: str) -> dict[str, Any]:
         return self._request("POST", "/payouts", json=payload, idempotency_key=idempotency_key)
 
     def get_payout(self, payout_id: str) -> dict[str, Any]:
-        return self._request("GET", f"/payouts/{payout_id}")
+        return self._request("GET", f"/payouts/{_identifier(payout_id)}")
+
+    def refresh_payout(self, payout_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/payouts/{_identifier(payout_id)}/refresh-status")
+
+    def create_transfer(self, payload: dict[str, Any], *, idempotency_key: str) -> dict[str, Any]:
+        return self._request("POST", "/transfers", json=payload, idempotency_key=idempotency_key)
+
+    def get_transfer(self, transfer_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/transfers/{_identifier(transfer_id)}")
+
+    def create_mandate(self, payload: dict[str, Any], *, idempotency_key: str) -> dict[str, Any]:
+        return self._request("POST", "/mandates", json=payload, idempotency_key=idempotency_key)
+
+    def get_mandate(self, mandate_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/mandates/{_identifier(mandate_id)}")
+
+    def refresh_mandate(self, mandate_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/mandates/{_identifier(mandate_id)}/refresh")
+
+    def charge_mandate(self, mandate_id: str, payload: dict[str, Any], *, idempotency_key: str) -> dict[str, Any]:
+        return self._request("POST", f"/mandates/{_identifier(mandate_id)}/charges", json=payload, idempotency_key=idempotency_key)
+
+    def cancel_mandate(self, mandate_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/mandates/{_identifier(mandate_id)}/cancel")
+
+    def get_transaction(self, transaction_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/transactions/{_identifier(transaction_id)}")
 
     def refresh_transaction(self, transaction_id: str) -> dict[str, Any]:
-        return self._request("POST", f"/transactions/{transaction_id}/refresh-status")
+        return self._request("POST", f"/transactions/{_identifier(transaction_id)}/refresh-status")
+
+    def reverse_transaction(self, transaction_id: str, payload: dict[str, Any], *, idempotency_key: str) -> dict[str, Any]:
+        return self._request("POST", f"/transactions/{_identifier(transaction_id)}/reversals", json=payload, idempotency_key=idempotency_key)
+
+    def get_reversal(self, reversal_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/reversals/{_identifier(reversal_id)}")
+
+    def create_customer_fixture(self, payload: dict[str, Any], *, idempotency_key: str) -> dict[str, Any]:
+        return self._request("POST", "/customers", json=payload, idempotency_key=idempotency_key)
+
+    def create_collection_draft(self, payload: dict[str, Any], *, idempotency_key: str) -> dict[str, Any]:
+        return self._request("POST", "/payments/collections", json=payload, idempotency_key=idempotency_key)
+
+    def get_collection_draft(self, draft_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/payments/collections/{_identifier(draft_id)}")
+
+    def cancel_collection_draft(self, draft_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", f"/payments/collections/{_identifier(draft_id)}/cancel", json=payload)
+
+    def preview_loan_repayment(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", "/payments/collections/loan-repayment-preview", json=payload)
+
+    def submit_lender_snapshot(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", "/payments/collections/lender-snapshots", json=payload)
+
+    def get_lender_snapshot(self, loan_reference: str) -> dict[str, Any]:
+        return self._request("GET", f"/payments/collections/lender-snapshots/{_identifier(loan_reference)}")
+
+    def preview_mpesa_batch(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", "/payments/collections/mpesa-batch-preview", json=payload)
+
+    def register_mandate_fixture(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", "/payments/collections/mpesa-mandate-fixtures", json=payload)
+
+    def revoke_mandate_fixture(self, mandate_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/payments/collections/mpesa-mandate-fixtures/{_identifier(mandate_id)}/revoke")
+
+    def create_card_loan_hold(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", "/payments/collections/payfac-loan-holds", json=payload)
+
+    def get_card_loan_hold(self, loan_reference: str) -> dict[str, Any]:
+        return self._request("GET", f"/payments/collections/payfac-loan-holds/{_identifier(loan_reference)}")
+
+    def submit_beneficiary_fixture(self, borrower_reference: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", f"/payments/payfac/beneficiaries/{_identifier(borrower_reference)}", json=payload)
+
+    def submit_disbursement_fixture(self, loan_reference: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", f"/payments/payfac/disbursements/{_identifier(loan_reference)}", json=payload)
+
+    def get_disbursement_fixture(self, loan_reference: str) -> dict[str, Any]:
+        return self._request("GET", f"/payments/payfac/disbursements/{_identifier(loan_reference)}")
+
+    def get_disbursement_readiness(self, loan_reference: str) -> dict[str, Any]:
+        return self._request("GET", f"/payments/payfac/disbursements/{_identifier(loan_reference)}/readiness")
+
+    def list_webhook_endpoints(self) -> list[dict]:
+        return self._request("GET", "/developer/webhook-endpoints")
+
+    def register_webhook(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", "/developer/webhook-endpoints", json=payload)
+
+    def replay_webhook(self, delivery_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/developer/webhook-deliveries/{_identifier(delivery_id)}/replay")
 
 
-# Compatibility alias for earlier generated examples.
+# Existing generated examples keep working; iPay is the public brand.
+IPayClient = IthutePayBridgeClient
 PayBridgeClient = IthutePayBridgeClient
