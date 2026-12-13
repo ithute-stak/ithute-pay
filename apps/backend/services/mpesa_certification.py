@@ -84,6 +84,14 @@ def _history(db, row):
     return db.scalars(select(Review).where(Review.evidence_id == row.id).order_by(Review.revision)).all()
 
 
+def _utc_iso(value):
+    # SQLite drops timezone information when reloading an aware datetime.
+    # Normalize both newly flushed and persisted values to the same UTC form.
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).isoformat()
+
+
 def _payload(row, history, binding, today, *, show_actors=False):
     expired = row.expires_on is not None and row.expires_on < today
     stale = binding is None or row.profile_binding != binding
@@ -92,11 +100,11 @@ def _payload(row, history, binding, today, *, show_actors=False):
         "issuer": "Vodacom (reported, not independently verified)", "permitted_scope": "selected_application_product_only",
         "provider_reference": row.provider_reference, "restrictions_reference": row.restrictions_reference,
         "issued_on": row.issued_on.isoformat(), "expires_on": row.expires_on.isoformat() if row.expires_on else None,
-        "submitted_at": row.submitted_at.isoformat(), "revision": len(history), "status": current,
+        "submitted_at": _utc_iso(row.submitted_at), "revision": len(history), "status": current,
         "expired": expired, "profile_changed": stale,
         "current_local_review": current == "accepted_for_local_review" and not expired and not stale,
         "history": [{"revision": e.revision, "decision": e.decision, "reason": e.reason,
-            "reviewed_at": e.reviewed_at.isoformat(), **({"reviewed_by": e.reviewed_by} if show_actors else {})} for e in history],
+            "reviewed_at": _utc_iso(e.reviewed_at), **({"reviewed_by": e.reviewed_by} if show_actors else {})} for e in history],
         **({"submitted_by": row.submitted_by} if show_actors else {}),
         "provider_authorized": False, "execution_authorized": False, "dispatch_enabled": False}
 
