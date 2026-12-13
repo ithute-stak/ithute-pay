@@ -50,6 +50,29 @@ class LendingSDKTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sdk.verify_lending_company(**identity)
 
+    def test_mpesa_lending_preflight_and_plan_recovery_use_read_only_routes(self):
+        with patch("paybridge.client.httpx.request") as request:
+            request.return_value = httpx.Response(200, json={"execution_authorized": False})
+            sdk = IPayClient("ipb_test_company")
+            payload = {"reference": "loan-operation-001", "confirm_synthetic_only": True}
+            for call, route in (
+                (sdk.preview_lending_mpesa_disbursement, "disbursement-preview"),
+                (sdk.preview_lending_mpesa_checkout, "checkout-preview"),
+            ):
+                self.assertFalse(call(payload)["execution_authorized"])
+                args, options = request.call_args
+                self.assertTrue(args[1].endswith("/payments/lending/mpesa/" + route))
+                self.assertEqual(args[0], "POST")
+                self.assertEqual(json.loads(options["content"]), payload)
+                self.assertNotIn("Idempotency-Key", options["headers"])
+            sdk.recover_lending_mpesa_plan("loan-operation-001")
+            self.assertEqual(request.call_args.kwargs["params"], {"reference":"loan-operation-001"})
+            self.assertEqual(request.call_args.args[0], "GET")
+            sdk.get_lending_mpesa_plan("fixture-id")
+            self.assertTrue(request.call_args.args[1].endswith("/disbursement-plans/fixture-id"))
+            with self.assertRaises(ValueError):
+                sdk.get_lending_mpesa_plan("../foreign")
+
     def test_payment_and_planner_requests_and_no_automatic_retry(self):
         with patch("paybridge.client.httpx.request") as request:
             request.return_value = httpx.Response(200, json={"status": "unknown"})

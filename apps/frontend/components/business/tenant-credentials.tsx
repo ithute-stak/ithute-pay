@@ -133,6 +133,7 @@ export default function TenantCredentials({ merchantId, role, applications }: Pr
               <option value="events:read">Events: read</option>
               <option value="webhooks:read">Webhooks: read</option>
               <option value="payments:capabilities:read">Lending company identity (discovery)</option>
+              <option value="payments:lending:mpesa:test">M-PESA lending payment preflights (test)</option>
               <option value="payments:recovery:read">Payment recovery (read-only)</option>
               <option value="payments:collections:test">Collections &amp; mandates (test)</option>
               <option value="payments:customers:test">Customers (test)</option>

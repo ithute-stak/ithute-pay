@@ -205,3 +205,71 @@ synthetic events and unverified callbacks as nonfinancial evidence.
 M-PESA scheduling remains a read-only rehearsal and iVeri dispatch remains
 locked. This work does not authorize automatic debits, speculative retries
 or changes to LoanHub.
+
+## Direct M-PESA lending payment preflights (Phase 3A)
+
+Use a separate **expiring test key** with the exclusive
+`payments:lending:mpesa:test` scope on the reviewed company binding. The
+following endpoints cannot be used with an unbound application, wildcard,
+live key or another scope. All inputs use minor units (100 = M1.00) and opaque
+UUIDs, not phone numbers, merchant credentials or caller-supplied shortcodes.
+
+| Method and endpoint (relative to /api/v1) | Purpose |
+| --- | --- |
+| POST /payments/lending/mpesa/disbursement-preview | Company-funded new loan or cash top-up payout preflight |
+| POST /payments/lending/mpesa/checkout-preview | Full installment, partial repayment or lender-quoted early settlement preflight |
+| GET /payments/lending/mpesa/disbursement-plans?reference=... | Recover an existing local administrator-created disbursement plan |
+| GET /payments/lending/mpesa/disbursement-plans/{plan_id} | Inspect that company's exact test plan |
+
+Disbursement example (synthetic):
+
+```json
+{
+  "customer_id": "550e8400-e29b-41d4-a716-446655440001",
+  "loan_reference": "550e8400-e29b-41d4-a716-446655440002",
+  "reference": "loan-operation-001",
+  "purpose": "new_loan",
+  "amount_minor": 50000,
+  "currency": "LSL",
+  "confirm_synthetic_only": true
+}
+```
+
+For a top-up use `purpose: "top_up_cash"` and **only** the cash amount
+LoanHub has approved for the borrower, not the replacement loan principal
+or outstanding balance being refinanced. iPay does not calculate loan approval,
+replacement principal or lender fees. The company funds the full borrower
+amount, and any company-specific approved commission is a separate estimate.
+
+For a checkout use the same fields and `purpose` of `installment`,
+`partial_repayment` or `early_settlement`. Provide
+`expected_snapshot_version` and `expected_snapshot_fingerprint` from the
+current business-date lender snapshot. The snapshot must belong to the same
+active customer and authenticated test application. Full installment requires
+the exact remaining installment, partial repayment must be smaller, and no
+payment can exceed the synthetic outstanding amount. For early settlement,
+also submit `settlement_quote_reference` (opaque UUID) and
+`settlement_quote_amount_minor` matching the requested amount exactly.
+The lender owns the quote: the API does not verify its interest computation,
+consent, or actual balance. A lender quote greater than the synthetic
+outstanding requires further reconciliation, not an override.
+
+Both preflights require the company's exact M-PESA sandbox application profile,
+verified independent own-shortcode accounts, approved commercial terms and
+explicit collection/payout capability. No fallback to another company,
+production or the master wallet. Provider costs are unknown; company-approved
+commission is an estimate, not a ledger entry. Duplicate reference checks inspect
+existing test payment records across the company's applications/providers and
+existing loan holds. An existing reference is blocked even if locally marked
+failed; investigate it. Checks are read-only observations, not an atomic
+reservation, authority to retry or a guarantee against all loan-level duplicates.
+
+No public checkout URL, payout, transfer, provider request, settlement receipt,
+fund reservation or financial posting is created. A prepared preflight is not
+an approved disbursement. The existing independent administrator plan workflow
+remains authoritative for its **non-executing** local plan; a developer can
+recover its status without seeing internal reviewer identities or profile
+credentials. A missing record is unresolved, never authority to retry. Durable
+developer-submitted requests and actual hosted payment execution are separate
+future stages. These preflights require revision 0073 from Phase 2 but introduce
+no additional database migration.

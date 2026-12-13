@@ -79,6 +79,21 @@ export class IthutePayBridgeClient {
       { resource_type: resourceType, idempotency_key: idempotencyKey });
   }
 
+  /** Synthetic M-PESA payout planning; no dispatch or reservation. */
+  previewLendingMpesaDisbursement<T = GatewayPayload>(payload: GatewayPayload) {
+    return this.request<T>("POST", "/payments/lending/mpesa/disbursement-preview", payload);
+  }
+  /** Synthetic borrower repayment planning; no checkout URL or charge. */
+  previewLendingMpesaCheckout<T = GatewayPayload>(payload: GatewayPayload) {
+    return this.request<T>("POST", "/payments/lending/mpesa/checkout-preview", payload);
+  }
+  recoverLendingMpesaPlan<T = GatewayPayload>(reference: string) {
+    return this.request<T>("GET", "/payments/lending/mpesa/disbursement-plans", undefined, undefined, { reference });
+  }
+  getLendingMpesaPlan<T = GatewayPayload>(planId: string) {
+    return this.request<T>("GET", "/payments/lending/mpesa/disbursement-plans/" + identifier(planId));
+  }
+
   collectionSchedule<T = GatewayPayload>(horizonDays = 7, limit = 50, after?: string) {
     return this.request<T>("GET", "/payments/collections/mpesa-collection-schedule", undefined, undefined,
       { horizon_days: horizonDays, limit, ...(after ? { after: identifier(after) } : {}) });

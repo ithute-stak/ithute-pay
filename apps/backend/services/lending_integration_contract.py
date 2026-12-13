@@ -1,5 +1,5 @@
 """Developer-facing lending workflow inventory (descriptive, not a grant)."""
-from core.developer_scopes import RECOVERY_PATH, RECOVERY_SCOPE
+from core.developer_scopes import LENDING_MPESA_SCOPE, RECOVERY_PATH, RECOVERY_SCOPE
 
 COLLECTION_SCOPE = "payments:collections:test"
 CUSTOMER_SCOPE = "payments:customers:test"
@@ -59,6 +59,10 @@ def lending_integration_contract():
             existing("transaction_refresh", "POST", "/transactions/{transaction_id}/refresh-status"),
             existing("reversal", "POST", "/transactions/{transaction_id}/reversals", idempotency=True),
             existing("company_funding_reconciliation", "GET", "/funding-accounts/reconciliation"),
+            test("mpesa_lending_disbursement_preview", "POST", "/payments/lending/mpesa/disbursement-preview", LENDING_MPESA_SCOPE),
+            test("mpesa_lending_checkout_preview", "POST", "/payments/lending/mpesa/checkout-preview", LENDING_MPESA_SCOPE),
+            test("mpesa_lending_plan_recover", "GET", "/payments/lending/mpesa/disbursement-plans", LENDING_MPESA_SCOPE),
+            test("mpesa_lending_plan_status", "GET", "/payments/lending/mpesa/disbursement-plans/{plan_id}", LENDING_MPESA_SCOPE),
             test("customer_register", "POST", "/customers", CUSTOMER_SCOPE, idempotency=True),
             test("collection_draft", "POST", "/payments/collections", idempotency=True),
             test("repayment_preview", "POST", "/payments/collections/loan-repayment-preview"),

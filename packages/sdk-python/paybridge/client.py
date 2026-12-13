@@ -83,6 +83,21 @@ class IthutePayBridgeClient:
         return self._request("POST", "/developer/payment-recovery",
                              json={"resource_type": resource_type, "idempotency_key": idempotency_key})
 
+    def preview_lending_mpesa_disbursement(self, payload: dict[str, Any]) -> dict:
+        """Synthetic company-funded payout planning; no dispatch or reservation."""
+        return self._request("POST", "/payments/lending/mpesa/disbursement-preview", json=payload)
+
+    def preview_lending_mpesa_checkout(self, payload: dict[str, Any]) -> dict:
+        """Synthetic borrower repayment planning; no checkout URL or charge."""
+        return self._request("POST", "/payments/lending/mpesa/checkout-preview", json=payload)
+
+    def recover_lending_mpesa_plan(self, reference: str) -> dict:
+        """Recover only the company's existing administrator-created local plan."""
+        return self._request("GET", "/payments/lending/mpesa/disbursement-plans", params={"reference": reference})
+
+    def get_lending_mpesa_plan(self, plan_id: str) -> dict:
+        return self._request("GET", "/payments/lending/mpesa/disbursement-plans/" + _identifier(plan_id))
+
     def collection_schedule(self, *, horizon_days: int = 7, limit: int = 50,
                             after: str | None = None) -> dict:
         params = {"horizon_days": horizon_days, "limit": limit}
