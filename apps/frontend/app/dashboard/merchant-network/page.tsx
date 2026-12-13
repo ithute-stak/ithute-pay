@@ -64,6 +64,87 @@ function reportDates(period: string) {
   return { start_date: accountingDate(start), end_date: accountingDate(today) };
 }
 
+type Review = {
+  application_status: string; test_api_enabled: boolean;
+  binding: {id: string; platform: string; external_company_id: string; status: string} | null;
+};
+
+function LendingCompanyReview({tenants, applications, merchantName}: {
+  tenants: Tenant[];
+  applications: {id: string; merchant_id: string; name: string; environment: string; status: string}[];
+  merchantName: (id: string) => string;
+}) {
+  const [merchant, setMerchant] = useState("");
+  const [application, setApplication] = useState("");
+  const [platform, setPlatform] = useState("loanhub");
+  const [external, setExternal] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [review, setReview] = useState<Review | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const eligible = tenants.filter(t => t.status === "approved" && t.kyc_status === "verified" && t.custody_mode === "own_shortcode");
+  const apps = applications.filter(a => a.merchant_id === merchant && a.environment === "test");
+  const path = merchant && application ? `/admin/lending/merchants/${encodeURIComponent(merchant)}/applications/${encodeURIComponent(application)}` : "";
+  useEffect(() => {
+    setReview(null); setError(""); setConfirmed(false);
+    if (!path) return;
+    let cancelled = false;
+    void networkRequest<Review>(path + "/binding")
+      .then(value => {if (!cancelled) setReview(value);})
+      .catch(err => {if (!cancelled) setError(err.message);});
+    return () => {cancelled = true;};
+  }, [path]);
+  async function act(activate: boolean) {
+    if (!path || !review || !confirmed || busy || !eligible.some(t => t.tenant_merchant_id === merchant)) return;
+    setBusy(true); setError("");
+    try {
+      const payload = activate
+        ? {binding_id: review.binding?.id, confirm_test_only: true}
+        : {platform, external_company_id: external.trim(), confirm_test_only: true};
+      setReview(await networkRequest<Review>(path + (activate ? "/activate-test" : "/binding"), {
+        method: "POST", body: JSON.stringify(payload),
+      }));
+      setConfirmed(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Review failed");
+    } finally {setBusy(false);}
+  }
+  return <Card><CardHeader><CardTitle>Lending company API onboarding</CardTitle></CardHeader>
+    <CardContent className="space-y-3">
+      <p className="text-sm text-muted-foreground">Assign an immutable external company ID to an approved merchant's specific test application. Ask the business owner to stage a dedicated discovery credential before activating. No live funds can move.</p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="text-sm font-semibold">Approved company
+          <select disabled={busy} className="mt-1 h-11 w-full rounded-xl border border-border bg-background px-3" value={merchant} onChange={e => {setReview(null); setConfirmed(false); setApplication(""); setMerchant(e.target.value); setExternal("");}}>
+            <option value="">Select company</option>{eligible.map(t => <option key={t.id} value={t.tenant_merchant_id}>{merchantName(t.tenant_merchant_id)}</option>)}
+          </select>
+        </label>
+        <label className="text-sm font-semibold">Test application
+          <select disabled={busy || !merchant} className="mt-1 h-11 w-full rounded-xl border border-border bg-background px-3" value={application} onChange={e => {setReview(null); setConfirmed(false); setApplication(e.target.value);}}>
+            <option value="">Select test application</option>{apps.map(a => <option key={a.id} value={a.id}>{a.name} · {a.status}</option>)}
+          </select>
+        </label>
+      </div>
+      {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
+      {review && <div className="space-y-3 rounded-xl border border-border p-3">
+        {review.binding ? <div className="text-sm">
+          <p className="font-semibold">Company binding · {review.binding.status}</p>
+          <p className="break-all">{review.binding.platform} · {review.binding.external_company_id}</p>
+          <p>{review.test_api_enabled ? "Reviewed test API enabled. Execution disabled." : "Test access not enabled."}</p>
+        </div> : <div className="grid gap-3 sm:grid-cols-2">
+          <label className="text-sm font-semibold">Lending platform identifier<Input disabled={busy} value={platform} onChange={e => {setPlatform(e.target.value); setConfirmed(false);}} /></label>
+          <label className="text-sm font-semibold">External company UUID<Input disabled={busy} value={external} placeholder="Company UUID from lending system" onChange={e => {setExternal(e.target.value); setConfirmed(false);}} /></label>
+        </div>}
+        {!review.test_api_enabled && review.application_status === "inactive" && <>
+          <label className="flex items-start gap-2 text-sm"><input type="checkbox" disabled={busy} checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>I verified this exact company identity and authorize test-only access.</label>
+          {review.binding
+            ? <Button disabled={busy || !confirmed} onClick={() => void act(true)}>Review and activate test API</Button>
+            : <Button disabled={busy || !confirmed || !/^[a-z][a-z0-9_-]{2,39}$/.test(platform) || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(external.trim())} onClick={() => void act(false)}>Bind company to test application</Button>}
+        </>}
+      </div>}
+    </CardContent>
+  </Card>;
+}
+
 export default function MerchantNetworkPage() {
   const { data: user } = useMeQuery();
   const { data: merchants = [] } = useAdminMerchantsQuery();
@@ -257,6 +338,8 @@ export default function MerchantNetworkPage() {
       <Input placeholder="Verified evidence reference (minimum 8 characters)" value={evidence} onChange={(e) => setEvidence(e.target.value)}/>
       <p className="text-xs text-muted-foreground"><ShieldCheck className="mr-1 inline h-3.5 w-3.5"/>Approval requires a different administrator and verified external evidence. Master-shortcode custody cannot be approved here.</p>
     </CardContent></Card>
+
+    <LendingCompanyReview tenants={tenants} applications={applications} merchantName={merchantName} />
 
     <div className="grid gap-4 lg:grid-cols-2">
       <Card><CardHeader><CardTitle>Shortcode ownership requests</CardTitle></CardHeader><CardContent className="space-y-3">

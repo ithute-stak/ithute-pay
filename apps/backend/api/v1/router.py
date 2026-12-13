@@ -30,6 +30,9 @@ api_router.include_router(tenant_management.admin_router)
 api_router.include_router(tenant_portal.router)
 api_router.include_router(tenant_portal.admin_router)
 api_router.include_router(tenant_credentials.router)
+
+from routers.lending_onboarding import router as lending_onboarding_router
+api_router.include_router(lending_onboarding_router)
 api_router.include_router(tenant_reporting.router)
 api_router.include_router(tenant_reconciliation.router)
 api_router.include_router(tenant_reconciliation_cases.router)

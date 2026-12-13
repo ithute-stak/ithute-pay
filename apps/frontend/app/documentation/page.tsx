@@ -483,7 +483,8 @@ export default function PublicDocumentationPage() {
             <Card>
               <CardHeader><CardTitle>Discover lending workflows</CardTitle></CardHeader>
               <CardContent className="space-y-3">
-                <Endpoint method="GET" path="/api/v1/payments/capabilities" description="Dedicated payments:capabilities:read test key. The lending_integration contract lists routes, scopes and current tenant availability." />
+                <Endpoint method="GET" path="/api/v1/payments/capabilities" description="Dedicated payments:capabilities:read test key. The lending_integration contract lists routes, scopes and current tenant availability. The lending_company object identifies the reviewed external company binding." />
+                <p className="text-sm leading-6 text-muted-foreground">In Merchant network, a platform administrator binds the exact company UUID to an inactive test application. The owner stages a dedicated discovery key; the administrator activates restricted test access. Compare the returned identity with trusted server-side company configuration before accepting results. Use separate expiring keys for each workflow.</p>
                 <p className="text-sm leading-6 text-muted-foreground">Plan installments, partial repayments, mandates, 50-loan batches and upcoming collections up to 31 days. Synthetic disbursement and reconciliation workflows are separate. Tenant live dispatch is locked.</p>
                 <p className="text-sm leading-6 text-muted-foreground">The lender owns loan approval, balances, interest, settlement quotes and repayment allocation. iPay owns payment records and provider routing.</p>
               </CardContent>

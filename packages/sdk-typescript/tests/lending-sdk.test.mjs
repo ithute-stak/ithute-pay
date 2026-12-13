@@ -58,3 +58,25 @@ test("schedule pagination, original idempotency header and no retry", async () =
     globalThis.fetch = previous;
   }
 });
+
+test("reviewed discovery identity refuses other company and live or pending mappings", async () => {
+  const expected = {platform: "loanhub", externalCompanyId: "company-a", merchantId: "merchant-a", applicationId: "app-a"};
+  const binding = {platform: "loanhub", external_company_id: "company-a", merchant_id: "merchant-a",
+    application_id: "app-a", environment: "test", status: "active", execution_authorized: false, live_enabled: false};
+  const previous = globalThis.fetch;
+  let response = {...binding, application_environment: "test", lending_company: binding};
+  globalThis.fetch = async () => new Response(JSON.stringify(response), {status: 200});
+  try {
+    const sdk = new IPayClient({apiKey: "ipb_test_company"});
+    assert.deepEqual(await sdk.verifyLendingCompany(expected), binding);
+    for (const wrong of [{external_company_id: "company-b"}, {merchant_id: "merchant-b"},
+      {application_id: "app-b"}, {live_enabled: true}, {status: "pending"}]) {
+      response = {...response, lending_company: {...binding, ...wrong}};
+      await assert.rejects(sdk.verifyLendingCompany(expected), /identity mismatch/);
+    }
+    response.lending_company = null;
+    await assert.rejects(sdk.verifyLendingCompany(expected), /identity mismatch/);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});

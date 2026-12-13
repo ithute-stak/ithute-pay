@@ -1,45 +1,32 @@
 """Tenant POS credential management, deliberately limited to inert test credentials.
 
-All newly enrolled tenant applications remain inactive. No route here activates
-an application or authorizes live payment processing. Secrets are returned
+New tenant applications remain inactive until a separately reviewed lending
+test binding is activated. No route here activates an application or authorizes
+live processing. Secrets are returned
 once via authenticated POST and never logged or stored in plaintext.
 """
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.access_control import get_current_active_user
-from core.developer_scopes import RECOVERY_SCOPE
+from core.developer_scopes import SAFE_TEST_SCOPES, safe_test_scopes
 from core.security import generate_secret, sha256_text
 from database.models import ApiKey, Application, TenantUserMembership, User
 from database.session import get_db
 from routers.tenant_portal import _allowed_tenant
 from services.audit import write_audit
+from services.lending_company import active_credential_management, utc
 
 router = APIRouter(prefix="/tenant-portal", tags=["Tenant POS Credentials"])
 
-# Do not issue payment/transfer/payout scopes before payment routing enforces
-# tenant KYC, shortcode activation and signed commercial agreement gates.
-_READ_SCOPES = frozenset({"events:read", "webhooks:read"})
-_EXCLUSIVE_SCOPES = frozenset({
-    "payments:capabilities:read", "payments:collections:test", "payments:customers:test",
-    "payments:batches:test", "payments:refunds:test", "payments:requests:test",
-    "payments:pos:test", "payments:settlements:test", "payments:disbursements:test",
-    "payments:disbursements:submit:test", RECOVERY_SCOPE,
-})
-SAFE_TEST_SCOPES = _READ_SCOPES | _EXCLUSIVE_SCOPES
-
-
-def _safe_scopes(scopes):
-    return bool(scopes) and (
-        scopes.issubset(_READ_SCOPES)
-        or (len(scopes) == 1 and scopes.issubset(_EXCLUSIVE_SCOPES))
-    )
+# Compatibility alias for existing credential and contract tests.
+_safe_scopes = safe_test_scopes
 
 
 class TestCredentialCreate(BaseModel):
@@ -72,9 +59,9 @@ def _key_info(row: ApiKey) -> dict:
         "id": row.id, "name": row.name, "prefix": row.prefix,
         "last4": row.last4, "scopes": row.scopes or [],
         "revoked": row.revoked_at is not None,
-        "expires_at": row.expires_at.isoformat() if row.expires_at else None,
-        "created_at": row.created_at.isoformat() if row.created_at else None,
-        "last_used_at": row.last_used_at.isoformat() if row.last_used_at else None,
+        "expires_at": utc(row.expires_at).isoformat() if row.expires_at else None,
+        "created_at": utc(row.created_at).isoformat() if row.created_at else None,
+        "last_used_at": utc(row.last_used_at).isoformat() if row.last_used_at else None,
     }
 
 
@@ -92,12 +79,15 @@ def list_credentials(merchant_id: str, application_id: str,
 @router.post("/merchants/{merchant_id}/applications/{application_id}/test-credentials",
              status_code=201)
 def issue_inactive_test_credential(merchant_id: str, application_id: str,
-                                   payload: TestCredentialCreate,
+                                   payload: TestCredentialCreate, response: Response,
                                    db: Session = Depends(get_db),
                                    user: User = Depends(get_current_active_user)):
     app = _authorized_application(db, user, merchant_id, application_id)
-    if app.environment != "test" or app.status != "inactive":
-        raise HTTPException(status_code=409, detail="Only inactive test applications are eligible")
+    usable = active_credential_management(db, app) if app.status == "active" else False
+    if app.environment != "test" or (app.status != "inactive" and not usable):
+        raise HTTPException(status_code=409, detail="Only staged or reviewed lending test applications are eligible")
+    if not payload.name.strip():
+        raise HTTPException(status_code=422, detail="Credential label required")
     scopes = set(payload.scopes)
     if len(scopes) != len(payload.scopes) or not _safe_scopes(scopes):
         raise HTTPException(status_code=422, detail="Only approved nonfinancial test scopes are permitted")
@@ -117,9 +107,10 @@ def issue_inactive_test_credential(merchant_id: str, application_id: str,
         metadata={"scopes": sorted(scopes), "application_id": application_id},
     )
     db.commit()
-    return {**_key_info(row), "secret": secret,
-            "usable": False,
-            "warning": "Store securely now. This key is inert while the application is inactive."}
+    response.headers["Cache-Control"] = "no-store"
+    return {**_key_info(row), "secret": secret, "usable": usable,
+            "warning": ("Store securely now. Restricted local test API access only." if usable
+                        else "Store securely now. This key is inert while the application is inactive.")}
 
 
 @router.post("/merchants/{merchant_id}/applications/{application_id}/credentials/{key_id}/revoke")
@@ -148,13 +139,14 @@ def revoke_credential(merchant_id: str, application_id: str, key_id: str,
 @router.post("/merchants/{merchant_id}/applications/{application_id}/credentials/{key_id}/rotate",
              status_code=201)
 def rotate_inactive_test_credential(merchant_id: str, application_id: str,
-                                    key_id: str,
+                                    key_id: str, response: Response,
                                     db: Session = Depends(get_db),
                                     user: User = Depends(get_current_active_user)):
-    """Replace an inert test credential atomically, revoking its predecessor."""
+    """Replace a staged or reviewed test credential atomically."""
     app = _authorized_application(db, user, merchant_id, application_id)
-    if app.environment != "test" or app.status != "inactive":
-        raise HTTPException(status_code=409, detail="Only inactive test applications can rotate credentials")
+    usable = active_credential_management(db, app) if app.status == "active" else False
+    if app.environment != "test" or (app.status != "inactive" and not usable):
+        raise HTTPException(status_code=409, detail="Only staged or reviewed lending test credentials can rotate")
     old = db.scalar(select(ApiKey).where(
         ApiKey.id == key_id, ApiKey.application_id == app.id,
     ).with_for_update())
@@ -168,7 +160,9 @@ def rotate_inactive_test_credential(merchant_id: str, application_id: str,
         if expiry <= now:
             raise HTTPException(status_code=409, detail="Credential has expired")
     scopes = set(old.scopes or [])
-    if not scopes or "*" in scopes or not _safe_scopes(scopes):
+    if (not old.prefix.startswith("ipb_test_") or not scopes or "*" in scopes
+            or not _safe_scopes(scopes) or len(old.scopes or []) != len(scopes)
+            or (usable and old.expires_at is None)):
         raise HTTPException(status_code=409, detail="Credential scopes are not eligible for rotation")
     secret = generate_secret("ipb_test_", 32)
     replacement = ApiKey(
@@ -187,6 +181,8 @@ def rotate_inactive_test_credential(merchant_id: str, application_id: str,
     )
     db.commit()
     db.refresh(replacement)
-    return {**_key_info(replacement), "secret": secret, "usable": False,
+    response.headers["Cache-Control"] = "no-store"
+    return {**_key_info(replacement), "secret": secret, "usable": usable,
             "replaced_key_id": old.id,
-            "warning": "The previous key was revoked. Store this inactive test key securely."}
+            "warning": ("The previous key was revoked. Store this restricted test key securely." if usable
+                        else "The previous key was revoked. Store this inactive test key securely.")}

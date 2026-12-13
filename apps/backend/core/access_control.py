@@ -13,13 +13,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.security import get_current_user
-from core.developer_scopes import RECOVERY_PATH, RECOVERY_SCOPE
+from core.developer_scopes import RECOVERY_PATH, RECOVERY_SCOPE, safe_test_scopes
 from database.config.config import settings
 from database.models.merchant import ApiKey, Application, Merchant
 from database.models.tenancy import TenantMerchantContract
 from database.models.user import User
 from database.session import get_db
 from services.security_service import sha256_text
+from services.lending_company import find_binding, binding_active
 from utils.convex import current_application_id, current_merchant_id
 
 merchant_bearer = HTTPBearer(auto_error=False)
@@ -253,6 +254,14 @@ async def get_merchant_context(
     tenant = db.scalar(select(TenantMerchantContract).where(
         TenantMerchantContract.tenant_merchant_id == merchant.id,
     ))
+    binding = find_binding(db, application.id)
+    if binding is not None:
+        # A bound test application must never fall through to legacy merchant
+        # behavior even if the original tenant contract or owner changes.
+        if (not binding_active(db, binding, application, tenant)
+                or not token.startswith("ipb_test_") or key.expires_at is None
+                or not safe_test_scopes(scopes) or len(key.scopes or []) != len(scopes)):
+            raise HTTPException(status_code=403, detail="Reviewed lending test application required")
     if tenant is not None:
         route = (request.method.upper(), request.url.path)
         scopes = set(key.scopes or [])
