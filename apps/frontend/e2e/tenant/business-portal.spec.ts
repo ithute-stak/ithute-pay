@@ -76,7 +76,12 @@ test("iPay branding uses the new wordmark and payment icon", async ({ page }) =>
   await expect.poll(() => wordmark.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)).toBe(true);
   const icon = await page.request.get("/brand/ipay-icon.svg");
   expect(icon.ok()).toBeTruthy();
-  expect(await icon.text()).toContain('aria-label="iPay"');
+  const iconSource = await icon.text();
+  expect(iconSource).toContain('aria-label="iPay"');
+  expect(iconSource).toContain("money transfers");
+  const horizontal = await page.request.get("/brand/ipay-wordmark.svg");
+  expect(horizontal.ok()).toBeTruthy();
+  expect(await horizontal.text()).toContain("Payments · Transfers · Collections");
   await expect(page.locator("body")).not.toContainText(/\bIthutePay\b|\bIthute Pay\b|Pay Bridge/i);
   await mockPortal(page);
   await page.goto("/business");
