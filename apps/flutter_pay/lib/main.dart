@@ -13,7 +13,7 @@ class IthutePayApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'IthutePay',
+      title: 'iPay',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
@@ -63,7 +63,7 @@ class _PayHomePageState extends State<PayHomePage> {
           children: [
             Image.asset('assets/ithutepay-icon.png', width: 32, height: 32, excludeFromSemantics: true),
             const SizedBox(width: 10),
-            const Text('IthutePay', style: TextStyle(fontWeight: FontWeight.w800)),
+            const Text('iPay', style: TextStyle(fontWeight: FontWeight.w800)),
           ],
         ),
         actions: [
@@ -131,7 +131,7 @@ class _HomeContent extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Welcome to IthutePay',
+        const Text('Welcome to iPay',
             style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: _navy)),
         const SizedBox(height: 6),
         const Text('Simple, secure payments for Lesotho.',

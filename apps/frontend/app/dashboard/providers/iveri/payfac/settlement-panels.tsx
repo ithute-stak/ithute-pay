@@ -46,7 +46,7 @@ export function CommissionDestinationPanel({master,applications,disabled=false,o
   const application=applications.some(a=>a.id===selected)?selected:"";
   return <section aria-label="Master commission destination" className={section}>
     <div><h2 className="font-bold">Master commission destination</h2>
-      <p className="text-sm text-muted-foreground">One synthetic IthutePay commission reference for the master collection application. Independent review is not bank verification.</p></div>
+      <p className="text-sm text-muted-foreground">One synthetic iPay commission reference for the master collection application. Independent review is not bank verification.</p></div>
     <label className="block text-sm font-semibold">Master collection application<select className={field} disabled={!master||disabled} value={application} onChange={e=>setSelected(e.target.value)}>
       <option value="">Choose master test application</option>{applications.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
     </select></label>
@@ -133,7 +133,7 @@ function validEvidence(v:unknown,p:CompanyProfile,i:string):v is Evidence {
 const reportFields=[["report_reference","Synthetic report reference"],["company_reference","Reported company reference"],
   ["commission_reference","Reported commission reference"],["gross_minor","Reported gross (minor units)"],
   ["provider_cost_minor","Reported provider cost (minor units)"],["company_bank_minor","Reported company credit (minor units)"],
-  ["platform_bank_minor","Reported IthutePay credit (minor units)"]] as const;
+  ["platform_bank_minor","Reported iPay credit (minor units)"]] as const;
 type ReportForm=Record<typeof reportFields[number][0],string>;
 const emptyReport:ReportForm={report_reference:"",company_reference:"",commission_reference:"",gross_minor:"",provider_cost_minor:"",company_bank_minor:"",platform_bank_minor:""};
 
@@ -209,7 +209,7 @@ export function CompanySettlementPanel({merchant,profile,disabled=false}:{mercha
           <div key={label} className="rounded-xl border border-border p-3 space-y-1 text-sm">
             <h4 className="font-semibold">{label}</h4>
             {([["Company bank credit",allocation.company_bank_minor],["Provider cost",allocation.provider_cost_minor],
-              ["IthutePay bank credit",allocation.platform_bank_minor],["Separate commission",allocation.illustrative_separate_commission_minor],
+              ["iPay bank credit",allocation.platform_bank_minor],["Separate commission",allocation.illustrative_separate_commission_minor],
               ["Company net after commission",allocation.company_net_after_commission_minor]] as const).map(([name,value])=>
                 <div key={name} className="flex justify-between gap-2"><span>{name}</span><span className="font-semibold tabular-nums">{money(value)}</span></div>)}
           </div>)}
@@ -229,7 +229,7 @@ export function CompanySettlementPanel({merchant,profile,disabled=false}:{mercha
     {evidence&&<div className="rounded-xl border border-border p-4 space-y-2">
       <h3 className="font-semibold">Historical synthetic split match</h3>
       <p className="text-sm break-all">Report reference: {evidence.report_reference}</p>
-      <p className="text-sm">Company {money(evidence.company_bank_minor)} · IthutePay {money(evidence.platform_bank_minor)} · provider {money(evidence.provider_cost_minor)}</p>
+      <p className="text-sm">Company {money(evidence.company_bank_minor)} · iPay {money(evidence.platform_bank_minor)} · provider {money(evidence.provider_cost_minor)}</p>
       <p className="text-sm font-semibold">Bank settlement unverified · invoice and posting disabled</p>
     </div>}
     {message&&<p role="status" className="text-sm">{message}</p>}

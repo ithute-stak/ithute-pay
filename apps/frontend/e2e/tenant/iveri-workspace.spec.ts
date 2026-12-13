@@ -905,7 +905,7 @@ test("PayFac settlement tab uses scoped synthetic commission and report APIs", a
   await expect(panel.getByText("Model A · separate commission (default)")).toBeVisible();
   await expect(panel.getByText("Candidate direct split · not approved")).toBeVisible();
   for(const [label,value] of [["Synthetic report reference",reportId],["Reported company reference",companyRef],["Reported commission reference",commissionRef],
-      ["Reported gross (minor units)","1000"],["Reported provider cost (minor units)","30"],["Reported company credit (minor units)","960"],["Reported IthutePay credit (minor units)","10"]]){
+      ["Reported gross (minor units)","1000"],["Reported provider cost (minor units)","30"],["Reported company credit (minor units)","960"],["Reported iPay credit (minor units)","10"]]){
     await panel.getByLabel(label,{exact:true}).fill(value);
   }
   const match=panel.getByRole("button",{name:"Match synthetic split report"});

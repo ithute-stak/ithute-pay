@@ -3,9 +3,9 @@ import "./globals.css";
 import { StoreProvider } from "@/components/providers/store-provider";
 
 export const metadata: Metadata = {
-  title: "IthutePay",
+  title: "iPay",
   description: "Centralized payment infrastructure for Ithute and external projects by Ithute Solutions",
-  icons: { icon: "/brand/ithute-pay-bridge-icon.svg" },
+  icons: { icon: "/brand/ipay-icon.svg" },
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

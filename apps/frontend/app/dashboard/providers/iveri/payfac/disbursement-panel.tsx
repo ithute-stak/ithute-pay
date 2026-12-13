@@ -200,7 +200,7 @@ export function CompanyDisbursementPanel({merchant,profile,disabled=false}:{merc
       {loan&&<div className="rounded-xl border border-border p-4 space-y-3">
         <h3 className="font-semibold">Loan instruction · {loan.state}</h3>
         <dl className="grid gap-3 text-sm md:grid-cols-2">
-          {[["Borrower principal",loan.borrower_credit_minor],["IthutePay commission",loan.commission_minor],["Estimated provider cost",loan.provider_cost_minor],["Total lender debit",loan.lender_debit_minor]].map(([label,value])=><div key={label}><dt className="text-muted-foreground">{label}</dt><dd className="font-bold">{money(Number(value))}</dd></div>)}
+          {[["Borrower principal",loan.borrower_credit_minor],["iPay commission",loan.commission_minor],["Estimated provider cost",loan.provider_cost_minor],["Total lender debit",loan.lender_debit_minor]].map(([label,value])=><div key={label}><dt className="text-muted-foreground">{label}</dt><dd className="font-bold">{money(Number(value))}</dd></div>)}
         </dl>
         <p className="text-sm">No actual funds reserved, transferred or posted.</p>
         <div className="flex flex-wrap gap-2">

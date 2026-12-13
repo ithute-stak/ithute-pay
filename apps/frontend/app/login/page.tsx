@@ -12,13 +12,13 @@ import { apiError } from "@/lib/api";
 
 const CENTRAL_ERRORS: Record<string, string> = {
   central_state_invalid: "The central sign-in session expired or could not be verified. Please try again.",
-  central_auth_disabled: "Central !thute sign-in is not enabled for this IthutePay environment yet.",
+  central_auth_disabled: "Central !thute sign-in is not enabled for this iPay environment yet.",
   central_auth_unavailable: "!thute Auth is temporarily unavailable. You can use the migration sign-in while it is enabled.",
   central_token_invalid: "The central sign-in response could not be verified.",
-  central_account_not_linked: "This !thute account is not linked to an IthutePay user yet. Sign in with the migration account, then link !thute Auth from Platform settings.",
-  central_account_already_linked: "That !thute account is already linked to another IthutePay user.",
-  local_account_already_linked: "This IthutePay user is already linked to a different !thute account.",
-  local_session_required_for_link: "Your IthutePay migration session expired before the account could be linked.",
+  central_account_not_linked: "This !thute account is not linked to an iPay user yet. Sign in with the migration account, then link !thute Auth from Platform settings.",
+  central_account_already_linked: "That !thute account is already linked to another iPay user.",
+  local_account_already_linked: "This iPay user is already linked to a different !thute account.",
+  local_session_required_for_link: "Your iPay migration session expired before the account could be linked.",
 };
 
 export default function LoginPage() {
@@ -57,7 +57,7 @@ export default function LoginPage() {
       <section className="relative hidden overflow-hidden bg-[#062b4d] p-12 text-white lg:flex lg:flex-col lg:justify-between">
         <div className="absolute -right-20 -top-20 h-96 w-96 rounded-full bg-[#116fbb]/20 blur-2xl" />
         <div className="absolute bottom-20 left-10 h-72 w-72 rounded-full bg-[#45a827]/15 blur-3xl" />
-        <img src="/brand/ithute-pay-bridge-horizontal.svg" className="relative h-auto w-[410px] rounded-2xl bg-white p-3" alt="IthutePay" />
+        <img src="/brand/ipay-wordmark.svg" className="relative h-auto w-[410px] rounded-2xl bg-white p-3" alt="iPay" />
         <div className="relative max-w-2xl">
           <p className="text-sm font-black uppercase tracking-[.28em] text-green-300">Connected payment infrastructure</p>
           <h1 className="mt-5 text-5xl font-black leading-[1.08]">Choose the payment rail. Work with the right tools. Reconcile every cent.</h1>
@@ -71,13 +71,13 @@ export default function LoginPage() {
 
       <section className="grid min-h-screen place-items-center p-5 sm:p-8">
         <div className="w-full max-w-md">
-          <img src="/brand/ithute-pay-bridge-horizontal.svg" className="mx-auto mb-6 w-[310px] lg:hidden" alt="IthutePay" />
+          <img src="/brand/ipay-wordmark.svg" className="mx-auto mb-6 w-[310px] lg:hidden" alt="iPay" />
           <Card className="border-0 shadow-[0_24px_70px_rgba(6,43,77,.12)]">
             <CardContent className="p-6 sm:p-8">
               <div className="mb-6">
                 <div className="mb-4 grid h-12 w-12 place-items-center rounded-2xl bg-blue-50 text-[#116fbb]"><ShieldCheck className="h-6 w-6" /></div>
-                <h2 className="text-2xl font-black text-[#082b4d]">Sign in to IthutePay</h2>
-                <p className="mt-2 text-sm leading-6 text-slate-500">Use your central !thute account. IthutePay keeps payment roles, merchants and financial data in its own database.</p>
+                <h2 className="text-2xl font-black text-[#082b4d]">Sign in to iPay</h2>
+                <p className="mt-2 text-sm leading-6 text-slate-500">Use your central !thute account. iPay keeps payment roles, merchants and financial data in its own database.</p>
               </div>
 
               {centralError && <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm leading-6 text-amber-800">{centralError}</div>}
@@ -90,8 +90,8 @@ export default function LoginPage() {
               <div className="my-5 flex items-center gap-3"><div className="h-px flex-1 bg-slate-200" /><span className="text-[10px] font-black uppercase tracking-[.18em] text-slate-400">migration sign-in</span><div className="h-px flex-1 bg-slate-200" /></div>
 
               <form className="space-y-4" onSubmit={submit}>
-                <div><label className="mb-1.5 block text-sm font-bold text-slate-700">Existing IthutePay email</label><Input required autoComplete="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="admin@company.com" /></div>
-                <div><label className="mb-1.5 block text-sm font-bold text-slate-700">Existing IthutePay password</label><Input required autoComplete="current-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••••••" /></div>
+                <div><label className="mb-1.5 block text-sm font-bold text-slate-700">Existing iPay email</label><Input required autoComplete="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="admin@company.com" /></div>
+                <div><label className="mb-1.5 block text-sm font-bold text-slate-700">Existing iPay password</label><Input required autoComplete="current-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••••••" /></div>
                 {error && <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div>}
                 <Button className="w-full" variant="secondary" size="lg" disabled={isLoading}>{isLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowRight className="h-4 w-4" />}{isLoading ? "Signing in…" : "Use migration sign-in"}</Button>
               </form>

@@ -40,7 +40,7 @@ function csrfHeaders(): Record<string, string> {
 
 async function read<T>(path: string): Promise<T> {
   const response = await fetch(`${API}${path}`, { credentials: "include", cache: "no-store" });
-  if (response.status === 401) throw new Error("Please sign in to IthutePay.");
+  if (response.status === 401) throw new Error("Please sign in to iPay.");
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(typeof payload.detail === "string" ? payload.detail : "Unable to load merchant data");
   return payload as T;
@@ -184,9 +184,9 @@ export default function TenantPortalPage() {
     <div className="mx-auto max-w-6xl space-y-6">
       <header className="flex flex-col justify-between gap-4 rounded-2xl border border-border bg-card p-5 sm:flex-row sm:items-center">
         <div className="flex items-center gap-3">
-          <img src="/brand/ithute-pay-bridge-icon.svg" alt="IthutePay" className="h-12 w-12 rounded-xl bg-white p-1" />
+          <img src="/brand/ipay-icon.svg" alt="iPay" className="h-12 w-12 rounded-xl bg-white p-1" />
           <div><h1 className="text-2xl font-bold">Business merchant portal</h1>
-            <p className="text-sm text-muted-foreground">Your merchant identity, verified shortcode and agreed IthutePay rates.</p>
+            <p className="text-sm text-muted-foreground">Your merchant identity, verified shortcode and agreed iPay rates.</p>
           </div>
         </div>
         <div className="flex gap-2"><Link className="rounded-xl border px-4 py-2 text-sm font-semibold" href="/dashboard">Platform dashboard</Link>

@@ -156,10 +156,10 @@ function ConsumerGuide() {
       </div>
 
       <Card>
-        <CardHeader><CardTitle>1. Get credentials from your IthutePay administrator</CardTitle></CardHeader>
+        <CardHeader><CardTitle>1. Get credentials from your iPay administrator</CardTitle></CardHeader>
         <CardContent className="space-y-3 text-sm leading-6 text-muted-foreground">
           <p>An administrator creates a merchant, an application, then a credential from <strong>Applications & keys</strong>. Use <code>ipb_test_…</code> in sandbox and <code>ipb_live_…</code> only after production approval.</p>
-          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-amber-900"><strong>Store the full key immediately.</strong> IthutePay stores only a hash and cannot reveal the secret later.</div>
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-amber-900"><strong>Store the full key immediately.</strong> iPay stores only a hash and cannot reveal the secret later.</div>
         </CardContent>
       </Card>
 
@@ -183,7 +183,7 @@ function ConsumerGuide() {
                 ["Business transfer", "POST /api/v1/transfers", "Transfer funds to another provider business code"],
                 ["Authorization", "POST /api/v1/authorizations", "Authorize first, then commit or release"],
                 ["Direct debit", "POST /api/v1/mandates", "Recurring authority and mandate charges"],
-                ["Hosted checkout", "POST /api/v1/checkout-sessions", "Redirect customers to a IthutePay hosted payment page"],
+                ["Hosted checkout", "POST /api/v1/checkout-sessions", "Redirect customers to an iPay hosted payment page"],
                 ["Payment links", "POST /api/v1/payment-links", "Share reusable or single-use payment URLs"],
                 ["Reversal", "POST /api/v1/transactions/{id}/reversals", "Reverse a confirmed provider movement"],
                 ["Settlement", "POST /api/v1/finance/settlement-requests", "Request payout of available merchant payable balance"],
@@ -217,7 +217,7 @@ function ConsumerGuide() {
           {[
             "Start with a test application and simulator provider.",
             "Use a new Idempotency-Key per intended financial operation.",
-            "Persist IthutePay resource IDs and your own reference together.",
+            "Persist iPay resource IDs and your own reference together.",
             "Treat processing/unknown results as pending; query or wait for webhook confirmation.",
             "Verify webhook signatures before trusting payloads.",
             "Use live credentials only over HTTPS and never expose them to browser code.",

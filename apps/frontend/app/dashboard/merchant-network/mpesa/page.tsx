@@ -346,7 +346,7 @@ function CommissionPanel({ merchantId, applicationId }: { merchantId: string; ap
     </form>
     {quote && <div className="rounded-xl border p-3 space-y-1 text-sm">
       <p>Principal: {commissionMoney(quote.principal_minor)}</p>
-      <p className="font-medium">Estimated IthutePay commission: {commissionMoney(quote.commission_minor)}</p>
+      <p className="font-medium">Estimated iPay commission: {commissionMoney(quote.commission_minor)}</p>
       <p>Agreement version {quote.agreement_version}. Provider cost payer: {quote.provider_cost_payer}. Actual provider cost unknown.</p>
     </div>}
     <form className="space-y-3 border-t pt-4" onSubmit={reconcile}>

@@ -67,20 +67,20 @@ async function mockPortal(page: Page, role: "owner" | "viewer" = "owner") {
   return visited;
 }
 
-test("IthutePay branding uses the new wordmark and payment icon", async ({ page }) => {
+test("iPay branding uses the new wordmark and payment icon", async ({ page }) => {
   await page.goto("/login");
-  await expect(page).toHaveTitle("IthutePay");
-  await expect(page.getByRole("heading", { name: "Sign in to IthutePay" })).toBeVisible();
-  const wordmark = page.getByRole("img", { name: "IthutePay", exact: true });
+  await expect(page).toHaveTitle("iPay");
+  await expect(page.getByRole("heading", { name: "Sign in to iPay" })).toBeVisible();
+  const wordmark = page.getByRole("img", { name: "iPay", exact: true });
   await expect(wordmark).toBeVisible();
   await expect.poll(() => wordmark.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)).toBe(true);
-  const icon = await page.request.get("/brand/ithute-pay-bridge-icon.svg");
+  const icon = await page.request.get("/brand/ipay-icon.svg");
   expect(icon.ok()).toBeTruthy();
-  expect(await icon.text()).toContain('aria-label="IthutePay"');
-  await expect(page.locator("body")).not.toContainText(/\biPay\b|Pay Bridge/i);
+  expect(await icon.text()).toContain('aria-label="iPay"');
+  await expect(page.locator("body")).not.toContainText(/\bIthutePay\b|\bIthute Pay\b|Pay Bridge/i);
   await mockPortal(page);
   await page.goto("/business");
-  await expect(page.getByRole("img", { name: "IthutePay", exact: true })).toBeVisible();
+  await expect(page.getByRole("img", { name: "iPay", exact: true })).toBeVisible();
 });
 
 test("tenant switching uses merchant-scoped endpoints and keeps live money movement disabled", async ({ page }) => {
