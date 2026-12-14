@@ -1,3 +1,4 @@
+import LendingGuide from "./lending-guide";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -479,6 +480,9 @@ export default function PublicDocumentationPage() {
 
         <section id="lending" className="scroll-mt-28 space-y-5 mb-12">
           <SectionTitle eyebrow="Lending platforms" title="Connect each lending company independently" description="Use one merchant and separate test/live applications per company. Keep each scope's API key server-side and verify the returned merchant and application identity." />
+          <LendingGuide/>
+          <details>
+            <summary className="cursor-pointer font-semibold">Endpoint reference and other payment recovery tools</summary>
           <div className="grid gap-4 lg:grid-cols-2">
             <Card>
               <CardHeader><CardTitle>Discover lending workflows</CardTitle></CardHeader>
@@ -506,6 +510,7 @@ export default function PublicDocumentationPage() {
               </CardContent>
             </Card>
           </div>
+          </details>
         </section>
 
         <section id="quick-start" className="scroll-mt-28 space-y-6">

@@ -273,7 +273,7 @@ export default function TenantPortalPage() {
           <TenantCredentials key={merchantId} merchantId={merchantId}
             role={tenants.find((t) => t.merchant_id === merchantId)?.role ?? "viewer"}
             applications={applications} />
-          <Link className="mt-3 inline-block text-sm font-semibold underline" href="/documentation">Read the integration documentation</Link>
+          <Link className="mt-3 inline-block text-sm font-semibold underline" href="/documentation#lending">Read the lending integration guide</Link>
         </section>
       </div>}
     </div>

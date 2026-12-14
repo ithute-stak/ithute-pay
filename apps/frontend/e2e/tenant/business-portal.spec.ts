@@ -396,3 +396,34 @@ test("sandbox previews use minor units and clear stale results",async ({page})=>
   await expect(form.getByRole("alert")).toContainText("two decimal places");
   expect(sent).toHaveLength(1);
 });
+
+test("public LoanHub guide changes synthetic examples without submitting payments", async ({page})=>{
+  const sent:string[]=[];
+  await page.route("**/api/v1/payments/**", route=>{
+    sent.push(route.request().url());
+    return route.abort();
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto("/documentation#lending");
+  const guide=page.getByRole("region",{name:"LoanHub integration guide"});
+  await guide.getByRole("button",{name:"Check authentication",exact:false}).click();
+  await expect(guide).toContainText("verify_lending_company");
+  await guide.getByRole("button",{name:"Request examples"}).click();
+  const body=async()=>JSON.parse(await guide.locator("pre").first().innerText());
+  expect(await body()).toMatchObject({purpose:"new_loan",confirm_synthetic_only:true,amount_minor:50000});
+  await guide.getByLabel("Operation",{exact:true}).selectOption("save");
+  await expect(guide).toContainText("/requests/disbursement");
+  await expect(guide).toContainText("Idempotency-Key");
+  await guide.getByLabel("Loan scenario").selectOption({label:"Early settlement"});
+  await expect(guide).toContainText("/checkout-preview");
+  expect(await body()).toMatchObject({purpose:"early_settlement",amount_minor:75000,settlement_quote_amount_minor:75000});
+  await guide.getByLabel("Loan scenario").selectOption({label:"Partial repayment"});
+  expect(await body()).not.toHaveProperty("settlement_quote_amount_minor");
+  await guide.getByRole("button",{name:"Errors & recovery"}).click();
+  await guide.getByText("409 · Conflict").click();
+  await expect(guide.getByText(/Recover the original reference/)).toBeVisible();
+  await guide.getByRole("button",{name:"Webhooks",exact:true}).click();
+  await expect(guide).toContainText("X-IPB-Signature");
+  await expect(guide).toContainText("/webhook-preview");
+  expect(sent).toEqual([]);
+});
