@@ -105,19 +105,26 @@ export default function TenantCredentials({ merchantId, role, applications }: Pr
   if (!permitted) return <p className="text-sm text-muted-foreground">Only business owners and developers may manage credentials.</p>;
 
   return <section className="mt-5 rounded-2xl border border-border bg-card p-4 sm:p-5">
-    <h3 className="text-lg font-bold">{applications.some(app => app.lending_binding) ? "Developer integrations" : "POS API credentials"}</h3>
+    <h3 className="text-lg font-bold">Developer integrations</h3>
     <p className="mt-1 text-sm text-muted-foreground">
-      Restricted test keys only. All new POS applications remain inactive and cannot process payments.
+      New applications and keys are inactive until reviewed. Lending test access cannot move money.
       PayFac developer credentials are also available; status and proposal permissions must use separate keys. Never place API secrets in browser-side code.
     </p>
-    <label htmlFor="credential-app" className="mt-4 block text-sm font-semibold">{applications.some(app => app.lending_binding) ? "Application" : "POS application"}</label>
-    <select id="credential-app" disabled={busy} value={appId} onChange={(e) => { setIssued(null); setError(""); setMessage(""); setCredentials([]); setAppId(e.target.value); setName(applications.find(a=>a.id===e.target.value)?.lending_binding ? "Lending diagnostics" : "POS diagnostics"); }}
+    <label htmlFor="credential-app" className="mt-4 block text-sm font-semibold">Application</label>
+    <select id="credential-app" disabled={busy} value={appId} onChange={(e) => { setIssued(null); setError(""); setMessage(""); setCredentials([]); setAppId(e.target.value); setScope(applications.find(a=>a.id===e.target.value)?.lending_binding ? "payments:capabilities:read" : "events:read"); setName(applications.find(a=>a.id===e.target.value)?.lending_binding ? "Lending diagnostics" : "POS diagnostics"); }}
       className="mt-1 h-11 w-full rounded-xl border border-border bg-background px-3 text-sm">
       <option value="">Choose an application</option>
       {applications.map((app) => <option key={app.id} value={app.id}>{app.name} · {app.environment} · {app.status}</option>)}
     </select>
     {selected && (() => {
       const controls = <>
+      {selected.environment === "test" && !selected.lending_binding && selected.status === "inactive" &&
+        <details className="mt-4 rounded-xl border border-border p-4 text-sm">
+          <summary className="cursor-pointer font-semibold">Connect a lending platform</summary>
+          <p className="mt-2">Give your iPay administrator these IDs and your external company UUID. Do not send API keys. Once linked, reload this page and select this application to set up discovery.</p>
+          <p className="mt-2 break-all">Merchant: <code>{merchantId}</code></p>
+          <p className="break-all">Application: <code>{appId}</code></p>
+        </details>}
       {canIssue &&
         <form className="mt-4 grid gap-3 sm:grid-cols-3" onSubmit={create}>
           <label className="text-sm font-semibold">Key label

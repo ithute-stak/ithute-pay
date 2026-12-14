@@ -83,7 +83,7 @@ export default function TenantPortalPage() {
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(typeof payload.detail === "string" ? payload.detail : "Unable to register POS.");
       setAppName("");
-      setNotice("POS application registered as inactive. Payment credentials are not issued.");
+      setNotice("Application registered as inactive. Payment credentials are not issued.");
       await refreshApplications(merchantId);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to register POS.");
@@ -100,7 +100,7 @@ export default function TenantPortalPage() {
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(typeof payload.detail === "string" ? payload.detail : "Unable to disable POS.");
-      setNotice("POS application disabled and active credentials revoked.");
+      setNotice("Application disabled and active credentials revoked.");
       await refreshApplications(merchantId);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to disable POS.");
@@ -194,7 +194,7 @@ export default function TenantPortalPage() {
       </header>
       {notice && <div role="status" className="rounded-xl border border-border bg-card p-4 text-sm">{notice}</div>}
       {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{error} <Link className="underline" href="/login">Sign in</Link></div>}
-      <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">Business owners and managers can request verification of their own shortcode. Only one-time inactive test credential secrets are shown to authorised owners or developers. Master-shortcode payment custody remains disabled.</div>
+      <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">Business owners and managers can request verification of their own shortcode. Only owners and developers can generate test keys. Secrets are shown once. Master-shortcode payment custody remains disabled.</div>
       <section className="rounded-2xl border border-border bg-card p-5">
         <label className="mb-2 block text-sm font-bold" htmlFor="tenant-selector">Your approved business</label>
         <select id="tenant-selector" className="h-11 w-full max-w-lg rounded-xl border border-border bg-background px-3 text-sm" value={merchantId} disabled={loading || !tenants.length} onChange={(event) => void selectTenant(event.target.value)}>
@@ -249,19 +249,19 @@ export default function TenantPortalPage() {
         <TenantReports key={`report-${merchantId}`} merchantId={merchantId}
           role={tenants.find((t) => t.merchant_id === merchantId)?.role ?? "viewer"} />
         <section className="rounded-2xl border border-border bg-card p-5 md:col-span-2">
-          <h2 className="mb-2 flex items-center gap-2 text-lg font-bold"><CreditCard className="h-5 w-5"/>POS integration</h2>
-          <p className="text-sm text-muted-foreground">Register a POS application for your business. New applications are inactive and have no API keys. Separate credential and activation approval is required before processing payments.</p>
+          <h2 className="mb-2 flex items-center gap-2 text-lg font-bold"><CreditCard className="h-5 w-5"/>Developer applications</h2>
+          <p className="text-sm text-muted-foreground">Register a separate test application for each business. For LoanHub, select Test and ask an iPay administrator to link the application to your LoanHub company ID.</p>
           {tenants.some((t) => t.merchant_id === merchantId && ["owner", "manager", "developer"].includes(t.role)) && overview.contract.custody_mode === "own_shortcode" &&
             <form onSubmit={(event) => void createApplication(event)} className="mt-4 grid gap-3 sm:grid-cols-3">
               <label className="text-sm font-semibold">Application name
-                <input className="mt-1 h-11 w-full rounded-xl border border-border bg-background px-3" required minLength={2} maxLength={120} value={appName} onChange={(event) => setAppName(event.target.value)} placeholder="Shop POS 01" />
+                <input className="mt-1 h-11 w-full rounded-xl border border-border bg-background px-3" required minLength={2} maxLength={120} value={appName} onChange={(event) => setAppName(event.target.value)} placeholder="LoanHub sandbox or Shop POS" />
               </label>
               <label className="text-sm font-semibold">Environment
                 <select className="mt-1 h-11 w-full rounded-xl border border-border bg-background px-3" value={appEnvironment} onChange={(event) => setAppEnvironment(event.target.value as "test" | "live")}>
                   <option value="test">Test</option><option value="live">Live (inactive)</option>
                 </select>
               </label>
-              <button disabled={appBusy} className="self-end rounded-xl border border-border px-4 py-3 text-sm font-semibold disabled:opacity-50" type="submit">Register POS</button>
+              <button disabled={appBusy} className="self-end rounded-xl border border-border px-4 py-3 text-sm font-semibold disabled:opacity-50" type="submit">Register application</button>
             </form>}
           <div className="mt-4 space-y-2">{applications.map((app) =>
             <div key={app.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border p-3 text-sm">

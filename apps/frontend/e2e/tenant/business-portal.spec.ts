@@ -322,7 +322,7 @@ test("lending dashboard isolates company history and selects the requested key s
   await page.route(base+"/a1/credentials",route=>route.fulfill({json:[]}));
   await page.route(base+"/a1/integration",route=>route.fulfill({json:{
     application_id:"a1",merchant_id:"tenant-a",platform:"loanhub",company_id:"company-a",binding_status:"active",
-    reviewed:true,keys:{},checked_at:"2026-12-13T10:00:00Z",delivery_enabled:false,subscriptions:[],
+    reviewed:true,keys:{"payments:capabilities:read":1},checked_at:"2026-12-13T10:00:00Z",delivery_enabled:false,subscriptions:[],
     history:[{id:"evt_dashboard",type:"prepared",status:"retrying",attempts:1,http_status:503,
       created_at:"2026-12-13T09:00:00Z",next_attempt:"2026-12-13T09:01:00Z"}],
   }}));
@@ -330,6 +330,11 @@ test("lending dashboard isolates company history and selects the requested key s
   await page.locator("#credential-app").selectOption("a1");
   const panel = page.locator("section").filter({has:page.locator("#credential-app")}).last();
   await expect(panel.getByText("company-a",{exact:true})).toBeVisible();
+  await panel.getByText("Verify your company with the SDK").click();
+  await expect(panel.locator("pre")).toContainText('external_company_id="company-a"');
+  await panel.getByRole("button",{name:"TypeScript"}).click();
+  await expect(panel.locator("pre")).toContainText('merchantId: "tenant-a"');
+  await expect(panel.locator("pre")).toContainText('applicationId: "a1"');
   await panel.getByRole("button",{name:"0 · Manage"}).last().click();
   await expect(panel.getByLabel("Credential scope")).toHaveValue("payments:lending:mpesa:requests:test");
   await panel.getByRole("button",{name:"Webhooks",exact:true}).click();
@@ -377,7 +382,15 @@ test("sandbox previews use minor units and clear stale results",async ({page})=>
   expect(sent).toHaveLength(1);
   expect(sent[0]).toMatchObject({purpose:"partial_repayment",amount_minor:12345,expected_snapshot_version:3,
     customer_id:"test-id",loan_reference:"loan-id",confirm_synthetic_only:true});
+  await page.getByText("Run this preview with the SDK").click();
+  const sample=page.locator("details").filter({hasText:"Run this preview with the SDK"});
+  await expect(sample.locator("pre")).toContainText("preview_lending_mpesa_checkout");
+  await sample.getByRole("button",{name:"TypeScript"}).click();
+  await expect(sample.locator("pre")).toContainText("previewLendingMpesaCheckout");
+  await expect(sample.locator("pre")).toContainText('"amount_minor": 12345');
+  await expect(sample.locator("pre")).not.toContainText("ipb_test_");
   await form.getByLabel("Amount (LSL)").fill("12.345");
+  await expect(sample).toHaveCount(0);
   await expect(page.getByText("Local checks passed",{exact:true})).toHaveCount(0);
   await run.click();
   await expect(form.getByRole("alert")).toContainText("two decimal places");
