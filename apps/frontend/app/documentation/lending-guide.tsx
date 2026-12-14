@@ -48,12 +48,12 @@ function Examples() {
   return <div className="space-y-4">
     <div className="flex flex-wrap items-end gap-4">
       <label className="flex min-w-0 flex-col gap-1 font-semibold">Loan scenario
-        <select className="rounded-lg border bg-background p-2" value={index} onChange={e=>{setIndex(Number(e.target.value));setSave(false);}}>
+        <select aria-label="Loan scenario" className="rounded-lg border bg-background p-2" value={index} onChange={e=>{setIndex(Number(e.target.value));setSave(false);}}>
           {scenarios.map(([id,name],i)=><option key={id} value={i}>{name}</option>)}
         </select>
       </label>
       <label className="flex min-w-0 flex-col gap-1 font-semibold">Operation
-        <select className="rounded-lg border bg-background p-2" value={save?"save":"preview"} onChange={e=>setSave(e.target.value==="save")}>
+        <select aria-label="Operation" className="rounded-lg border bg-background p-2" value={save?"save":"preview"} onChange={e=>setSave(e.target.value==="save")}>
           <option value="preview">Preview only</option><option value="save">Save test request</option>
         </select>
       </label>
