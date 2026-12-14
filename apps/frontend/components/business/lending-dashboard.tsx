@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { FlaskConical, Activity, Cable, KeyRound, RefreshCw, Webhook } from "lucide-react";
+import LendingExample from "./lending-example";
 import LendingPlayground from "./lending-playground";
 
 const tabs = [
@@ -69,7 +70,7 @@ export default function LendingDashboard({base,merchant,application,owner,busy,r
       </div>
       {error && <p role="alert" className="mb-3 text-red-700">{error}</p>}
       {!report && !error && <p role="status">Checking integration…</p>}
-      {report && tab===4 && (report.reviewed ? <LendingPlayground url={url+"/playground"} request={request} merchant={merchant} application={application}/> : <p>Reviewed test access is required to run previews.</p>)}
+      {report && tab===4 && (report.reviewed ? <LendingPlayground identity={report} url={url+"/playground"} request={request} merchant={merchant} application={application}/> : <p>Reviewed test access is required to run previews.</p>)}
       {report && tab===0 && <div className="grid gap-4 lg:grid-cols-2">
         <div className="min-w-0 rounded-xl border border-border p-4">
           <h4 className="font-bold">{report.platform==="loanhub"?"LoanHub":report.platform}</h4>
@@ -86,6 +87,11 @@ export default function LendingDashboard({base,merchant,application,owner,busy,r
           </div>)}
           <p className="mt-3 text-muted-foreground">Key counts exclude revoked keys. They do not confirm provider connectivity.</p>
         </div>
+      </div>}
+      {report && tab===0 && <div className="mt-4">
+        {!report.keys["payments:capabilities:read"] ? <p>Choose Manage beside Company discovery to create a dedicated test key. Save it on your server.</p>
+          : !report.reviewed ? <p>Ask your iPay administrator to review this company binding and activate test access. Then refresh this page.</p>
+          : <LendingExample identity={report}/>}
       </div>}
       {report && tab===2 && <div className="space-y-3">
         <h4 className="font-bold">{report.delivery_enabled?"Test delivery approved":"Test delivery off"}</h4>

@@ -1,5 +1,6 @@
 "use client";
 
+import LendingExample from "./lending-example";
 import { useEffect, useState, type FormEvent } from "react";
 
 type Loan = {customer_id:string; loan_reference:string; installment_remaining_minor:number;
@@ -7,7 +8,7 @@ type Loan = {customer_id:string; loan_reference:string; installment_remaining_mi
 type Fixtures = {merchant_id:string; application_id:string; as_of:string; customers:string[]; loans:Loan[]};
 type Preview = {merchant_id:string; application_id:string; requested_minor:number; estimated_commission_minor:number|null;
   blockers:string[]; configuration_and_reference_checks_passed:boolean; execution_authorized:boolean; persisted:boolean; money_moved:boolean};
-type Props = {url:string; merchant:string; application:string; request:<T>(path:string, init?:RequestInit)=>Promise<T>};
+type Props = {identity:{platform:string;company_id:string;merchant_id:string;application_id:string};url:string; merchant:string; application:string; request:<T>(path:string, init?:RequestInit)=>Promise<T>};
 const field = "mt-1 block h-11 w-full min-w-0 rounded-xl border border-border bg-background px-3 font-normal";
 const money = (minor:number) => "M"+(minor/100).toFixed(2);
 const purposes = [
@@ -15,7 +16,7 @@ const purposes = [
   ["partial_repayment","Partial repayment"],["early_settlement","Early settlement"],
 ];
 
-export default function LendingPlayground({url,merchant,application,request}:Props) {
+export default function LendingPlayground({identity,url,merchant,application,request}:Props) {
   const [fixtures,setFixtures] = useState<Fixtures|null>(null);
   const [purpose,setPurpose] = useState("new_loan");
   const [customer,setCustomer] = useState("");
@@ -112,6 +113,7 @@ export default function LendingPlayground({url,merchant,application,request}:Pro
           <code className="block break-all py-2">POST /api/v1/payments/lending/mpesa/{payout?"disbursement":"checkout"}-preview</code>
           <pre className="overflow-auto rounded-lg bg-background p-3 text-xs">{JSON.stringify(output.body,null,2)}</pre>
         </details>
+        <LendingExample identity={identity} preview={{body:output.body,payout}}/>
         <details><summary className="cursor-pointer font-semibold">Preview response</summary>
           <pre className="mt-2 overflow-auto rounded-lg bg-background p-3 text-xs">{JSON.stringify(output.result,null,2)}</pre>
         </details>
