@@ -1,35 +1,34 @@
-"""Safe diagnostic projection, not a verbatim gateway response."""
+"""Allowlisted structural projection of JSON gateway messages; never raw storage."""
 import re
 from uuid import UUID
 
+_ENUMS = {"Version": {"2.0"}, "Direction": {"Request", "Response"},
+          "ProductType": {"Enterprise"}, "ProductVersion": {"WebAPI"},
+          "Command": {"PANToken", "Debit", "TransactionStatus"},
+          "Mode": {"Test", "test"}, "Currency": {"LSL"}}
+_CONTAINERS = {"Result", "Enquiry", "Transaction", "TransactionStatus"}
+_IDS = {"RequestID", "ApplicationID", "CertificateID"}
+
 def project_gateway_result(payload):
-    if not isinstance(payload, dict):
-        return {"format": "unrecognized"}
-    evidence = {}
-    for key, allowed in (("Version", ("2.0",)), ("Direction", ("Request", "Response"))):
-        if payload.get(key) in allowed:
-            evidence[key] = payload[key]
-    def result_fields(value):
-        if not isinstance(value, dict):
+    def project(node, depth=0):
+        if not isinstance(node, dict) or depth > 5:
             return {}
         out = {}
-        for key in ("Code", "Status"):
-            v = value.get(key)
-            if isinstance(v, str) and re.fullmatch(r"-?[0-9]{1,4}", v):
-                out[key] = v
-        v = value.get("RequestID")
-        if isinstance(v, str) and len(v) <= 38:
-            try:
-                out["RequestID"] = str(UUID(v))
-            except ValueError:
-                pass
-        description = value.get("Description")
-        if isinstance(description, str):
-            out["DescriptionSignals"] = [word for word in ("certificate", "application", "authentication", "permission", "expiry", "invalid", "test") if word in description.lower()]
+        for key, value in node.items():
+            if key in _CONTAINERS and isinstance(value, dict):
+                out[key] = project(value, depth+1)
+            elif key in _ENUMS and isinstance(value, str) and value in _ENUMS[key]:
+                out[key] = value
+            elif key in _IDS and isinstance(value, str) and len(value) <= 38:
+                try:
+                    out[key] = str(UUID(value))
+                except ValueError:
+                    pass
+            elif key in {"Code", "Status", "Amount"} and isinstance(value, str) and re.fullmatch(r"-?[0-9]{1,9}", value):
+                out[key] = value
+            elif key == "Description" and isinstance(value, str):
+                out["DescriptionSignals"] = [word for word in ("certificate", "application", "authentication", "permission", "expiry", "invalid", "test") if word in value.lower()]
+            elif key in {"PAN", "CVV", "ExpiryDate", "TransactionIndex", "Password", "Digest", "Token"}:
+                out[key] = "[REDACTED]"
         return out
-    if "Result" in payload:
-        evidence["Result"] = result_fields(payload["Result"])
-    for key in ("Enquiry", "Transaction"):
-        if isinstance(payload.get(key), dict):
-            evidence[key] = {"Result": result_fields(payload[key].get("Result"))}
-    return evidence
+    return project(payload) if isinstance(payload, dict) else {"format": "unrecognized"}
