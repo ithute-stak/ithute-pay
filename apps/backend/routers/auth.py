@@ -213,10 +213,10 @@ def login(payload: LoginRequest, request: Request, response: Response, db: Sessi
 
 
 @router.get('/ithute/start')
-def ithute_start():
+def ithute_start(laboratory: bool = False):
     # Starting a normal login does not mutate an existing product identity and
     # may safely use a browser navigation GET.
-    return _start_oidc_redirect('login')
+    return _start_oidc_redirect('laboratory' if laboratory else 'login')
 
 
 @router.post('/ithute/link/start')
@@ -271,7 +271,7 @@ def ithute_callback(
     central_sub = str(access_claims['sub'])
     linked_user = db.scalar(select(User).where(User.auth_user_id == central_sub))
 
-    if mode == 'login':
+    if mode in ('login', 'laboratory'):
         projected_owner = _project_system_owner(
             db,
             central_sub=central_sub,
@@ -316,7 +316,7 @@ def ithute_callback(
         _clear_oidc_cookies(response)
         return response
 
-    response = RedirectResponse('/dashboard', status_code=303)
+    response = RedirectResponse('/iveri-test' if mode == 'laboratory' else '/dashboard', status_code=303)
     _set_central_auth_cookies(
         response,
         access,
