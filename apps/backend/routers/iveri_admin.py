@@ -1299,7 +1299,7 @@ def _certification_status_summary(row):
         "audit_id":row.id,"debit_audit_id":m["debit_audit_id"],"profile_version":m["profile_version"],
         "reference":m["reference"],"trace":m["trace"],"amount_minor":100,"currency":"LSL",
         "outcome":m["outcome"],"http_status":m.get("http_status"),"provider_code":m.get("provider_code"),
-        "observed_at":m.get("observed_at"),"comparison":m.get("comparison","review_required"),
+        "observed_at":m.get("observed_at"),"comparison":m.get("comparison","review_required"),"gateway_evidence":m.get("gateway_evidence"),
         "payment_verified":False,"provider_certified":False,"retry_authorized":False,
         "execution_authorized":False,"posting_enabled":False,"live_enabled":False}
 
@@ -1370,12 +1370,14 @@ def observe_sandbox_certification_status(merchant_id: str,application_id: str,en
         raise HTTPException(409,"Current original certification attempt and permitted read-only observation required") from None
     outcome="response_review_required"
     status=code=None
+    gateway_evidence=None
     try:
         result=adapter.observe_confirmed_test(cfg,**terms,
             confirm_test_application=data.confirm_test_application,
             confirm_legacy_authentication=data.confirm_legacy_authentication,
             confirm_readonly_only=data.confirm_readonly_only)
         if type(result) is adapter.CertificationStatusEvidence:
+            gateway_evidence=result.gateway_evidence
             if type(result.http_status) is int and 200<=result.http_status<=599:
                 status=result.http_status
             if isinstance(result.provider_code,str) and result.provider_code.isascii() and result.provider_code.isdecimal() and 1<=len(result.provider_code)<=3:
@@ -1398,7 +1400,7 @@ def observe_sandbox_certification_status(merchant_id: str,application_id: str,en
         db.rollback()
         raise HTTPException(409,"Status observation requires manual reconciliation")
     audit.metadata_json={**audit.metadata_json,"outcome":outcome,"http_status":status,
-        "provider_code":code,"comparison":comparison,"observed_at":datetime.now(timezone.utc).isoformat()}
+        "provider_code":code,"gateway_evidence":gateway_evidence,"comparison":comparison,"observed_at":datetime.now(timezone.utc).isoformat()}
     payload=_certification_status_summary(audit)
     db.commit()
     return payload
