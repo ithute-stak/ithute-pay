@@ -14,6 +14,7 @@ import httpx
 
 from database.config.config import settings
 from .connectivity_probe import _client, _unique_pairs, MAX_RESPONSE, prepare_legacy_test_enquiry
+from .lab_evidence import project_gateway_result
 from .contracts import NEDBANK_PORTAL, TRANSACTION_PATH
 from .sandbox_debit_test import TEST_AMOUNT_MINOR
 
@@ -27,6 +28,7 @@ class CertificationStatusEvidence:
     provider_certified: bool = False
     retry_authorized: bool = False
     posting_enabled: bool = False
+    gateway_evidence: dict | None = None
 
 
 def prepare(config, *, reference,trace,expected_request_sha256=None):
@@ -55,6 +57,9 @@ def _exchange(client, config, *, reference,trace,expected_request_sha256=None):
                     return CertificationStatusEvidence("response_review_required",status)
                 data.extend(chunk)
         payload=json.loads(data,object_pairs_hook=_unique_pairs)
+        projection={"request":project_gateway_result(json.loads(body)),"response":project_gateway_result(payload)}
+        if not isinstance(payload,dict) or 'Enquiry' not in payload:
+            return CertificationStatusEvidence('response_review_required',status,gateway_evidence=projection)
         enquiry=payload["Enquiry"]
         tx=enquiry["TransactionStatus"]
         app=UUID(config.test_application_id)
@@ -75,7 +80,7 @@ def _exchange(client, config, *, reference,trace,expected_request_sha256=None):
         code,decision=result["Code"],result["Status"]
         if not isinstance(code,str) or not re.fullmatch(r"[0-9]{1,3}",code) or decision not in ("-1","0","1"):
             return CertificationStatusEvidence("response_review_required",status)
-        return CertificationStatusEvidence("reported_test_approval" if decision==code=="0" else "review_required",status,code)
+        return CertificationStatusEvidence("reported_test_approval" if decision==code=="0" else "review_required",status,code,gateway_evidence=projection)
     except (httpx.HTTPError,httpx.StreamError):
         return CertificationStatusEvidence("transport_unavailable",status)
     except (ValueError,KeyError,TypeError,AttributeError,OverflowError,RecursionError):
