@@ -1,22 +1,43 @@
 """Browser laboratory shell. No credentials or merchant data embedded."""
 import json
-from fastapi import APIRouter
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Depends
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from database.session import get_db
+from database.models import Application, Merchant
+from database.models.iveri import IVeriEnvironmentProfile
+from routers.merchant_network_admin import _network_admin
+from fastapi.responses import HTMLResponse, JSONResponse
 from routers.iveri_lab_registry import OPERATIONS
 
 router = APIRouter()
+
+@router.get("/iveri-test/profiles", include_in_schema=False)
+def laboratory_profiles(db: Session = Depends(get_db), user=Depends(_network_admin)):
+    rows = db.execute(select(IVeriEnvironmentProfile, Application, Merchant)
+        .join(Application, Application.id == IVeriEnvironmentProfile.application_id)
+        .join(Merchant, Merchant.id == Application.merchant_id)
+        .where(IVeriEnvironmentProfile.environment == "sandbox",
+               IVeriEnvironmentProfile.state == "staged", Application.environment == "test")
+        .order_by(Merchant.name, Application.name).limit(100)).all()
+    return JSONResponse({"profiles": [{"merchant_id": str(m.id), "application_id": str(a.id),
+        "merchant": m.name, "application": a.name, "version": p.version}
+        for p, a, m in rows]}, headers={"Cache-Control": "no-store"})
 
 @router.get("/iveri-test", include_in_schema=False)
 def laboratory():
     page = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>IthutePay | iVeri Laboratory</title>
 <style> *{box-sizing:border-box}body{margin:0;background:#eef3f8;color:#15263b;font:15px system-ui}header{background:#10283d;color:white;padding:24px}main{display:grid;grid-template-columns:3fr 2fr;gap:20px;padding:24px}section{background:white;border:1px solid #d7e0ea;border-radius:14px;padding:20px;min-width:0}label{display:block;margin:14px 0 5px}input,select,textarea,button{font:inherit;width:100%;padding:10px;border:1px solid #bdcbd8;border-radius:8px}button{background:#087e8b;color:white;cursor:pointer;margin-top:12px}pre{background:#10283d;color:#bce4ff;padding:16px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;min-height:120px}textarea{font-family:monospace;min-height:240px}@media(max-width:800px){main{grid-template-columns:1fr}}</style>
-<header><h1>iVeri API Laboratory</h1>Sandbox only · Existing administrator authorization required</header><main><section><h2>Execution evidence</h2><p>Internal API request and response, not raw gateway wire data.</p><h3>Request</h3><pre id="request">No test executed</pre><h3>Response</h3><pre id="response">Awaiting execution</pre><button id="export">Export session JSON</button></section><section><h2>Test arguments</h2><label for="merchant">Internal merchant ID</label><input id="merchant" autocomplete="off"><label for="application">Internal application ID</label><input id="application" autocomplete="off"><label for="token">Administrator access token (memory only)</label><input id="token" type="password" autocomplete="off"><label for="operation">Operation</label><select id="operation"></select><p id="kind"></p><label for="args">Arguments (JSON)</label><textarea id="args"></textarea><button id="run">Run selected test</button><p id="status" role="status"></p></section></main>
+<header><h1>iVeri API Laboratory</h1>Sandbox only · Existing administrator authorization required</header><main><section><h2>Execution evidence</h2><p>Internal API request and response, not raw gateway wire data.</p><h3>Request</h3><pre id="request">No test executed</pre><h3>Response</h3><pre id="response">Awaiting execution</pre><button id="export">Export session JSON</button></section><section><h2>Test arguments</h2><label for="merchant">Internal merchant ID</label><input id="merchant" autocomplete="off"><label for="application">Internal application ID</label><input id="application" autocomplete="off"><label for="token">Administrator access token (memory only)</label><input id="token" type="password" autocomplete="off"><button id="load">Load configured sandbox applications</button><label for="profile">Sandbox application</label><select id="profile"><option value="">Load applications first</option></select><label for="operation">Operation</label><select id="operation"></select><p id="kind"></p><label for="args">Arguments (JSON)</label><textarea id="args"></textarea><button id="run">Run selected test</button><p id="status" role="status"></p></section></main>
 <script>
 const operations=__OPERATIONS__;
 const $=id=>document.getElementById(id), history=[];
+let profiles=[], version=1;
 operations.forEach((op,i)=>{const el=document.createElement('option');el.value=i;el.textContent=op.name;$('operation').append(el)});
-function select(){const op=operations[Number($('operation').value)];$('args').value=JSON.stringify(op.arguments,null,2);$('kind').textContent=op.kind==='gateway'?'Gateway test — explicit confirmation required':'Offline rehearsal';}
+function select(){const op=operations[Number($('operation').value)];$('args').value=JSON.stringify({...op.arguments,...('expected_version' in op.arguments?{expected_version:version}:{})},null,2);$('kind').textContent=op.kind==='gateway'?'Gateway test — explicit confirmation required':'Offline rehearsal';}
 $('operation').onchange=select;select();
+$('profile').onchange=()=>{const p=profiles[Number($('profile').value)];if(!p||$('profile').value==='')return;$('merchant').value=p.merchant_id;$('application').value=p.application_id;version=p.version;select();};
+$('load').onclick=async()=>{if(!$('token').value){$('status').textContent='Administrator token required';return;}try{const r=await fetch('/iveri-test/profiles',{credentials:'omit',headers:{Authorization:'Bearer '+$('token').value}});if(!r.ok)throw Error('HTTP '+r.status);profiles=(await r.json()).profiles;$('profile').replaceChildren();const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Select sandbox application';$('profile').append(placeholder);profiles.forEach((p,i)=>{const o=document.createElement('option');o.value=i;o.textContent=p.merchant+' / '+p.application+' (v'+p.version+')';$('profile').append(o)});if(profiles.length===1){$('profile').value='0';$('profile').onchange();}$('status').textContent=profiles.length+' sandbox applications loaded';}catch(e){$('status').textContent='Unable to load profiles';}};
 $('run').onclick=async()=>{const op=operations[Number($('operation').value)];let args;try{args=JSON.parse($('args').value)}catch{ $('status').textContent='Invalid JSON';return;}
 if(!/^[a-f0-9-]{36}$/i.test($('merchant').value)||!/^[a-f0-9-]{36}$/i.test($('application').value)||!$('token').value){$('status').textContent='Internal IDs and administrator token required';return;}
 if(op.kind==='gateway'&&!confirm('Execute this approved sandbox gateway test?'))return;
