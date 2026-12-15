@@ -593,10 +593,12 @@ def sandbox_gateway_enquiry(merchant_id: str, application_id: str, environment: 
         db.rollback()
         raise
 
-    # No provider response body, card details, reference or credentials are retained.
+    # Only allowlisted diagnostic fields are retained; no raw body or credentials.
+    gateway_evidence=None
     try:
         result=connectivity_probe.legacy_test_enquiry(cfg,reference=data.reference,
             operator_confirmed_test=True,legacy_confirmed=True)
+        gateway_evidence=getattr(result,'gateway_evidence',None)
         outcome=result.outcome
         if outcome not in ("correlated_test_response","http_review_required","response_review_required","transport_unavailable"):
             outcome="response_review_required"
@@ -612,12 +614,12 @@ def sandbox_gateway_enquiry(merchant_id: str, application_id: str, environment: 
     if audit is None:
         raise HTTPException(500,"Sandbox enquiry evidence unavailable")
     observed_at=datetime.now(timezone.utc).isoformat()
-    audit.metadata_json={**audit.metadata_json,"outcome":outcome,"http_status":code,"observed_at":observed_at}
+    audit.metadata_json={**audit.metadata_json,"outcome":outcome,"http_status":code,"observed_at":observed_at,"gateway_evidence":gateway_evidence}
     db.commit()
     return {"schema_version":1,"source":"sandbox_readonly_gateway_enquiry","environment":"sandbox",
         "profile_version":data.expected_version,"authentication":"legacy","command":"TransactionStatus",
         "outcome":outcome,"http_status":code,"observed_at":observed_at,"audit_id":audit_id,
-        "correlated_response":outcome=="correlated_test_response","authentication_verified":False,
+        "gateway_evidence":gateway_evidence,"correlated_response":outcome=="correlated_test_response","authentication_verified":False,
         "provider_certified":False,"payment_verified":False,"execution_authorized":False,
         "dispatch_enabled":False,"posting_enabled":False,"live_enabled":False}
 
@@ -691,9 +693,11 @@ def sandbox_tokenization_test(merchant_id: str, application_id: str, environment
         db.rollback()
         raise
 
+    gateway_evidence=None
     try:
         result=tokenization.tokenize_approved_test_fixture(cfg,expiry=data.expiry,
             operator_confirmed_test=True,legacy_confirmed=True,acquirer_confirmed_test_instrument=True)
+        gateway_evidence=getattr(result, 'gateway_evidence', None)
         outcome=result.outcome
         if outcome not in ("reported_test_token","review_required","uncorrelated_gateway_error","correlation_mismatch",
                            "http_review_required","response_review_required","transport_unavailable"):
@@ -739,11 +743,13 @@ def sandbox_tokenization_test(merchant_id: str, application_id: str, environment
         raise HTTPException(500,"Tokenization evidence unavailable")
     observed_at=datetime.now(timezone.utc).isoformat()
     audit.metadata_json={**audit.metadata_json,"outcome":outcome,"http_status":code,"provider_code":provider_code,"observed_at":observed_at,
-        "token_retained":retained_id is not None,"retention_status":retention_status,"retained_token_id":retained_id}
+        "token_retained":retained_id is not None,"retention_status":retention_status,"retained_token_id":retained_id,
+        "gateway_evidence":gateway_evidence}
     db.commit()
     return {"schema_version":1,"source":"sandbox_tokenization_test","environment":"sandbox",
         "profile_version":data.expected_version,"command":"PANToken","authentication":"legacy",
         "outcome":outcome,"http_status":code,"provider_code":provider_code,"observed_at":observed_at,"audit_id":audit_id,
+        "gateway_evidence":gateway_evidence,
         "token_reported":outcome=="reported_test_token","token_retained":retained_id is not None,
         "retention_status":retention_status,"retained_token_id":retained_id,
         "authentication_verified":False,"provider_certified":False,"payment_authorized":False,
@@ -1183,7 +1189,7 @@ def _debit_test_summary(audit):
         "audit_id":audit.id,"profile_version":m["profile_version"],"reference":m["reference"],
         "trace":m["trace"],"amount_minor":100,"currency":"LSL","outcome":m["outcome"],
         "http_status":m.get("http_status"),"provider_code":m.get("provider_code"),
-        "observed_at":m.get("observed_at"),"payment_verified":False,"provider_certified":False,
+        "observed_at":m.get("observed_at"),"gateway_evidence":m.get("gateway_evidence"),"payment_verified":False,"provider_certified":False,
         "execution_authorized":False,"retry_authorized":False,"posting_enabled":False,"live_enabled":False}
 
 
@@ -1233,10 +1239,12 @@ def run_sandbox_debit_certification(merchant_id: str,application_id: str,environ
     # permanently blocked started record. No replay or automatic retry route.
     outcome="response_review_required"
     status=code=request_sha256=None
+    gateway_evidence=None
     try:
         result=adapter.execute_confirmed_test(cfg,expiry=data.expiry,today=today,
             reference=reference,trace=trace,**data.model_dump(exclude={"expected_version","expiry"}))
         if type(result) is adapter.TestDebitEvidence:
+            gateway_evidence=result.gateway_evidence
             if type(result.http_status) is int and 200<=result.http_status<=599:
                 status=result.http_status
             if isinstance(result.provider_code,str) and result.provider_code.isascii() and result.provider_code.isdecimal() and 1<=len(result.provider_code)<=3:
@@ -1254,7 +1262,7 @@ def run_sandbox_debit_certification(merchant_id: str,application_id: str,environ
         db.rollback()
         raise HTTPException(409,"Certification attempt requires manual reconciliation")
     audit.metadata_json={**audit.metadata_json,"outcome":outcome,"http_status":status,
-        "provider_code":code,"request_sha256":request_sha256,"observed_at":datetime.now(timezone.utc).isoformat()}
+        "provider_code":code,"gateway_evidence":gateway_evidence,"request_sha256":request_sha256,"observed_at":datetime.now(timezone.utc).isoformat()}
     payload=_debit_test_summary(audit)
     db.commit()
     return payload
@@ -1291,7 +1299,7 @@ def _certification_status_summary(row):
         "audit_id":row.id,"debit_audit_id":m["debit_audit_id"],"profile_version":m["profile_version"],
         "reference":m["reference"],"trace":m["trace"],"amount_minor":100,"currency":"LSL",
         "outcome":m["outcome"],"http_status":m.get("http_status"),"provider_code":m.get("provider_code"),
-        "observed_at":m.get("observed_at"),"comparison":m.get("comparison","review_required"),
+        "observed_at":m.get("observed_at"),"comparison":m.get("comparison","review_required"),"gateway_evidence":m.get("gateway_evidence"),
         "payment_verified":False,"provider_certified":False,"retry_authorized":False,
         "execution_authorized":False,"posting_enabled":False,"live_enabled":False}
 
@@ -1362,12 +1370,14 @@ def observe_sandbox_certification_status(merchant_id: str,application_id: str,en
         raise HTTPException(409,"Current original certification attempt and permitted read-only observation required") from None
     outcome="response_review_required"
     status=code=None
+    gateway_evidence=None
     try:
         result=adapter.observe_confirmed_test(cfg,**terms,
             confirm_test_application=data.confirm_test_application,
             confirm_legacy_authentication=data.confirm_legacy_authentication,
             confirm_readonly_only=data.confirm_readonly_only)
         if type(result) is adapter.CertificationStatusEvidence:
+            gateway_evidence=result.gateway_evidence
             if type(result.http_status) is int and 200<=result.http_status<=599:
                 status=result.http_status
             if isinstance(result.provider_code,str) and result.provider_code.isascii() and result.provider_code.isdecimal() and 1<=len(result.provider_code)<=3:
@@ -1390,7 +1400,7 @@ def observe_sandbox_certification_status(merchant_id: str,application_id: str,en
         db.rollback()
         raise HTTPException(409,"Status observation requires manual reconciliation")
     audit.metadata_json={**audit.metadata_json,"outcome":outcome,"http_status":status,
-        "provider_code":code,"comparison":comparison,"observed_at":datetime.now(timezone.utc).isoformat()}
+        "provider_code":code,"gateway_evidence":gateway_evidence,"comparison":comparison,"observed_at":datetime.now(timezone.utc).isoformat()}
     payload=_certification_status_summary(audit)
     db.commit()
     return payload
