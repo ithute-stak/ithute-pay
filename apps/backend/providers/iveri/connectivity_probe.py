@@ -9,6 +9,7 @@ import re
 from uuid import UUID
 import httpx
 from .config import IVeriTestConfig
+from .lab_evidence import project_gateway_result
 from .contracts import NEDBANK_PORTAL, TRANSACTION_PATH
 
 MAX_RESPONSE=65536
@@ -21,6 +22,7 @@ class ProbeResult:
     provider_code: str | None = None
     execution_authorized: bool = False
     posting_enabled: bool = False
+    gateway_evidence: dict | None = None
 
 
 def _client():
@@ -79,6 +81,7 @@ def _read_enquiry(client, config, reference):
                     return ProbeResult("response_review_required",status)
                 data.extend(chunk)
         payload=json.loads(data,object_pairs_hook=_unique_pairs)
+        projection=project_gateway_result(payload)
         enquiry=payload["Enquiry"]
         if (payload["Version"]!="2.0" or payload["Direction"]!="Response"
                 or enquiry["Command"]!="TransactionStatus" or enquiry["Mode"].lower()!="test"
@@ -94,7 +97,7 @@ def _read_enquiry(client, config, reference):
         if not isinstance(code,str) or not re.fullmatch(r"[0-9]{1,4}",code):
             return ProbeResult("response_review_required",status)
         # A correlated response is connectivity evidence, never proof of payment.
-        return ProbeResult("correlated_test_response",status,code)
+        return ProbeResult("correlated_test_response",status,code,gateway_evidence=projection)
     except httpx.HTTPError:
         return ProbeResult("transport_unavailable")
     except (ValueError,KeyError,TypeError,AttributeError,OverflowError,RecursionError):
