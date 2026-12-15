@@ -691,9 +691,11 @@ def sandbox_tokenization_test(merchant_id: str, application_id: str, environment
         db.rollback()
         raise
 
+    gateway_evidence=None
     try:
         result=tokenization.tokenize_approved_test_fixture(cfg,expiry=data.expiry,
             operator_confirmed_test=True,legacy_confirmed=True,acquirer_confirmed_test_instrument=True)
+        gateway_evidence=getattr(result, 'gateway_evidence', None)
         outcome=result.outcome
         if outcome not in ("reported_test_token","review_required","uncorrelated_gateway_error","correlation_mismatch",
                            "http_review_required","response_review_required","transport_unavailable"):
@@ -739,11 +741,13 @@ def sandbox_tokenization_test(merchant_id: str, application_id: str, environment
         raise HTTPException(500,"Tokenization evidence unavailable")
     observed_at=datetime.now(timezone.utc).isoformat()
     audit.metadata_json={**audit.metadata_json,"outcome":outcome,"http_status":code,"provider_code":provider_code,"observed_at":observed_at,
-        "token_retained":retained_id is not None,"retention_status":retention_status,"retained_token_id":retained_id}
+        "token_retained":retained_id is not None,"retention_status":retention_status,"retained_token_id":retained_id,
+        "gateway_evidence":gateway_evidence}
     db.commit()
     return {"schema_version":1,"source":"sandbox_tokenization_test","environment":"sandbox",
         "profile_version":data.expected_version,"command":"PANToken","authentication":"legacy",
         "outcome":outcome,"http_status":code,"provider_code":provider_code,"observed_at":observed_at,"audit_id":audit_id,
+        "gateway_evidence":gateway_evidence,
         "token_reported":outcome=="reported_test_token","token_retained":retained_id is not None,
         "retention_status":retention_status,"retained_token_id":retained_id,
         "authentication_verified":False,"provider_certified":False,"payment_authorized":False,
