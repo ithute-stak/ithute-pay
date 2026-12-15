@@ -3,7 +3,7 @@
 Legacy authentication is opt-in, never a fallback from digest authentication.
 The operator must independently verify the test ApplicationID with the acquirer.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import re
 from uuid import UUID
@@ -22,7 +22,7 @@ class ProbeResult:
     provider_code: str | None = None
     execution_authorized: bool = False
     posting_enabled: bool = False
-    gateway_evidence: dict | None = None
+    gateway_evidence: dict | None = field(default=None, repr=False)
 
 
 def _client():
