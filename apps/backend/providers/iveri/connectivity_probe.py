@@ -81,7 +81,9 @@ def _read_enquiry(client, config, reference):
                     return ProbeResult("response_review_required",status)
                 data.extend(chunk)
         payload=json.loads(data,object_pairs_hook=_unique_pairs)
-        projection=project_gateway_result(payload)
+        projection={"request":project_gateway_result(json.loads(body)), "response":project_gateway_result(payload)}
+        if not isinstance(payload,dict) or "Enquiry" not in payload:
+            return ProbeResult("response_review_required",status,gateway_evidence=projection)
         enquiry=payload["Enquiry"]
         if (payload["Version"]!="2.0" or payload["Direction"]!="Response"
                 or enquiry["Command"]!="TransactionStatus" or enquiry["Mode"].lower()!="test"
