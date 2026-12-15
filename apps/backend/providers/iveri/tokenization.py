@@ -89,7 +89,7 @@ def _exchange(client, config, *, expiry, today):
                     return TokenizationEvidence("response_review_required", status)
                 data.extend(chunk)
         payload = json.loads(data, object_pairs_hook=_unique_pairs)
-        projection = project_gateway_result(payload)
+        projection = {'request': project_gateway_result(json.loads(body)), 'response': project_gateway_result(payload)}
         # A gateway-level failure may have no correlated Enquiry at all.
         # Preserve only a bounded nonzero numeric error code; never interpret it
         # as token evidence, authentication confirmation, or a correlated result.
