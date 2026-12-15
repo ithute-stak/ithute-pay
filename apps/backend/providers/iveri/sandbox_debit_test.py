@@ -17,6 +17,7 @@ import httpx
 from database.config.config import settings
 from .cards import classify_debit
 from .config import IVeriTestConfig
+from .lab_evidence import project_gateway_result
 from .connectivity_probe import _client, _unique_pairs, MAX_RESPONSE
 from .contracts import NEDBANK_PORTAL, TRANSACTION_PATH, test_envelope
 from .tokenization import _body as validate_test_instrument, _TEST_PAN
@@ -35,6 +36,7 @@ class TestDebitEvidence:
     posting_enabled: bool = False
     live_enabled: bool = False
     request_sha256: str | None = field(default=None,repr=False)
+    gateway_evidence: dict | None = None
 
 
 def prepare(config, *, expiry,today,reference,trace):
@@ -69,13 +71,14 @@ def _exchange(client, config, *, expiry,today,reference,trace):
                     return TestDebitEvidence("response_review_required",status)
                 data.extend(chunk)
         response=json.loads(data,object_pairs_hook=_unique_pairs)
+        projection=project_gateway_result(response)
         evidence=classify_debit(json.loads(body),response)
         if evidence.outcome=="reported_approved":
             return TestDebitEvidence("reported_test_approval",status,evidence.result_code,
-                request_sha256=hashlib.sha256(str(UUID(evidence.request_id)).encode("ascii")).hexdigest())
+                request_sha256=hashlib.sha256(str(UUID(evidence.request_id)).encode("ascii")).hexdigest(), gateway_evidence=projection)
         if evidence.outcome=="review_required":
-            return TestDebitEvidence("review_required",status,evidence.result_code)
-        return TestDebitEvidence("response_review_required",status)
+            return TestDebitEvidence("review_required",status,evidence.result_code,gateway_evidence=projection)
+        return TestDebitEvidence("response_review_required",status,gateway_evidence=projection)
     except (httpx.HTTPError,httpx.StreamError):
         return TestDebitEvidence("transport_unavailable",status)
     except (ValueError,KeyError,TypeError,AttributeError,OverflowError,RecursionError):
