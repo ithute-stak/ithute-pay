@@ -9,6 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from api.v1.router import api_router
+from routers.iveri_laboratory import router as iveri_laboratory_router
 from core.csrf import CSRFMiddleware
 from core.error_monitoring import SystemErrorMonitoringMiddleware
 from core.rate_limit import RateLimitMiddleware
@@ -70,6 +71,7 @@ app.add_middleware(
 )
 
 app.include_router(api_router, prefix=settings.API_V1_PREFIX)
+app.include_router(iveri_laboratory_router)
 
 
 @app.get('/', tags=['System'])
