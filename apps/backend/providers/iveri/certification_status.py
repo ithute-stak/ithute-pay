@@ -4,7 +4,7 @@ Uses the existing legacy TransactionStatus enquiry contract. A correlated
 response is evidence, not financial verification, settlement or authority to
 submit another Debit. The caller must bind the request to a committed attempt.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import re
@@ -28,7 +28,7 @@ class CertificationStatusEvidence:
     provider_certified: bool = False
     retry_authorized: bool = False
     posting_enabled: bool = False
-    gateway_evidence: dict | None = None
+    gateway_evidence: dict | None = field(default=None, repr=False)
 
 
 def prepare(config, *, reference,trace,expected_request_sha256=None):
