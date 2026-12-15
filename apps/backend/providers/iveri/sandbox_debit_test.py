@@ -36,7 +36,7 @@ class TestDebitEvidence:
     posting_enabled: bool = False
     live_enabled: bool = False
     request_sha256: str | None = field(default=None,repr=False)
-    gateway_evidence: dict | None = None
+    gateway_evidence: dict | None = field(default=None, repr=False)
 
 
 def prepare(config, *, expiry,today,reference,trace):
