@@ -15,6 +15,7 @@ import httpx
 
 from database.config.config import settings
 from .cards import CardToken
+from .lab_evidence import project_gateway_result
 from .config import IVeriTestConfig
 from .connectivity_probe import _client, _unique_pairs, MAX_RESPONSE
 from .contracts import NEDBANK_PORTAL, TRANSACTION_PATH
@@ -36,6 +37,7 @@ class TokenizationEvidence:
     payment_authorized: bool = False
     posting_enabled: bool = False
     live_enabled: bool = False
+    gateway_evidence: dict | None = field(default=None, repr=False)
 
 
 def _guid(value):
@@ -87,6 +89,7 @@ def _exchange(client, config, *, expiry, today):
                     return TokenizationEvidence("response_review_required", status)
                 data.extend(chunk)
         payload = json.loads(data, object_pairs_hook=_unique_pairs)
+        projection = project_gateway_result(payload)
         # A gateway-level failure may have no correlated Enquiry at all.
         # Preserve only a bounded nonzero numeric error code; never interpret it
         # as token evidence, authentication confirmation, or a correlated result.
@@ -95,7 +98,7 @@ def _exchange(client, config, *, expiry, today):
             if isinstance(result, dict) and result.get("Status") == "-1":
                 code = result.get("Code")
                 if isinstance(code, str) and re.fullmatch(r"[0-9]{1,4}", code) and int(code) != 0:
-                    return TokenizationEvidence("uncorrelated_gateway_error", status, code)
+                    return TokenizationEvidence("uncorrelated_gateway_error", status, code, gateway_evidence=projection)
             return TokenizationEvidence("response_review_required", status)
         enquiry = payload["Enquiry"]
         if (payload["Version"] != "2.0" or payload["Direction"] != "Response"
@@ -107,13 +110,13 @@ def _exchange(client, config, *, expiry, today):
         if not isinstance(code, str) or not re.fullmatch(r"[0-9]{1,4}", code) or result["Status"] not in ("-1", "0", "1"):
             return TokenizationEvidence("response_review_required", status)
         if result["Status"] != "0" or code != "0":
-            return TokenizationEvidence("review_required", status, code)
+            return TokenizationEvidence("review_required", status, code, gateway_evidence=projection)
         # The guide shows MMYYYY in the reply, versus MMYY in the request.
         if (enquiry["PAN"] != _TEST_MASK or enquiry["ExpiryDate"] != expiry[:2] + "20" + expiry[2:]):
             return TokenizationEvidence("correlation_mismatch", status)
         token = CardToken(_guid(enquiry["TransactionIndex"]), _TEST_MASK, expiry)
         request_id = _guid(enquiry["RequestID"])
-        return TokenizationEvidence("reported_test_token", status, code, token, request_id, config_binding(config))
+        return TokenizationEvidence("reported_test_token", status, code, token, request_id, config_binding(config), gateway_evidence=projection)
     except (httpx.HTTPError, httpx.StreamError):
         return TokenizationEvidence("transport_unavailable", status)
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
