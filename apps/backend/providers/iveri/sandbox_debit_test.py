@@ -71,7 +71,7 @@ def _exchange(client, config, *, expiry,today,reference,trace):
                     return TestDebitEvidence("response_review_required",status)
                 data.extend(chunk)
         response=json.loads(data,object_pairs_hook=_unique_pairs)
-        projection=project_gateway_result(response)
+        projection={"request":project_gateway_result(json.loads(body)), "response":project_gateway_result(response)}
         evidence=classify_debit(json.loads(body),response)
         if evidence.outcome=="reported_approved":
             return TestDebitEvidence("reported_test_approval",status,evidence.result_code,
