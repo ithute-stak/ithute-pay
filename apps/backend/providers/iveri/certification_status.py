@@ -14,7 +14,7 @@ import httpx
 
 from database.config.config import settings
 from .connectivity_probe import _client, _unique_pairs, MAX_RESPONSE, prepare_legacy_test_enquiry
-from .lab_evidence import project_gateway_result
+from .lab_evidence import debit_diagnostics, project_gateway_result
 from .contracts import NEDBANK_PORTAL, TRANSACTION_PATH
 from .sandbox_debit_test import TEST_AMOUNT_MINOR
 
@@ -68,10 +68,13 @@ def _exchange(client, config, *, reference,trace,expected_request_sha256=None):
                 or UUID(enquiry["ApplicationID"])!=app
                 or enquiry["OriginalMerchantReference"]!=reference
                 or UUID(tx["ApplicationID"])!=app or tx["Command"]!="Debit"
-                or tx["MerchantReference"]!=reference or tx["MerchantTrace"]!=trace
-                or tx["Amount"]!=str(TEST_AMOUNT_MINOR) or tx["Currency"]!="LSL"
+                or tx["MerchantReference"]!=reference
                 or ("Mode" in tx and tx["Mode"].lower()!="test")):
             return CertificationStatusEvidence("correlation_mismatch",status)
+        diagnostic = debit_diagnostics(tx, trace=trace, amount=str(TEST_AMOUNT_MINOR), currency="LSL")
+        if diagnostic["field_mismatches"]:
+            return CertificationStatusEvidence("correlation_mismatch", status,
+                gateway_evidence={"diagnostic": diagnostic})
         request_id=UUID(tx["RequestID"])
         if not request_id.int or (expected_request_sha256 is not None and
                 hashlib.sha256(str(request_id).encode("ascii")).hexdigest()!=expected_request_sha256):
