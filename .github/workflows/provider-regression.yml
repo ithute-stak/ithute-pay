@@ -95,6 +95,7 @@ jobs:
             tests/test_mpesa_loan_collection_preview.py \
             tests/test_mpesa_response_classification.py \
             tests/test_mpesa_callback_security.py \
+            tests/test_checkout_status.py \
             tests/test_callback_concurrency_contract.py
       - name: Publish offline provider test report
         if: always()
