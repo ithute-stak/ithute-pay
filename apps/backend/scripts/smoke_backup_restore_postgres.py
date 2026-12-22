@@ -258,7 +258,12 @@ with create_engine(dest, pool_pre_ping=True).connect() as db:
         "ithutepay-postgresql-backup-integrity"
     )
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0075_iveri_live_captures"], versions
+    assert versions == ["0076_iveri_customer_cards"], versions
+    cards = inspect(db)
+    assert cards.get_pk_constraint("iveri_customer_cards")["constrained_columns"] == ["id"]
+    assert any(c["column_names"] == ["session_digest"]
+               for c in cards.get_unique_constraints("iveri_customer_cards"))
+    assert "ck_iveri_card_mask" in {c["name"] for c in cards.get_check_constraints("iveri_customer_cards")}
     inspector = inspect(db)
     assert inspector.get_pk_constraint("iveri_live_captures")["constrained_columns"] == ["id"]
     assert {("consent_id",), ("request_id",)} <= {

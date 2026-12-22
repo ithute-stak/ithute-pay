@@ -7,6 +7,7 @@ import re
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from sqlalchemy import update
+from database.models.iveri_capture import IVeriCard as Card
 
 from database.models.iveri_capture import IVeriCapture as Claim
 from .contracts import MAX_RESPONSE, NEDBANK_PORTAL, TRANSACTION_PATH, decode_response
@@ -87,6 +88,20 @@ def _exchange(e, certificate, pan, expiry):
     return _uuid(q["RequestID"]), bytes(data)
 
 
+def _record_approval(db, e, signature, session_digest):
+    key, signer = _keys()
+    _verify(db, e, signature, signer)
+    db.add(Claim(id=str(e.enrollment), merchant_id=str(e.merchant),
+                 application_id=str(e.application), customer_id=str(e.customer),
+                 consent_id=str(e.consent), statement=consent_statement(e), signature=signature,
+                 signer_id=sha256(signer).hexdigest(), key_id=sha256(key).hexdigest(),
+                 state="claimed"))
+    db.flush()
+    db.add(Card(id=str(e.enrollment), session_digest=session_digest,
+                approved_at=int(e.started.timestamp())))
+    db.flush()
+
+
 def capture(sessions, e, signature, form):
     """Require fresh independent sessions. Only accept server-held enrollment and signature."""
     claimed = False
@@ -95,11 +110,16 @@ def capture(sessions, e, signature, form):
         pan, expiry = _card(form, e)
         with sessions.begin() as db:
             _verify(db, e, signature, signer)
-            db.add(Claim(id=str(e.enrollment), merchant_id=str(e.merchant),
-                         application_id=str(e.application), customer_id=str(e.customer),
-                         consent_id=str(e.consent), statement=consent_statement(e), signature=signature,
-                         signer_id=sha256(signer).hexdigest(), key_id=sha256(key).hexdigest(),
-                         state="claimed"))
+            row = db.get(Claim, str(e.enrollment), with_for_update=True)
+            if (row is None or row.state != "claimed" or row.statement != consent_statement(e)
+                    or row.signature != signature or row.key_id != sha256(key).hexdigest()
+                    or row.signer_id != sha256(signer).hexdigest()):
+                raise ValueError
+            result = db.execute(update(Card).where(
+                Card.id == row.id, Card.consumed_at.is_(None), Card.revoked_at.is_(None)
+            ).values(consumed_at=int(datetime.now(timezone.utc).timestamp())))
+            if result.rowcount != 1:
+                raise ValueError
         # Commit before the only HTTP attempt. A crash leaves a non-retryable claim.
         claimed = True
         with sessions.begin() as db:
@@ -121,6 +141,10 @@ def capture(sessions, e, signature, form):
                 raise ValueError
             sealed = quarantine(db, e, request_id=request, http_status=200, raw=raw, vault_key=key)
             row.ciphertext, row.request_id, row.state = sealed.envelope, str(request), "quarantined"
+            card = db.get(Card, row.id, with_for_update=True)
+            if card.revoked_at is not None or card.consumed_at is None:
+                raise ValueError
+            card.last_four = pan[-4:]
         return True
     except Exception:
         # Never propagate transport, card, SQL or validation details into a request handler.

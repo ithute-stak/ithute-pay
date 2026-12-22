@@ -25,3 +25,19 @@ class IVeriCapture(Base):
             "(state IN ('claimed','review','revoked') AND ciphertext IS NULL)",
             name="ck_iveri_capture_state"),
     )
+
+
+class IVeriCard(Base):
+    """Customer-facing projection. The encrypted token stays on the original claim."""
+    __tablename__ = "iveri_customer_cards"
+    id = sa.Column(sa.String(36), sa.ForeignKey("iveri_live_captures.id"), primary_key=True)
+    session_digest = sa.Column(sa.String(64), unique=True, nullable=False)
+    approved_at = sa.Column(sa.BigInteger, nullable=False)
+    consumed_at = sa.Column(sa.BigInteger)
+    revoked_at = sa.Column(sa.BigInteger)
+    last_four = sa.Column(sa.String(4))
+    __table_args__ = (
+        sa.CheckConstraint("last_four IS NULL OR (length(last_four) = 4 AND "
+                           "consumed_at IS NOT NULL AND revoked_at IS NULL)",
+                           name="ck_iveri_card_mask"),
+    )
