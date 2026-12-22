@@ -159,6 +159,7 @@ class CaptureTests(TestCase):
         html = app(env, response)[0]
         self.assertIn(b"agree", html)
         self.assertIn(("Cache-Control", "no-store"), response.call_args.args[1])
+        self.assertIn(("Referrer-Policy", "same-origin"), response.call_args.args[1])
         env.update(REQUEST_METHOD="POST", CONTENT_TYPE="application/x-www-form-urlencoded",
                    CONTENT_LENGTH=str(len(self.form)), HTTP_ORIGIN="https://wrong.example")
         env["wsgi.input"] = BytesIO(self.form)
@@ -225,6 +226,7 @@ class CaptureTests(TestCase):
         response = Mock()
         html = self.app(dict(env, **extra), response)[0]
         self.assertIn(("Cache-Control", "no-store"), response.call_args.args[1])
+        self.assertIn(("Referrer-Policy", "same-origin"), response.call_args.args[1])
         return response.call_args.args[0][:3], html
 
     def consent(self):
