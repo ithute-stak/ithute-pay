@@ -124,14 +124,15 @@ checkSession();
 
 @router.post("/iveri-test/3ds-return", include_in_schema=False)
 async def receive_3ds(request: Request, db: Session = Depends(get_db)):
-    """One short-lived, unverified observation. No login or payment authority."""
+    """One short-lived, signed observation. No login or payment authority."""
     from datetime import datetime, timezone, timedelta
     from database.config.config import settings
     from database.models import AuditLog
     from providers.iveri import environment_profiles as profiles
     from providers.iveri.config import IVeriTestConfig
     from providers.iveri.credential_binding import credential_revision
-    from providers.iveri.sandbox_enrollment import parse_return, start, observe
+    from providers.iveri.sandbox_enrollment import parse_return, start
+    from providers.iveri.callback_verification import issued_at, verify
     headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
                "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"}
     if (settings.IVERI_SANDBOX_3DS_ENABLED is not True or
@@ -150,13 +151,7 @@ async def receive_3ds(request: Request, db: Session = Depends(get_db)):
             raise ValueError()
         meta = audit.metadata_json
         now = datetime.now(timezone.utc)
-        created = audit.created_at
-        if created.tzinfo is None:
-            created = created.replace(tzinfo=timezone.utc)
-        if (meta["outcome"] != "issued" or meta["environment"] != "sandbox"
-                or meta["mpi"] != settings.IVERI_SANDBOX_3DS_MPI
-                or not timedelta(0) <= now-created < timedelta(minutes=10)):
-            raise ValueError()
+        created = issued_at(audit, now, settings.IVERI_SANDBOX_3DS_MPI)
         row = profiles.scope(db, audit.merchant_id, audit.resource_id, "sandbox")
         if (row is None or row.state != "staged" or row.version != meta["version"]
                 or credential_revision(row.ciphertext) != meta["revision"]):
@@ -164,13 +159,13 @@ async def receive_3ds(request: Request, db: Session = Depends(get_db)):
         profile = profiles._decode(row, audit.merchant_id)
         config = IVeriTestConfig(str(profile.certificate_id), str(profile.provider_application_id))
         form = start(config, mpi=meta["mpi"], scenario=meta["scenario"], audit_id=key, today=created.date())
-        result = observe(form, fields)
+        result = verify(form, fields, settings, created)
         audit.metadata_json = {**meta, **result, "observed_at": now.isoformat()}
         db.commit()
     except (ValueError, LookupError, TypeError, AttributeError):
         db.rollback()
         return HTMLResponse("Invalid, expired or already used simulator response.", 400, headers=headers)
-    label = ("Full authentication fields received" if result["outcome"] == "unverified_shape"
+    label = ("Sandbox authentication verified" if result["authentication_verified"]
              else "Authentication incomplete")
-    return HTMLResponse("<h1>" + label + "</h1><p>Unverified simulator return. No debit sent.</p>"
+    return HTMLResponse("<h1>" + label + "</h1><p>Signed simulator result. No debit sent.</p>"
                         '<a href="/iveri-test">Return to iPay lab</a>', headers=headers)
