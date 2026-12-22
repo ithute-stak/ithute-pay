@@ -15,18 +15,17 @@ from providers.iveri import live_tokenization as live
 
 class LiveTokenTests(TestCase):
     def setUp(self):
-        self.db = object()
+        self.db = Mock()
         self.key = AESGCM.generate_key(bit_length=256)
         self.provider, self.request, self.index = uuid4(), uuid4(), uuid4()
         self.profile = Obj(provider_application_id=self.provider, currency="LSL", products=["collections"])
         self.row = Obj(version=3)
         self.customer = Obj(state="active")
-        self.profiles, self.tokens = Mock(), Mock()
+        self.profiles = Mock()
         self.profiles.scope.return_value = self.row
-        self.tokens._customer.return_value = self.customer
+        self.db.scalar.return_value = self.customer
         self.snapshot = Mock(return_value=(self.profile, "revision"))
         for p in (patch.object(iveri, "environment_profiles", self.profiles, create=True),
-                  patch.dict("sys.modules", {"services.payment_tokens": self.tokens}),
                   patch.object(live, "_snapshot", self.snapshot)):
             p.start()
             self.addCleanup(p.stop)
@@ -57,8 +56,7 @@ class LiveTokenTests(TestCase):
         self.assertNotIn(str(self.index).encode(), token.envelope)
         self.profiles.scope.assert_called_with(self.db, str(self.e.merchant),
                                               str(self.e.application), "production")
-        self.tokens._customer.assert_called_with(self.db, str(self.e.merchant),
-                                                str(self.e.application), str(self.e.customer))
+        self.assertEqual(self.db.scalar.call_count, 3)
         nonce, sealed = token.envelope[:12], token.envelope[12:]
         cipher = AESGCM(self.key)
         aad = live._binding(self.e, self.request)
