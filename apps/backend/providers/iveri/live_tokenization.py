@@ -1,9 +1,4 @@
-"""Offline quarantine for PANToken replies. No capture route, storage or dispatch.
-
-A future trusted transport must supply the correlated response and request ID.
-Enrollment and consent IDs are server references, never proof of consent. Do not
-activate without durable consent, replay protection and a managed vault key.
-"""
+"""Scope checks and encryption for live PANToken evidence. No payment authority."""
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import json
@@ -39,15 +34,20 @@ class QuarantinedToken:
 
 
 def _current(db, merchant, application, customer):
-    from services.payment_tokens import _customer
+    from sqlalchemy import select
+    from database.models import PaymentCustomer
     from . import environment_profiles
 
     mid, aid = str(merchant), str(application)
     row = environment_profiles.scope(db, mid, aid, "production")
     profile, revision = _snapshot(row, mid, aid)
+    # profiles.scope locked the active live application and its merchant.
+    owner = db.scalar(select(PaymentCustomer).where(
+        PaymentCustomer.application_id == aid, PaymentCustomer.id == str(customer)
+    ).with_for_update().execution_options(populate_existing=True))
     if (profile.currency != "LSL" or "collections" not in profile.products
             or type(row.version) is not int or row.version < 1
-            or _customer(db, mid, aid, str(customer)).state != "active"):
+            or owner is None or owner.state != "active"):
         raise ValueError("Unavailable enrollment scope")
     return _uuid(profile.provider_application_id), row.version, revision
 
@@ -90,7 +90,7 @@ def _parse(raw, provider, request_id, now):
 
 
 def quarantine(db, enrollment, *, request_id, http_status, raw, vault_key):
-    """Seal a synthetic reply under a dedicated 256-bit key. Never log inputs."""
+    """Seal a correlated reply under a dedicated 256-bit key. Never log inputs."""
     try:
         e = enrollment
         if (type(e) is not Enrollment or type(raw) is not bytes

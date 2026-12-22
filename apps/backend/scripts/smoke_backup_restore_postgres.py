@@ -258,8 +258,13 @@ with create_engine(dest, pool_pre_ping=True).connect() as db:
         "ithutepay-postgresql-backup-integrity"
     )
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0074_lending_mpesa_requests"], versions
+    assert versions == ["0075_iveri_live_captures"], versions
     inspector = inspect(db)
+    assert inspector.get_pk_constraint("iveri_live_captures")["constrained_columns"] == ["id"]
+    assert {("consent_id",), ("request_id",)} <= {
+        tuple(c["column_names"]) for c in inspector.get_unique_constraints("iveri_live_captures")}
+    assert "ck_iveri_capture_state" in {
+        c["name"] for c in inspector.get_check_constraints("iveri_live_captures")}
     assert inspector.get_pk_constraint("lending_mpesa_requests")["constrained_columns"] == ["id"]
     assert {"uq_lending_request_key", "uq_lending_request_reference"} <= {c["name"] for c in inspector.get_unique_constraints("lending_mpesa_requests")}
     assert {"ck_lending_request_test_amount", "ck_lending_request_kind", "ck_lending_request_identifiers", "ck_lending_request_lifecycle"} <= {c["name"] for c in inspector.get_check_constraints("lending_mpesa_requests")}

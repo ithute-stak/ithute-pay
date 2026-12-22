@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = 'development'
     # Explicit operator opt-in for acquirer-approved read-only Test enquiries only.
     # Internal merchant UUID/application UUID -> independently approved provider identifiers.
+    IVERI_LIVE_CAPTURE_ENABLED: bool = False
+    IVERI_LIVE_VAULT_KEY_HEX: str = Field(default="", repr=False)
+    IVERI_LIVE_CONSENT_PUBLIC_KEY_HEX: str = Field(default="", repr=False)
     IVERI_LIVE_PROFILE_PINS: dict[str, dict[str, str]] = Field(default_factory=dict, repr=False)
     IVERI_SANDBOX_READONLY_ENABLED: bool = False
     IVERI_SANDBOX_TOKENIZATION_ENABLED: bool = False

@@ -1,3 +1,4 @@
+from database.models.iveri_capture import IVeriCapture
 from database.models.lending_company import LendingCompanyBinding
 from database.models.lending_mpesa_request import LendingMpesaRequest
 from database.models.mpesa_certification import MpesaCertificationEvidence, MpesaCertificationReview
@@ -77,7 +78,7 @@ __all__ = [
     'CardRefundOriginal', 'CardRefundDraft',
     'CardBatch', 'CardBatchItem',
     'CardInstallment',
-    'CardConsent',
+    'CardConsent', 'IVeriCapture',
     'PaymentToken',
     'PaymentCustomer',
     'CollectionDraft',
