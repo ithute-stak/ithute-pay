@@ -1553,10 +1553,12 @@ class Start3DS(BaseModel):
 def start_3ds(merchant_id: str, application_id: str, environment: profiles.Environment,
               data: Start3DS, db: Session=Depends(get_db), user: User=Depends(_network_admin)):
     from providers.iveri.sandbox_enrollment import start
+    from providers.iveri.callback_verification import trust
     if (environment != "sandbox" or settings.IVERI_SANDBOX_3DS_ENABLED is not True
             or settings.IVERI_SANDBOX_3DS_MPI != data.mpi):
         raise HTTPException(409, "3DS sandbox or selected MPI unavailable")
     try:
+        trust(settings)
         row = profiles.scope(db, merchant_id, application_id, environment)
         if row is None or row.version != data.expected_version or row.state != "staged":
             raise ValueError()
@@ -1580,4 +1582,4 @@ def start_3ds(merchant_id: str, application_id: str, environment: profiles.Envir
         return {"endpoint": form.endpoint, "fields": form.fields, "debit_authorized": False}
     except (ValueError, LookupError):
         db.rollback()
-        raise HTTPException(409, "Check the test profile, pinned ID and 60-second cooldown") from None
+        raise HTTPException(409, "Check callback trust, the test profile, pinned ID and 60-second cooldown") from None
