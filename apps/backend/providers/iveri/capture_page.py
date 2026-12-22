@@ -36,6 +36,7 @@ def capture_page(sessions, origin, authenticated_consent):
             e, signature = authenticated_consent(env.get("HTTP_COOKIE", ""))
             if method == "GET":
                 return respond("200 OK", f"""<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Save a card | iPay</title><main><h1>Save a card</h1>
 <form method="post" action="/save-card" autocomplete="off">
 <input type="hidden" name="enrollment" value="{e.enrollment}">
@@ -43,13 +44,13 @@ def capture_page(sessions, origin, authenticated_consent):
  minlength="12" maxlength="19" required></label></p>
 <p><label>Expiry (MMYY) <input inputmode="numeric" name="expiry" maxlength="4" required></label></p>
 <p><label><input type="checkbox" name="agree" value="yes" required> {TERMS}</label></p>
-<button>Save card securely</button></form></main></html>""")
+<button>Save card securely</button></form><p><a href="/cards">Back to my cards</a></p></main></html>""")
             if method == "POST":
                 length = int(env["CONTENT_LENGTH"])
                 if 0 < length <= 128:
                     body = env["wsgi.input"].read(length)
                     if len(body) == length and capture(sessions, e, signature, body):
-                        return respond("200 OK", "Card token received for review. No payment was made.")
+                        return respond("200 OK", 'Card token received for review. No payment was made. <a href="/cards">View my cards</a>')
         except Exception:
             pass
         return respond("400 Bad Request", "Card enrollment unavailable. Contact support.")
