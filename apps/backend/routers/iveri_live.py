@@ -11,6 +11,7 @@ from database.models import Application, Merchant
 from database.models.iveri import IVeriEnvironmentProfile
 from database.session import get_db
 from providers.iveri.environment_profiles import summary
+from providers.iveri.live_authorization import local_controls
 from routers.merchant_network_admin import _network_admin
 
 router = APIRouter()
@@ -20,6 +21,8 @@ LABELS = {
     "staged_profile": "Production profile saved",
     "scope_bound_envelope": "Merchant and application match",
     "credential_format": "Credential format",
+    "live_identity": "Independent live ID and Legacy certificate match",
+    "collection_policy": "LSL collection scope and limit",
     "requested_products": "Products requested",
     "callback_registration": "Callback URL saved",
     "three_ds_return_registration": "3DS return URL saved",
@@ -60,7 +63,12 @@ def readiness(db: Session = Depends(get_db), user=Depends(_network_admin)):
                Application.environment == "live", Application.status == "active",
                Merchant.status == "active")
         .order_by(Merchant.name, Application.name)).all()
-    cards = "".join(render_card(m, a, summary(row, "production", str(m.id))) for row, a, m in rows)
+    def card(row, app, merchant):
+        assessment = summary(row, "production", str(merchant.id))
+        assessment["local_checks"].update(local_controls(row, merchant.id, app.id))
+        return render_card(merchant, app, assessment)
+
+    cards = "".join(card(row, a, m) for row, a, m in rows)
     return HTMLResponse(PAGE.replace("__CARDS__", cards or "<p>No staged production profiles.</p>"),
         headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
                  "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; "
