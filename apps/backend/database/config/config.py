@@ -21,6 +21,14 @@ class Settings(BaseSettings):
     IVERI_SANDBOX_READONLY_ENABLED: bool = False
     IVERI_SANDBOX_TOKENIZATION_ENABLED: bool = False
     IVERI_SANDBOX_DEBIT_TEST_ENABLED: bool = False
+    IVERI_SANDBOX_JWT_CONTRACT_CONFIRMED: bool = False
+    IVERI_SANDBOX_JWT_ISSUER: str = ""
+    IVERI_SANDBOX_JWT_AUDIENCE: str = ""
+    IVERI_SANDBOX_JWT_PUBLIC_KEY: str = ""
+    IVERI_SANDBOX_3DS_ENABLED: bool = False
+    IVERI_SANDBOX_3DS_MPI: str = ""
+    IVERI_SANDBOX_TEST_APPLICATION_ID: str = ""
+    IVERI_SANDBOX_TOKEN_DEBIT_ENABLED: bool = False
     DEBUG: bool = True
     EXPOSE_ERROR_DETAILS: bool = False
     APP_TIMEZONE: str = 'Africa/Maseru'

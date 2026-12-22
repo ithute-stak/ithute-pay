@@ -17,7 +17,9 @@ def test_lab_browser():
     observation = dict(trace="TRACE", profile_version=2, debit_audit_id=attempt["audit_id"], reference="SAMPLE",
                        outcome="correlation_mismatch", gateway_evidence={
                            "diagnostic": {"field_mismatches": {"MerchantTrace": "missing"}}})
-    replies = {"/api/v1/auth/me": {"role": "platform_admin"},
+    ledger_base = base.rsplit("/", 1)[0]
+    token = str(uuid4())
+    replies = {ledger_base + "/sandbox-tokens": {"tokens": [{"id":token, "version":3}]},"/api/v1/auth/me": {"role": "platform_admin"},
                "/iveri-test/profiles": {"profiles": [profile]},
                base: {"environment": "sandbox", "attempt": attempt},
                base + "/status": {"environment": "sandbox", "observations": [
@@ -74,7 +76,37 @@ def test_lab_browser():
         expect(page.locator("#ledger")).to_contain_text("MerchantTrace")
         assert "255" in page.inner_text("#ledger")
         assert "unrelated" not in page.inner_text("#ledger")
+        page.select_option("#operation", label=page.locator("#operation option").all_text_contents()[-1])
+        page.click("#readTokens")
+        page.select_option("#tokenList", "0")
+        assert page.input_value("#arg-token_id") == token
+        assert page.input_value("#arg-token_version") == "3"
+        assert not page.is_checked("#arg-confirm_non_3ds_cit")
+        page.select_option("#operation", label=page.locator("#operation option").all_text_contents()[-2])
+        page.select_option("#arg-mpi", "cybersource")
+        page.select_option("#arg-scenario", "challenge")
+        assert json.loads(page.input_value("#args"))["mpi"] == "cybersource"
         assert all(method == "GET" for method, _ in calls)
+        # Prevent navigation and inspect the exact form submitted by the console.
+        page.evaluate("""() => {
+            window.sent = null;
+            HTMLFormElement.prototype.submit = function() {
+                window.sent = {action:this.action, fields:Object.fromEntries(new FormData(this))};
+            };
+        }""")
+        replies[ledger_base+"/3ds-enrollment"] = {
+            "endpoint":"https://portal.nedsecure.co.za/threedsecure/EnrollmentInitial",
+            "fields":dict(Amount="100", Currency="LSL", MerchantReference="lab3ds-sample",
+                PAN="private-test-fixture", ApplicationID="test-app", ExpiryDate="012029",
+                ReturnUrl="https://api.pay.ithute.co.ls/iveri-test/3ds-return")}
+        page.on("dialog", lambda dialog: dialog.accept())
+        for name in ("confirm_test_application", "confirm_test_instrument", "confirm_mpi"):
+            page.check("#arg-"+name)
+        page.click("#run")
+        expect(page.locator("#response")).to_contain_text("browser_handoff")
+        assert page.evaluate("window.sent.fields.PAN") == "private-test-fixture"
+        assert "private-test-fixture" not in page.inner_text("#response")
+        assert calls[-1] == ("POST", ledger_base+"/3ds-enrollment")
         assert not errors, errors
         browser.close()
 

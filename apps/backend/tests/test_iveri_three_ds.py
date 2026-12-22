@@ -71,3 +71,89 @@ def test_reject_invalid_evidence(key, value, outcome):
     evidence = inspect_untrusted_result(enrollment(), data)
     assert evidence.outcome == outcome
     assert not evidence.debit_fields
+
+
+@pytest.fixture(scope="module")
+def signer():
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+@pytest.fixture
+def signed(signer):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from cryptography.hazmat.primitives import serialization
+    import jwt
+    now = datetime.now(timezone.utc)
+    public = signer.public_key().public_bytes(serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+    settings = SimpleNamespace(IVERI_SANDBOX_JWT_ISSUER="test-issuer",
+        IVERI_SANDBOX_JWT_AUDIENCE="test-audience", IVERI_SANDBOX_JWT_PUBLIC_KEY=public,
+        IVERI_SANDBOX_JWT_CONTRACT_CONFIRMED=True)
+    fields = result_fixture()
+    for name in ("JWT", "PAN", "TransactionIndex", "PANFormat", "ExpiryDate", "ReturnUrl"):
+        fields.pop(name, None)
+    fields["ThreeDSecure_TransactionStatus"] = "Y"
+
+    def issue(**changes):
+        claims = dict(fields, iss="test-issuer", aud="test-audience",
+                      iat=int(now.timestamp()), exp=int(now.timestamp())+120)
+        claims.update(changes)
+        return jwt.encode(claims, signer, algorithm="RS256")
+
+    fields["JWT"] = issue()
+    return settings, fields, now, issue
+
+
+def test_verified_return_cannot_debit(signed):
+    from providers.iveri.callback_verification import verify
+    settings, fields, now, issue = signed
+    assert verify(enrollment(), fields, settings, now) == {
+        "outcome":"sandbox_authenticated", "signature_verified":True,
+        "authentication_verified":True, "debit_authorized":False}
+    fields["ThreeDSecure_TransactionStatus"] = "N"
+    fields.pop("JWT")
+    fields["JWT"] = issue()
+    result = verify(enrollment(), fields, settings, now)
+    assert not result["authentication_verified"] and not result["debit_authorized"]
+
+
+@pytest.mark.parametrize("changes", [
+    {"iss":"other"}, {"aud":"other"}, {"iat":1}, {"exp":1}, {"Amount":"1"},
+    {"ApplicationID":CERT}, {"MerchantReference":"wrong"}, {"Currency":"ZAR"},
+    {"ResultCode":"1"}, {"ThreeDSecure_PAResStatus":"N"},
+    {"CardHolderAuthenticationData":None}, {"ThreeDSecure_DSTransID":CERT}])
+def test_signed_claims_must_match(signed, changes):
+    from providers.iveri.callback_verification import verify
+    settings, fields, now, issue = signed
+    fields.pop("JWT")
+    fields["JWT"] = issue(**changes)
+    with pytest.raises(ValueError):
+        verify(enrollment(), fields, settings, now)
+
+
+def test_untrusted_callback_never_passes(signed):
+    from providers.iveri.callback_verification import verify
+    settings, fields, now, _ = signed
+    for token in ("", "invalid", fields["JWT"][:-12]+"AAAAAAAAAAAA"):
+        with pytest.raises(ValueError):
+            verify(enrollment(), dict(fields, JWT=token), settings, now)
+    settings.IVERI_SANDBOX_JWT_CONTRACT_CONFIRMED = False
+    with pytest.raises(ValueError):
+        verify(enrollment(), fields, settings, now)
+
+
+def test_callback_replay_and_expiry(signed):
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from providers.iveri.callback_verification import issued_at
+    _, _, now, _ = signed
+    audit = SimpleNamespace(created_at=now, metadata_json=dict(
+        outcome="issued", environment="sandbox", mpi="bankserv"))
+    assert issued_at(audit, now, "bankserv") == now
+    with pytest.raises(ValueError):
+        issued_at(audit, now+timedelta(minutes=10), "bankserv")
+    audit.metadata_json["outcome"] = "sandbox_authenticated"
+    with pytest.raises(ValueError):
+        issued_at(audit, now, "bankserv")
