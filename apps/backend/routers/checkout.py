@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from core.access_control import MerchantContext, idempotency_key, merchant_context
 from database.config.config import settings
 from database.session import get_db
-from database.models import CheckoutSession, PaymentLink
+from database.models import CheckoutSession, PaymentLink, PaymentIntent
 from database.schemas.checkout import CheckoutSessionCreate, CheckoutSessionOut, PaymentLinkCreate, PaymentLinkOut
 from services.idempotency import get_existing, save_record
 from utils.helpers import json_hash, public_id, utcnow
@@ -121,3 +121,31 @@ def get_payment_link(link_id: str, db: Session = Depends(get_db), ctx: MerchantC
                                               PaymentLink.application_id == ctx.application.id))
     if not row: raise HTTPException(status_code=404, detail="Payment link not found")
     return _link_out(row)
+
+
+
+@router.get("/checkout-sessions/{session_id}/collection")
+def checkout_collection(session_id: str, db: Session = Depends(get_db),
+                        ctx: MerchantContext = Depends(merchant_context)):
+    """Fetch the linked intent without replaying collection or exposing payer details."""
+    session = db.scalar(select(CheckoutSession).where(
+        CheckoutSession.public_id == session_id,
+        CheckoutSession.application_id == ctx.application.id,
+        CheckoutSession.merchant_id == ctx.merchant.id))
+    if not session:
+        raise HTTPException(404, "Checkout not found")
+    result = dict(session=session.public_id, application=ctx.application.id, merchant=ctx.merchant.id,
+                  environment=ctx.application.environment, reference=session.reference,
+                  amount=str(session.amount), currency=session.currency, status=session.status,
+                  expires_at=session.expires_at, payment=None)
+    if session.payment_intent_id:
+        intent = db.scalar(select(PaymentIntent).where(
+            PaymentIntent.id == session.payment_intent_id,
+            PaymentIntent.application_id == ctx.application.id,
+            PaymentIntent.merchant_id == ctx.merchant.id))
+        if not intent or (intent.amount, intent.currency, intent.reference) != (
+                session.amount, session.currency, session.reference):
+            raise HTTPException(409, "Checkout requires reconciliation")
+        result["payment"] = dict(id=intent.public_id, status=intent.status, provider=intent.provider,
+                                 amount=str(intent.amount), currency=intent.currency, reference=intent.reference)
+    return result

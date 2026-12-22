@@ -66,7 +66,8 @@ def public_checkout(token: str, db: Session = Depends(get_db)):
 
 @router.post("/checkout-sessions/{token}/pay")
 async def public_checkout_pay(token: str, payload: PublicCheckoutPay, db: Session = Depends(get_db)):
-    row = db.scalar(select(CheckoutSession).where(CheckoutSession.token == token))
+    # Serialize intent assignment before confirm_payment claims provider dispatch.
+    row = db.scalar(select(CheckoutSession).where(CheckoutSession.token == token).with_for_update())
     if not row: raise HTTPException(status_code=404, detail="Checkout session not found")
     if row.status not in {"open", "processing"}: raise HTTPException(status_code=409, detail="Checkout session is not open")
     if _expired(row.expires_at):
