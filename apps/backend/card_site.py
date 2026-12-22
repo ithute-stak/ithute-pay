@@ -1,0 +1,214 @@
+"""Single-worker iPay card portal. No card capture, consent signing or payments."""
+from hashlib import sha256
+import json
+import os
+from html import escape
+from services.customer_onboarding import routes, verified_scope, TERMS, VERSION
+import re
+import secrets
+from threading import Lock
+from time import time
+from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from database.config.config import settings
+from providers.iveri.customer_card_page import customer_page
+from providers.iveri.customer_cards import Identity, assertion
+from services import ithute_auth as oidc
+
+HOST = "cards.pay.ithute.co.ls"
+ORIGIN = "https://" + HOST
+CLIENT = "ipay-customer-cards"
+FLOW = "__Host-ipay-flow"
+SESSION = "__Host-ipay-cards"
+if (settings.IVERI_LIVE_CAPTURE_ENABLED or settings.IVERI_LIVE_VAULT_KEY_HEX or
+        not settings.ITHUTE_AUTH_ENABLED or settings.ITHUTE_AUTH_AUDIENCE != CLIENT or
+        oidc.redirect_uri() != ORIGIN + "/oidc/callback" or
+        oidc.issuer() != "https://auth.ithute.co.ls" or
+        oidc.jwks_url() != oidc.issuer() + "/.well-known/jwks.json"):
+    raise RuntimeError("Unsafe card portal configuration")
+
+key = Ed25519PrivateKey.generate()
+flows, sessions = {}, {}
+lock = Lock()
+
+
+def cache(items, token, ttl=None, value=None, consume=False):
+    now = time()
+    digest = sha256(token.encode()).digest()
+    with lock:
+        for old in [k for k, v in items.items() if v[0] <= now]:
+            del items[old]
+        if ttl is not None:
+            if len(items) >= 2048:
+                raise ValueError
+            items[digest] = (now + ttl, value)
+        else:
+            return (items.pop(digest) if consume else items[digest])[1]
+
+
+def cookie(env, name):
+    found = [v.strip().partition("=")[2] for v in env.get("HTTP_COOKIE", "").split(";")
+             if v.strip().partition("=")[0] == name]
+    return found[0] if len(found) == 1 and re.fullmatch("[0-9a-f]{64}", found[0]) else ""
+
+
+def issue(name, value, age):
+    return ("Set-Cookie", f"{name}={value}; Path=/; Max-Age={age}; Secure; HttpOnly; SameSite=Lax")
+
+
+def resolve(secret):
+    subject, sid, stamp, selected, identity = cache(sessions, secret)
+    if identity is None or verified_scope(Storage, routes()[selected], subject, sid) != (
+            identity.merchant, identity.application, identity.customer):
+        raise ValueError
+    return identity, key.sign(assertion(ORIGIN, identity, secret))
+
+
+class Storage:
+    @staticmethod
+    def begin():
+        if not os.getenv("DATABASE_URL") or not settings.DATA_ENCRYPTION_KEY:
+            raise ValueError
+        from database.session import SessionLocal
+        return SessionLocal.begin()
+
+
+def disabled(*args):
+    raise ValueError
+
+
+manage = customer_page(Storage, ORIGIN, resolve, key.public_key().public_bytes_raw(), disabled)
+SHELL = """<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>My cards | iPay</title><link rel="stylesheet" href="/style.css">
+<main><header><strong>iPay</strong> <span>Card management</span></header>
+<section><h1>My cards</h1>{content}</section>
+<footer>Card enrollment and card payments are disabled.</footer></main></html>"""
+CSS = """*{box-sizing:border-box}body{background:#f0f6f7;color:#123047;font:17px/1.55 system-ui;margin:0}
+main{max-width:580px;margin:10vh auto;padding:22px}header{display:flex;align-items:center;gap:16px}
+strong{font-size:32px;letter-spacing:-1.5px;color:#006857}span,footer{font-size:14px;color:#496373}
+section{margin:24px 0;padding:clamp(20px,6vw,40px);background:white;border-radius:22px;border:1px solid #d9e6e8}
+h1{margin:0;letter-spacing:-1px}p{margin:12px 0 25px}a,button{display:inline-block;text-decoration:none;
+border:none;font:inherit;font-weight:600;background:#006857;color:white;padding:12px 19px;border-radius:10px;cursor:pointer}"""
+LOGIN = '<p>Sign in with your Ithute account to check your linked cards.</p><a href="/login">Sign in with Ithute</a>'
+def csrf(secret, name, route):
+    import hmac
+    return hmac.digest(bytes.fromhex(secret), (name + repr(route) + VERSION + TERMS).encode(), "sha256").hex()
+
+
+def choices(token):
+    forms = []
+    for name, route in routes().items():
+        forms.append(f"""<form method="post" action="/onboard">
+<h2>{escape(route.label)}</h2>
+<input type="hidden" name="route" value="{name}">
+<input type="hidden" name="csrf" value="{csrf(token, name, route)}">
+<button name="open" value="yes">Open existing profile</button>
+<p><label><input type="checkbox" name="agree" value="yes"> {escape(TERMS)}</label></p>
+<button name="join" value="yes">Create and link profile</button></form>""")
+    return ("<p>Choose your verified account. Lender access requires an active, verified borrower account.</p>"
+            + ("".join(forms) or "<p>Onboarding is closed.</p>")
+            + '<hr><form method="post" action="/logout"><button>Sign out</button></form>')
+
+
+def application(env, start):
+    def respond(status, content="", location=None, cookies=(), css=False):
+        headers = [("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
+                   ("Content-Type", ("text/css" if css else "text/html") + "; charset=utf-8"),
+                   ("Referrer-Policy", "same-origin"),
+                   ("Content-Security-Policy", "default-src 'none'; style-src 'self'; frame-ancestors 'none'; "
+                    "base-uri 'none'; form-action 'self'")]
+        if location:
+            headers.append(("Location", location))
+        start(status, headers + list(cookies))
+        return [(content if css else SHELL.format(content=content)).encode()]
+
+    path, method, query = env["PATH_INFO"], env["REQUEST_METHOD"], env.get("QUERY_STRING", "")
+    if (env.get("HTTP_HOST") != HOST or env["wsgi.url_scheme"] != "https"
+            or path not in {"/", "/cards", "/login", "/logout", "/onboard", "/profiles", "/style.css", "/oidc/callback"}
+            or (query and path != "/oidc/callback") or method != ("POST" if path in ("/logout", "/onboard") else "GET")):
+        return respond("404 Not Found", "Unavailable")
+    try:
+        if path == "/style.css":
+            return respond("200 OK", CSS, css=True)
+        token = cookie(env, SESSION)
+        if path == "/logout":
+            if env.get("HTTP_ORIGIN") != ORIGIN:
+                raise ValueError
+            if token:
+                try:
+                    cache(sessions, token, consume=True)
+                except KeyError:
+                    pass
+            return respond("303 See Other", location="/cards", cookies=[issue(SESSION, "", 0), issue(FLOW, "", 0)])
+        if path == "/login":
+            verifier, challenge, state, nonce = oidc.new_oidc_state()
+            flow = secrets.token_hex(32)
+            cache(flows, flow, 300, (verifier, state, nonce))
+            url = oidc.authorization_url(state=state, nonce=nonce, code_challenge=challenge)
+            return respond("303 See Other", location=url, cookies=[issue(FLOW, flow, 300)])
+        if path == "/oidc/callback":
+            args = parse_qs(query, strict_parsing=True, max_num_fields=2, keep_blank_values=True)
+            if set(args) != {"state", "code"} or not 0 < len(args["code"][0]) <= 512:
+                raise ValueError
+            verifier, state, nonce = cache(flows, cookie(env, FLOW), consume=True)
+            if not secrets.compare_digest(state, args["state"][0]):
+                raise ValueError
+            tokens = oidc.exchange_code(code=args["code"][0], code_verifier=verifier)
+            claims = oidc.decode_id_token(tokens["id_token"], nonce=nonce)
+            access = oidc.decode_access_token(tokens["access_token"])
+            if (any(claims[k] != access[k] for k in ("sub", "sid", "aud")) or claims["aud"] != CLIENT
+                    or not 0 <= time() - claims["iat"] < 300):
+                raise ValueError
+            subject = str(UUID(claims["sub"]))
+            ttl = int(min(claims["exp"], access["exp"], claims["iat"] + 300) - time())
+            if ttl < 1:
+                raise ValueError
+            secret = secrets.token_hex(32)
+            cache(sessions, secret, ttl, (subject, UUID(claims["sid"]), claims["iat"], None, None))
+            return respond("303 See Other", location="/cards",
+                           cookies=[issue(SESSION, secret, ttl), issue(FLOW, "", 0)])
+        try:
+            subject, sid, stamp, selected, identity = cache(sessions, token)
+        except KeyError:
+            return respond("200 OK", LOGIN)
+        if path == "/onboard":
+            if (env.get("HTTP_ORIGIN") != ORIGIN or env.get("HTTP_TRANSFER_ENCODING")
+                    or env.get("HTTP_CONTENT_ENCODING")
+                    or env.get("CONTENT_TYPE") != "application/x-www-form-urlencoded"):
+                raise ValueError
+            length = int(env["CONTENT_LENGTH"])
+            if not 0 < length <= 180:
+                raise ValueError
+            data = env["wsgi.input"].read(length)
+            match = re.fullmatch(rb"route=([a-z][a-z0-9_-]{0,39})&csrf=([0-9a-f]{64})&(open=yes|agree=yes&join=yes)", data)
+            if not match or len(data) != length:
+                raise ValueError
+            name = match[1].decode()
+            route = routes()[name]
+            if not secrets.compare_digest(csrf(token, name, route), match[2].decode()):
+                raise ValueError
+            try:
+                scope = verified_scope(Storage, route, subject, sid, consent=match[3] == b"agree=yes&join=yes")
+            except Exception:
+                return respond("403 Forbidden", '<p>We could not verify this profile. Contact your provider.</p>'
+                               '<a href="/profiles">Back to profiles</a>')
+            # Rotate the cookie on profile changes without extending the original session.
+            secret = secrets.token_hex(32)
+            with lock:
+                end, _ = sessions.pop(sha256(token.encode()).digest())
+                if end <= time():
+                    raise ValueError
+                sessions[sha256(secret.encode()).digest()] = (end, (subject, sid, stamp, name,
+                                                                   Identity(*scope, sid, stamp)))
+            return respond("303 See Other", location="/cards",
+                           cookies=[issue(SESSION, secret, max(1, int(end-time())))])
+        if identity is None or path == "/profiles":
+            return respond("200 OK", choices(token))
+        if path == "/":
+            return respond("303 See Other", location="/cards")
+        return manage(env, start)
+    except Exception:
+        return respond("400 Bad Request", '<p>Sign-in could not be verified.</p><a href="/cards">Return to iPay</a>')
