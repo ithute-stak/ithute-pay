@@ -56,6 +56,10 @@ def prepare(config, *, expiry,today,reference,trace):
 
 def _exchange(client, config, *, expiry,today,reference,trace):
     body=prepare(config,expiry=expiry,today=today,reference=reference,trace=trace)
+    return _send(client, body, trace)
+
+
+def _send(client, body, trace):
     status=None
     try:
         with client.stream("POST",NEDBANK_PORTAL+TRANSACTION_PATH,content=body,
@@ -98,3 +102,36 @@ def execute_confirmed_test(config, *, expiry,today,reference,trace,
     prepare(config,expiry=expiry,today=today,reference=reference,trace=trace)
     with _client() as client:
         return _exchange(client,config,expiry=expiry,today=today,reference=reference,trace=trace)
+
+
+def require_test_id(config):
+    """The operator pins the acquirer-issued Test Application ID independently."""
+    if (type(config) is not IVeriTestConfig or config.live_enabled is not False
+            or config.portal != NEDBANK_PORTAL
+            or UUID(config.test_application_id) != UUID(settings.IVERI_SANDBOX_TEST_APPLICATION_ID)):
+        raise ValueError("Unapproved test application")
+
+
+def prepare_token_debit(config, token, *, today, reference, trace):
+    from decimal import Decimal
+    from .cards import build_tokenized_cit, CardToken
+    from .tokenization import _TEST_MASK
+    require_test_id(config)
+    if type(token) is not CardToken or token.masked_pan != _TEST_MASK:
+        raise ValueError("Only the retained simulator fixture is eligible")
+    # Reuse fixed expiry, reference, trace and environment validation.
+    prepare(config, expiry=token.expiry, today=today, reference=reference, trace=trace)
+    packet = build_tokenized_cit(config, token, amount=Decimal("1.00"), currency="LSL",
+                                 reference=reference, trace=trace)
+    return json.dumps(packet, separators=(",", ":")).encode("ascii")
+
+
+def execute_token_debit(config, token, *, today, reference, trace, confirmed):
+    if (settings.IVERI_SANDBOX_DEBIT_TEST_ENABLED is not True
+            or settings.IVERI_SANDBOX_TOKEN_DEBIT_ENABLED is not True
+            or settings.IVERI_SANDBOX_TOKENIZATION_ENABLED is not True
+            or confirmed is not True):
+        raise ValueError("Non-3DS simulator debit disabled")
+    body = prepare_token_debit(config, token, today=today, reference=reference, trace=trace)
+    with _client() as client:
+        return _send(client, body, trace)
