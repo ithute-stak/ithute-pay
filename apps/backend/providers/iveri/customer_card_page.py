@@ -56,7 +56,7 @@ def customer_page(sessions, origin, resolve, verification_key, sign):
     def page(env, start_response):
         def reply(status, body, location=None):
             headers = [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store"),
-                       ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
+                       ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "same-origin"),
                        ("Strict-Transport-Security", "max-age=31536000"),
                        ("Content-Security-Policy", "default-src 'none'; base-uri 'none'; "
                         f"style-src 'sha256-{_HASH}'; form-action 'self'; frame-ancestors 'none'")]
