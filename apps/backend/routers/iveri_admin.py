@@ -1179,6 +1179,18 @@ class SandboxDebitCertificationRequest(BaseModel):
     confirm_lsl_test_debit: Literal[True]
 
 
+class TokenDebitRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    expected_version: int = Field(gt=0)
+    token_id: str = Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    token_version: int = Field(ge=0)
+    confirm_test_application: Literal[True]
+    confirm_legacy_authentication: Literal[True]
+    confirm_test_instrument: Literal[True]
+    confirm_lsl_test_debit: Literal[True]
+    confirm_non_3ds_cit: Literal[True]
+
+
 SANDBOX_DEBIT_ACTION="iveri.sandbox_debit_certification.attempt"
 SANDBOX_DEBIT_PATH=PROFILE_PATH+"/debit-certification-test"
 
@@ -1197,6 +1209,16 @@ def _debit_test_summary(audit):
 def run_sandbox_debit_certification(merchant_id: str,application_id: str,environment: profiles.Environment,
                                     data: SandboxDebitCertificationRequest,db: Session=Depends(get_db),
                                     user: User=Depends(_network_admin)):
+    return _claim_debit(merchant_id, application_id, environment, data, db, user)
+
+
+@router.post(PROFILE_PATH+"/token-debit-test")
+def token_debit_test(merchant_id: str, application_id: str, environment: profiles.Environment,
+                     data: TokenDebitRequest, db: Session=Depends(get_db), user: User=Depends(_network_admin)):
+    return _claim_debit(merchant_id, application_id, environment, data, db, user)
+
+
+def _claim_debit(merchant_id, application_id, environment, data, db, user):
     from uuid import uuid4
     import hashlib
     from providers.iveri import sandbox_debit_test as adapter
@@ -1222,12 +1244,24 @@ def run_sandbox_debit_certification(merchant_id: str,application_id: str,environ
         reference="cert-debit-"+uuid4().hex
         trace="cert-trace-"+uuid4().hex
         today=_mandate_today()
-        body=adapter.prepare(cfg,expiry=data.expiry,today=today,reference=reference,trace=trace)
+        tokenized = isinstance(data, TokenDebitRequest)
+        if tokenized:
+            from services.iveri_sandbox_tokens import certification_fixture
+            if (settings.IVERI_SANDBOX_TOKEN_DEBIT_ENABLED is not True
+                    or settings.IVERI_SANDBOX_TOKENIZATION_ENABLED is not True):
+                raise ValueError("Token debit testing disabled")
+            token = certification_fixture(db, merchant_id=merchant_id, application_id=application_id,
+                token_id=data.token_id, token_version=data.token_version, expected_version=row.version,
+                expected_revision=credential_revision(row.ciphertext), today=today)
+            body = adapter.prepare_token_debit(cfg, token, today=today, reference=reference, trace=trace)
+        else:
+            body=adapter.prepare(cfg,expiry=data.expiry,today=today,reference=reference,trace=trace)
         audit=write_audit(db,actor_type="user",actor_id=str(user.id),action=SANDBOX_DEBIT_ACTION,
             resource_type="iveri_environment_profile",resource_id=application_id,merchant_id=merchant_id,
             metadata={"environment":"sandbox","profile_version":row.version,
                 "credential_revision":credential_revision(row.ciphertext),"reference":reference,
                 "trace":trace,"packet_sha256":hashlib.sha256(body).hexdigest(),
+                "instrument":"token" if tokenized else "direct",
                 "amount_minor":adapter.TEST_AMOUNT_MINOR,"currency":"LSL","outcome":"started",
                 "payment_verified":False,"posting_enabled":False,"live_enabled":False})
         audit_id=audit.id
@@ -1241,8 +1275,12 @@ def run_sandbox_debit_certification(merchant_id: str,application_id: str,environ
     status=code=request_sha256=None
     gateway_evidence=None
     try:
-        result=adapter.execute_confirmed_test(cfg,expiry=data.expiry,today=today,
-            reference=reference,trace=trace,**data.model_dump(exclude={"expected_version","expiry"}))
+        if tokenized:
+            result = adapter.execute_token_debit(cfg, token, today=today, reference=reference,
+                                                 trace=trace, confirmed=data.confirm_non_3ds_cit)
+        else:
+            result=adapter.execute_confirmed_test(cfg,expiry=data.expiry,today=today,
+                reference=reference,trace=trace,**data.model_dump(exclude={"expected_version","expiry"}))
         if type(result) is adapter.TestDebitEvidence:
             gateway_evidence=result.gateway_evidence
             if type(result.http_status) is int and 200<=result.http_status<=599:
@@ -1499,3 +1537,47 @@ def sandbox_report_request_rehearsal(merchant_id: str, application_id: str, envi
         raise HTTPException(409, "Current valid reporting profile required") from None
     finally:
         db.rollback()
+
+
+class Start3DS(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    expected_version: int = Field(gt=0)
+    mpi: Literal["bankserv", "cybersource"]
+    scenario: Literal["frictionless", "challenge", "failure"]
+    confirm_test_application: Literal[True]
+    confirm_test_instrument: Literal[True]
+    confirm_mpi: Literal[True]
+
+
+@router.post(PROFILE_PATH+"/3ds-enrollment")
+def start_3ds(merchant_id: str, application_id: str, environment: profiles.Environment,
+              data: Start3DS, db: Session=Depends(get_db), user: User=Depends(_network_admin)):
+    from providers.iveri.sandbox_enrollment import start
+    if (environment != "sandbox" or settings.IVERI_SANDBOX_3DS_ENABLED is not True
+            or settings.IVERI_SANDBOX_3DS_MPI != data.mpi):
+        raise HTTPException(409, "3DS sandbox or selected MPI unavailable")
+    try:
+        row = profiles.scope(db, merchant_id, application_id, environment)
+        if row is None or row.version != data.expected_version or row.state != "staged":
+            raise ValueError()
+        profile = profiles._decode(row, merchant_id)
+        if (profile.currency != "LSL" or "collections" not in profile.products
+                or (profile.max_amount_minor or 0) < 100):
+            raise ValueError()
+        cfg = IVeriTestConfig(str(profile.certificate_id), str(profile.provider_application_id))
+        now = datetime.now(timezone.utc)
+        recent = db.scalar(select(AuditLog.id).where(AuditLog.merchant_id == merchant_id,
+            AuditLog.action == "iveri.sandbox.3ds", AuditLog.created_at >= now-timedelta(seconds=60)).limit(1))
+        if recent:
+            raise ValueError()
+        audit = write_audit(db, actor_type="user", actor_id=str(user.id), action="iveri.sandbox.3ds",
+            merchant_id=merchant_id, resource_type="iveri_environment_profile", resource_id=application_id,
+            metadata=dict(outcome="issued", scenario=data.scenario, mpi=data.mpi, version=row.version,
+                          revision=credential_revision(row.ciphertext), environment="sandbox",
+                          authentication_verified=False, debit_authorized=False))
+        form = start(cfg, mpi=data.mpi, scenario=data.scenario, audit_id=audit.id, today=_mandate_today())
+        db.commit()
+        return {"endpoint": form.endpoint, "fields": form.fields, "debit_authorized": False}
+    except (ValueError, LookupError):
+        db.rollback()
+        raise HTTPException(409, "Check the test profile, pinned ID and 60-second cooldown") from None
