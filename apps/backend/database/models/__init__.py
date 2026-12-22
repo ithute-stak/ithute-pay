@@ -1,3 +1,4 @@
+from database.models.customer_link import CustomerLink
 from database.models.iveri_capture import IVeriCapture
 from database.models.lending_company import LendingCompanyBinding
 from database.models.lending_mpesa_request import LendingMpesaRequest
@@ -80,7 +81,7 @@ __all__ = [
     'CardInstallment',
     'CardConsent', 'IVeriCapture',
     'PaymentToken',
-    'PaymentCustomer',
+    'PaymentCustomer', 'CustomerLink',
     'CollectionDraft',
     'IVeriTransactionDraft',
     'ApiKey', 'Application', 'AuditLog', 'AuthSession', 'CheckoutSession', 'Event',
