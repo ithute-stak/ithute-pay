@@ -158,3 +158,21 @@ def revoke_sandbox_token(db, *, merchant_id, application_id, customer_id, public
     row.state="revoked";row.ciphertext=None;row.version+=1
     db.flush()
     return {"id":row.id,"state":row.state,"version":row.version,"payment_enabled":False}
+
+
+def certification_fixture(db, *, merchant_id, application_id, token_id, token_version,
+                          expected_version, expected_revision, today):
+    """Resolve only an encrypted fixed test fixture inside a locked claim."""
+    cfg = _profile(db, merchant_id, application_id, expected_version, expected_revision)
+    row = db.scalar(select(PaymentToken).where(
+        PaymentToken.id == token_id, PaymentToken.application_id == application_id,
+        PaymentToken.provider == "iveri", PaymentToken.state == STATE,
+        PaymentToken.credential_revision == expected_revision,
+        PaymentToken.version == token_version
+    ).with_for_update().execution_options(populate_existing=True))
+    if row is None:
+        raise ValueError("Stale or unavailable fixture")
+    _fixture_customer(db, merchant_id, application_id, row.customer_id)
+    scope = dict(merchant_id=merchant_id, application_id=application_id, customer_id=row.customer_id)
+    token, _ = _decode(row, cfg, scope, today)
+    return token
