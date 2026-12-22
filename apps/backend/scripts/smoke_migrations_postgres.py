@@ -37,8 +37,16 @@ with engine.connect() as db:
     assert "manual_retries" in columns, columns
     assert "attempts" in columns, columns
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0074_lending_mpesa_requests"], versions
+    assert versions == ["0075_iveri_live_captures"], versions
     draft = inspect(db)
+    capture = "iveri_live_captures"
+    assert draft.get_pk_constraint(capture)["constrained_columns"] == ["id"]
+    assert {("consent_id",), ("request_id",)} <= {
+        tuple(c["column_names"]) for c in draft.get_unique_constraints(capture)}
+    assert "ck_iveri_capture_state" in {c["name"] for c in draft.get_check_constraints(capture)}
+    assert any(f["constrained_columns"] == ["customer_id", "application_id"]
+               and f["referred_table"] == "payment_customers"
+               for f in draft.get_foreign_keys(capture))
     assert draft.get_pk_constraint("lending_mpesa_requests")["constrained_columns"] == ["id"]
     assert {"uq_lending_request_key", "uq_lending_request_reference"} <= {c["name"] for c in draft.get_unique_constraints("lending_mpesa_requests")}
     assert {"ck_lending_request_test_amount", "ck_lending_request_kind", "ck_lending_request_identifiers", "ck_lending_request_lifecycle"} <= {c["name"] for c in draft.get_check_constraints("lending_mpesa_requests")}
@@ -128,7 +136,7 @@ with engine.connect() as db:
     unique=[c["column_names"] for c in inspector.get_unique_constraints("iveri_billing_previews")]
     assert ["application_id","starts_on","revision"] in unique and ["supersedes_id"] in unique
     assert ["application_id","starts_on"] not in unique
-    assert db.scalar(text("SELECT version_num FROM alembic_version"))=="0074_lending_mpesa_requests"
+    assert db.scalar(text("SELECT version_num FROM alembic_version"))=="0075_iveri_live_captures"
     assert "ck_iveri_application_isolation" in {c["name"] for c in inspector.get_check_constraints("provider_configurations")}
     assert "ck_iveri_gateway_isolation" in {c["name"] for c in inspector.get_check_constraints("gateway_provider_configurations")}
 
