@@ -29,7 +29,7 @@ MAX_ATTEMPTS = 5
 def _enabled() -> bool:
     return bool(settings.ITHUTE_RECON_PUSH_DISPATCH_ENABLED
                 and settings.ITHUTE_PUSH_ENABLED
-                and settings.ITHUTE_PUSH_SERVICE_CLIENT_SECRET)
+                and settings.IPAY_PUSH_BEARER_TOKEN)
 
 
 def _row(row: TenantReconciliationPushDelivery) -> dict:

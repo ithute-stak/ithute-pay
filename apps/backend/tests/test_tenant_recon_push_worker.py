@@ -14,7 +14,7 @@ from test_tenant_reconciliation_operations import _seed
 def _setup(monkeypatch):
     own, foreign, investigator_id = _seed(role="owner")
     monkeypatch.setattr(settings, "ITHUTE_PUSH_ENABLED", True)
-    monkeypatch.setattr(settings, "ITHUTE_PUSH_SERVICE_CLIENT_SECRET", "unit-test-placeholder")
+    monkeypatch.setattr(settings, "IPAY_PUSH_BEARER_TOKEN", "unit-test-placeholder")
     monkeypatch.setattr(settings, "ITHUTE_RECON_PUSH_DISPATCH_ENABLED", True)
     with SessionLocal() as db:
         owner = db.query(User).filter(User.email == "ops@example.com").one()

@@ -192,9 +192,9 @@ export default function TenantPortalPage() {
         <div className="flex gap-2"><Link className="rounded-xl border px-4 py-2 text-sm font-semibold" href="/dashboard">Platform dashboard</Link>
           <button className="rounded-xl border px-4 py-2 text-sm font-semibold" onClick={() => void load()}><RefreshCw className="mr-2 inline h-4 w-4" />Refresh</button></div>
       </header>
-      <Link href="/business/qa" prefetch={false} className="block rounded-2xl border border-primary/30 bg-primary/5 p-5"><strong>Open iPay QA playground →</strong><p className="mt-1 text-sm">Use the dedicated Ithute Auth QA profile to inspect synthetic records. No production merchant assignment is needed.</p></Link>
+      <Link href="/business/qa" prefetch={false} className="block rounded-2xl border border-primary/30 bg-primary/5 p-5"><strong>Open iPay QA playground →</strong><p className="mt-1 text-sm">Use the dedicated iPay QA login to inspect synthetic records. No production merchant assignment is needed.</p></Link>
       {notice && <div role="status" className="rounded-xl border border-border bg-card p-4 text-sm">{notice}</div>}
-      {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{error} <Link className="underline" href="/login">Sign in</Link></div>}
+      {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{error} <Link className="underline" href="/login?view=business">Sign in</Link></div>}
       <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">Business owners and managers can request verification of their own shortcode. Only owners and developers can generate test keys. Secrets are shown once. Master-shortcode payment custody remains disabled.</div>
       <section className="rounded-2xl border border-border bg-card p-5">
         <label className="mb-2 block text-sm font-bold" htmlFor="tenant-selector">Your approved business</label>

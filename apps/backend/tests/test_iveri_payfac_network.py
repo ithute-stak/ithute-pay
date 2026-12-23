@@ -687,7 +687,6 @@ def test_payfac_developer_submission_requires_independent_review(monkeypatch):
     for scopes in ({submit_scope, read_scope}, {submit_scope, "*"}, {submit_scope, "events:read"}):
         assert not _safe_scopes(scopes)
     monkeypatch.setattr(settings, "API_SIGNATURE_REQUIRED_BY_DEFAULT", False)
-    monkeypatch.setattr(settings, "ITHUTE_AUTH_ENABLED", False)
     monkeypatch.setattr(settings, "DATA_ENCRYPTION_KEY", "synthetic-test-encryption-key-only-12345")
     def no_network(*args, **kwargs):
         raise AssertionError("Developer proposals must never access a provider")
@@ -1020,7 +1019,6 @@ def test_payfac_admin_developer_credential_lifecycle(monkeypatch):
     import httpx
 
     monkeypatch.setattr(settings, "DATA_ENCRYPTION_KEY", "synthetic-test-encryption-key-only-12345")
-    monkeypatch.setattr(settings, "ITHUTE_AUTH_ENABLED", False)
     monkeypatch.setattr(settings, "API_SIGNATURE_REQUIRED_BY_DEFAULT", True)
     monkeypatch.setattr(settings, "REDIS_URL", "")
     def no_network(*args, **kwargs):

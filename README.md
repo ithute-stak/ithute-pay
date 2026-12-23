@@ -33,26 +33,13 @@ The stable platform contract is exposed at `GET /api/v1/platform`. The full arch
 
 The unified application image runs FastAPI on port `8001`, Next.js on port `3001`, and the Celery worker/beat processes under the project supervisor. Nginx exposes the HTTP surfaces.
 
-## !thute platform boundaries
+## iPay sign-in
 
-Ithute Pay is a first-party `!thute Auth` client with client ID `ithute-pay`.
+Use the local email and password form at /login for staff or /login?view=business for merchants. iPay checks its own active users, roles and memberships. Existing local passwords remain valid. External identity tokens cannot provision administrators, sign in or refresh sessions.
 
-- Human identity comes from `https://auth.ithute.co.ls` using OpenID Connect Authorization Code + PKCE.
-- Ithute Pay stores the immutable central `sub` in `users.auth_user_id`; email and phone are never used as cross-product identity keys.
-- Ithute Pay still owns its own roles, merchant access, payment permissions, subscriptions and all business authorization.
-- Existing local sign-in remains available behind `ITHUTE_AUTH_LEGACY_LOGIN_ENABLED` during migration. Users link the two identities only after proving both sessions; accounts are never linked just because emails look alike.
-- Central access and refresh tokens stay in HttpOnly product cookies. The central Auth database, JWT private key, MFA secrets and passkey material are never copied into Ithute Pay.
+Customers and the non-admin QA tester use the local iPay form on cards.pay.ithute.co.ls. This service has an isolated credential store so a card login cannot grant dashboard access. Provision customers by invitation and migrate only verified ownership IDs. See [customer onboarding](apps/backend/CUSTOMER_ONBOARDING.md). Neither surface accepts a merchant API key for human sign-in.
 
-Machine-to-machine payment requests use application-scoped Ithute Pay API keys (`ipb_test_...` and `ipb_live_...`). The historical prefix is retained for compatibility; it does not mean the service is LoanHub-specific or only a bridge. Signed requests, scopes and idempotency remain part of the payment-client security boundary.
-
-Notifications use the separate `!thute Push` service.
-
-- Device provider endpoints are registered with Push using a verified `ithute-pay` user access token.
-- Server notifications use a short-lived central service token with `aud=ithute-push`, `azp=ithute-pay` and `scope=push.send`.
-- FCM/APNs/Web-Push credentials, retry state and delivery receipts remain in the central Push service, not the Ithute Pay database.
-- `POST /api/v1/notifications/test` provides a safe self-notification check once a user is linked and a central device endpoint exists.
-
-Production activation requires an exact Ithute Pay callback URL in central Auth `AUTH_REDIRECT_URIS_JSON`, a unique runtime service secret in `AUTH_SERVICE_CLIENT_SECRETS_JSON`, and `ithute-pay` on the Push user/service allowlists. Real secrets must never be committed.
+In-app alerts remain available. Central device registration is retired. External push delivery stays off unless separately configured with a push-only bearer credential.
 
 ## Main capabilities
 
@@ -72,7 +59,7 @@ Production activation requires an exact Ithute Pay callback URL in central Auth 
 - Audit logs and realtime dashboard events
 - Partner/VCL testing workspace
 - Python and TypeScript SDKs
-- Central !thute SSO and central Push integration
+- Local iPay email and password sign-in
 
 ## Data ownership rule
 
@@ -92,13 +79,13 @@ docker compose up -d --build
 
 The default public Docker endpoint is `http://localhost:8081`.
 
-For local central SSO, register the exact callback `http://localhost:8081/api/v1/auth/ithute/callback` in the central Auth development configuration, set `ITHUTE_AUTH_ENABLED=true`, and keep `ITHUTE_AUTH_LEGACY_LOGIN_ENABLED=true` until existing users have linked their identities.
+
 
 Do not run the stack with placeholder passwords or secrets. `compose.yaml` requires an explicit database password rather than silently supplying a production-unsafe fallback.
 
 ## Validation
 
-The repository-level `.github/workflows/ithute-pay.yml` gate compiles the backend, runs authentication/central-integration and central-platform contract tests, and type-checks, lints and production-builds the Next.js frontend when Ithute Pay or its central Auth/Push contracts change. `VALIDATION_REPORT.md` records the earlier full product validation baseline; provider-specific and Playwright suites can still be run for deeper release testing.
+The repository-level `.github/workflows/ithute-pay.yml` gate compiles the backend, runs local authentication-integration and central-platform contract tests, and type-checks, lints and production-builds the Next.js frontend when Ithute Pay or its central Auth/Push contracts change. `VALIDATION_REPORT.md` records the earlier full product validation baseline; provider-specific and Playwright suites can still be run for deeper release testing.
 
 ## Production security boundary
 

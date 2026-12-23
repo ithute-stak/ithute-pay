@@ -19,7 +19,7 @@ from providers.iveri.live_engine import _uuid
 
 ENDPOINT = "https://api.loanhub.co.ls/api/v1/borrower-portal/ipay/verified-link"
 VERSION = "ipay-link-v1"
-TERMS = ("I agree to create an iPay customer profile linked to my Ithute account. "
+TERMS = ("I agree to create an iPay customer profile linked to my iPay login. "
          "For a lender profile, iPay may check my verified account with LoanHub. "
          "This does not authorize a payment or save a card.")
 
@@ -94,7 +94,7 @@ def _live(db, route):
 
 
 def verified_scope(sessions, route, subject, sid, *, consent=False):
-    """Caller provides only verified OIDC claims and a server-selected route."""
+    """Caller provides only verified iPay credentials and a server-selected route."""
     subject, sid = _uuid(subject), _uuid(sid)
     mid, aid = str(route.merchant), str(route.application)
     account, borrower = evidence(route, subject)

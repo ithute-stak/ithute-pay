@@ -20,7 +20,7 @@ def platform_contract() -> dict:
             "external_projects": "merchant_applications",
             "test_live_isolation": True,
             "machine_auth": "application_api_key",
-            "human_auth": "ithute_auth_sso",
+            "human_auth": "ipay_email_password",
         },
         "capabilities": [
             "collections_c2b",

@@ -38,11 +38,7 @@ class PortalSandbox(TestCase):
             IPAY_CARD_SANDBOX_CERTIFICATE=str(uuid4()), IPAY_CARD_SANDBOX_TEST_ID=self.test_id,
             IPAY_CARD_SANDBOX_APPROVED="1", IPAY_CARD_SANDBOX_LEGACY_CONFIRMED="1",
             IPAY_CARD_SANDBOX_FIXTURE_CONFIRMED="1"))
-        self.enterContext(patch.multiple(settings, ITHUTE_AUTH_ENABLED=True,
-            ITHUTE_AUTH_AUDIENCE="ipay-customer-cards", ITHUTE_AUTH_ISSUER="https://auth.ithute.co.ls",
-            ITHUTE_AUTH_REDIRECT_URI="https://cards.pay.ithute.co.ls/oidc/callback",
-            ITHUTE_AUTH_JWKS_URL="https://auth.ithute.co.ls/.well-known/jwks.json",
-            IVERI_LIVE_CAPTURE_ENABLED=False, IVERI_LIVE_VAULT_KEY_HEX="",
+        self.enterContext(patch.multiple(settings, IVERI_LIVE_CAPTURE_ENABLED=False, IVERI_LIVE_VAULT_KEY_HEX="",
             IVERI_LIVE_PROFILE_PINS={f"{m}/{a}": {}}, IVERI_SANDBOX_TOKENIZATION_ENABLED=True,
             IVERI_SANDBOX_TEST_APPLICATION_ID=self.test_id))
         self.enterContext(patch.object(links, "_live"))
@@ -377,3 +373,37 @@ class PortalSandbox(TestCase):
             self.client.cookies.clear()
             self.assertEqual(self.client.get(url).status_code, 401)
             self.assertEqual(seen, ["/identity", "/read"])
+
+    def test_local_login_binds_only_invited_subject(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from services import card_accounts as accounts
+        self.enterContext(patch.object(accounts, "STORE", Path(self.enterContext(TemporaryDirectory())) / "db"))
+        self.client.cookies.clear()
+        self.assertEqual(self.client.get("/oidc/callback").status_code, 404)
+        self.assertNotIn("auth.ithute", self.client.get("/cards").text)
+        code = accounts.invite("qa@example.com", verified_subject=self.sub)
+        form = dict(email="qa@example.com", password="Secure passphrase! 012345")
+        data = dict(form, code=code)
+        self.assertEqual(self.client.post("/activate", data=data, headers={"Origin":"https://other.example"}).status_code, 400)
+        self.assertEqual(self.client.post("/activate", data=dict(data,email="other@example.com")).status_code, 400)
+        self.assertEqual(self.client.post("/activate", data=data).status_code, 303)
+        self.assertEqual(self.client.post("/activate", data=data).status_code, 400)
+        self.assertEqual(self.client.post("/login", data=dict(form,password="wrong")).status_code, 401)
+        self.assertEqual(self.client.post("/login", data=dict(form,subject=str(uuid4()))).status_code, 400)
+        self.assertEqual(self.client.post("/login", data=form, headers={"Origin":"https://other.example"}).status_code, 400)
+        login = self.client.post("/login", data=form)
+        self.assertEqual(login.status_code, 303)
+        self.assertIn("HttpOnly", login.headers["set-cookie"])
+        self.assertIn("Secure", login.headers["set-cookie"])
+        self.assertIn("Max-Age=300", login.headers["set-cookie"])
+        self.assertEqual(self.client.get("/api/v1/me/profile").status_code, 403)
+        page = self.client.get("/profiles")
+        csrf = re.search('name="csrf" value="([a-f0-9]+)"', page.text)[1]
+        self.assertEqual(self.client.post("/onboard", data=dict(route="direct",csrf=csrf,open="yes")).status_code,303)
+        self.assertTrue(self.client.get("/api/v1/me/profile").json()["sandbox_access"])
+        self.assertEqual(self.client.post("/logout").status_code,303)
+        self.assertEqual(self.client.get("/api/v1/me/profile").status_code,401)
+        for _ in range(8):
+            self.assertIsNone(accounts.authenticate(form["email"], "wrong"))
+        self.assertIsNone(accounts.authenticate(**form))

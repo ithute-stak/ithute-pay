@@ -95,11 +95,7 @@ class Onboarding(TestCase):
             self.enroll(route, True)
 
     def test_cookie_consent_and_signed_identity(self):
-        conf = dict(ITHUTE_AUTH_ENABLED=True, ITHUTE_AUTH_AUDIENCE="ipay-customer-cards",
-                    ITHUTE_AUTH_REDIRECT_URI="https://cards.pay.ithute.co.ls/oidc/callback",
-                    ITHUTE_AUTH_ISSUER="https://auth.ithute.co.ls",
-                    ITHUTE_AUTH_JWKS_URL="https://auth.ithute.co.ls/.well-known/jwks.json",
-                    IVERI_LIVE_CAPTURE_ENABLED=False, IVERI_LIVE_VAULT_KEY_HEX="",
+        conf = dict(IVERI_LIVE_CAPTURE_ENABLED=False, IVERI_LIVE_VAULT_KEY_HEX="",
                     IVERI_LIVE_PROFILE_PINS={f"{self.m}/{self.a}": {}})
         with patch.multiple(settings, **conf), patch.dict(sys.modules):
             site = importlib.import_module("card_site")

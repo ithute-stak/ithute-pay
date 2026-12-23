@@ -31,7 +31,7 @@ RETRY_BASE_SECONDS = 60
 
 def enabled() -> bool:
     return bool(settings.ITHUTE_RECON_PUSH_DISPATCH_ENABLED and settings.ITHUTE_PUSH_ENABLED
-                and settings.ITHUTE_PUSH_SERVICE_CLIENT_SECRET)
+                and settings.IPAY_PUSH_BEARER_TOKEN)
 
 
 def _eligible_cases(db: Session, now: datetime):
