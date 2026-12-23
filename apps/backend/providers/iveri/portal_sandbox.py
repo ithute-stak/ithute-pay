@@ -69,6 +69,8 @@ def form(db, identity, subject, secret):
                "pending": "Waiting for iVeri. Removing this attempt discards any late result.",
                "removed": "Test card removed from iPay.",
                "failed": "No token saved. Check the simulator configuration before trying again."}
+    from . import portal_3ds
+    panel = portal_3ds.render(db, link, row, secret)
     status = message[row.state] if row else "No test card saved."
     button = '<button name="remove" value="yes">Remove test card</button>'
     if action_for(row) == "enroll":
@@ -76,7 +78,7 @@ def form(db, identity, subject, secret):
                   '<p><button name="enroll" value="yes">Tokenize test card</button></p>')
     return f"""<h2>iVeri sandbox</h2><p>Test only · No real card or payment. One simulator card per profile.</p>
 <p role="status">{status}</p><form method="post" action="{PATH}">
-<input type="hidden" name="csrf" value="{proof(secret, link, row)}">{button}</form>
+<input type="hidden" name="csrf" value="{proof(secret, link, row)}">{button}</form>{panel}
 <p><a href="/cards">Back to my cards</a></p>"""
 
 
@@ -93,6 +95,11 @@ def change(sessions, identity, subject, secret, body):
                 or remove != (action_for(row) == "remove")):
             raise ValueError
         if remove:
+            from . import portal_3ds
+            if portal_3ds.enabled():
+                pending = portal_3ds.latest(db, link)
+                if pending and pending.state == "issued" and pending.revision == row.revision:
+                    pending.state, pending.finished = "cancelled", now
             row.revision, row.state, row.sealed, row.removed_at = revision, "removed", None, now
             return
         if row and now - row.consent_at < 60:

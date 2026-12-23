@@ -1,4 +1,4 @@
-"""Single-worker iPay card portal. No card capture, consent signing or payments."""
+"""Single-worker iPay card portal. No live card capture, consent signing or live payments."""
 from hashlib import sha256
 import json
 import os
@@ -13,7 +13,7 @@ from uuid import UUID
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from database.config.config import settings
-from providers.iveri import portal_sandbox as sandbox
+from providers.iveri import portal_sandbox as sandbox, portal_3ds as three
 from providers.iveri.customer_card_page import customer_page
 from providers.iveri.customer_cards import Identity, assertion
 from services import ithute_auth as oidc
@@ -114,13 +114,38 @@ def choices(token):
             + '<hr><form method="post" action="/logout"><button>Sign out</button></form>')
 
 
+def pending_identity(digest):
+    with lock:
+        end, (subject, sid, stamp, selected, identity) = sessions[bytes.fromhex(digest)]
+    route = routes()[selected]
+    if (end <= time() or not identity or not sandbox.available(route, subject)
+            or verified_scope(Storage, route, subject, sid) != (
+                identity.merchant, identity.application, identity.customer)):
+        raise ValueError
+    return identity, subject
+
+
+def form_body(env, maximum):
+    if (env.get("HTTP_TRANSFER_ENCODING") or env.get("HTTP_CONTENT_ENCODING")
+            or env.get("CONTENT_TYPE", "").split(";")[0].strip().lower() != "application/x-www-form-urlencoded"):
+        raise ValueError
+    size = int(env["CONTENT_LENGTH"])
+    if not 0 < size <= maximum:
+        raise ValueError
+    data = env["wsgi.input"].read(size)
+    if len(data) != size:
+        raise ValueError
+    return data
+
+
 def application(env, start):
-    def respond(status, content="", location=None, cookies=(), css=False):
+    def respond(status, content="", location=None, cookies=(), css=False, enrollment=False):
+        action = three.NEDBANK_PORTAL + "/threedsecure/EnrollmentInitial" if enrollment else "'self'"
         headers = [("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
                    ("Content-Type", ("text/css" if css else "text/html") + "; charset=utf-8"),
                    ("Referrer-Policy", "same-origin"),
                    ("Content-Security-Policy", "default-src 'none'; style-src 'self'; frame-ancestors 'none'; "
-                    "base-uri 'none'; form-action 'self'")]
+                    f"base-uri 'none'; form-action {action}")]
         if location:
             headers.append(("Location", location))
         start(status, headers + list(cookies))
@@ -128,12 +153,21 @@ def application(env, start):
 
     path, method, query = env["PATH_INFO"], env["REQUEST_METHOD"], env.get("QUERY_STRING", "")
     if (env.get("HTTP_HOST") != HOST or env["wsgi.url_scheme"] != "https"
-            or path not in {sandbox.PATH, "/", "/cards", "/login", "/logout", "/onboard", "/profiles", "/style.css", "/oidc/callback"}
+            or path not in {three.RETURN_PATH, sandbox.PATH, "/", "/cards", "/login", "/logout", "/onboard", "/profiles", "/style.css", "/oidc/callback"}
             or (query and path != "/oidc/callback") or method not in (
                 ("GET", "POST") if path == sandbox.PATH else
-                ("POST",) if path in ("/logout", "/onboard") else ("GET",))):
+                ("POST",) if path in ("/logout", "/onboard", three.RETURN_PATH) else ("GET",))):
         return respond("404 Not Found", "Unavailable")
     try:
+        if path == three.RETURN_PATH:
+            if not three.enabled():
+                return respond("404 Not Found", "Unavailable")
+            try:
+                three.finish(Storage, form_body(env, 32768), pending_identity)
+                return respond("303 See Other", location=sandbox.PATH)
+            except Exception:
+                return respond("400 Bad Request", '<p>Unable to verify this return. Check the sandbox result '
+                               'before starting another test.</p><a href="/sandbox-cards">View result</a>')
         if path == "/style.css":
             return respond("200 OK", CSS, css=True)
         token = cookie(env, SESSION)
@@ -222,16 +256,12 @@ def application(env, start):
                     with Storage.begin() as db:
                         content = sandbox.form(db, verified, subject, token)
                     return respond("200 OK", content)
-                if (env.get("HTTP_ORIGIN") != ORIGIN or env.get("HTTP_TRANSFER_ENCODING")
-                        or env.get("HTTP_CONTENT_ENCODING")
-                        or env.get("CONTENT_TYPE") != "application/x-www-form-urlencoded"):
+                if env.get("HTTP_ORIGIN") != ORIGIN:
                     raise ValueError
-                size = int(env["CONTENT_LENGTH"])
-                if not 0 < size <= 120:
-                    raise ValueError
-                body = env["wsgi.input"].read(size)
-                if len(body) != size:
-                    raise ValueError
+                body = form_body(env, 120)
+                if body.endswith(b"&authenticate=yes"):
+                    content = three.begin(Storage, verified, subject, token, body)
+                    return respond("200 OK", content, enrollment=True)
                 sandbox.change(Storage, verified, subject, token, body)
                 return respond("303 See Other", location=sandbox.PATH)
             except Exception:
