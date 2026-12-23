@@ -121,7 +121,7 @@ export default function CardPlayground() {
       <div className="grid min-w-0 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <div className="min-w-0 space-y-4 p-5 sm:p-7">
           <label className="block text-sm font-bold">Operation
-            <select className={field} value={op} onChange={e => { clear(); setCustomer(""); setOp(e.target.value as Operation); }}>
+            <select aria-label="Operation" className={field} value={op} onChange={e => { clear(); setCustomer(""); setOp(e.target.value as Operation); }}>
               {["Public", "Merchant sandbox"].map(group => <optgroup key={group} label={group}>
                 {(Object.keys(operations) as Operation[]).filter(k => (operations[k][2] === "Public") === (group === "Public")).map(k =>
                   <option key={k} value={k}>{operations[k][0]}</option>)}
@@ -132,7 +132,7 @@ export default function CardPlayground() {
             <p className="break-words text-xs leading-5 text-muted-foreground">Requires <code>{scope}</code>. <Link className="font-bold text-primary underline" href="/business" prefetch={false}>Sign in</Link> as an owner, manager or developer. Your operator must provision the test key on the server.</p>
             {!tenants.length ? <button type="button" className="rounded-lg border border-border px-4 py-2 text-sm font-bold" disabled={busy} onClick={() => request("connect")}>Load my merchants</button> :
               <label className="block text-sm font-bold">Merchant
-                <select className={field} value={merchant} onChange={e => {
+                <select aria-label="Merchant" className={field} value={merchant} onChange={e => {
                   const id = e.target.value;
                   clear(); setApps([]); setApplication(""); setCustomer(""); setMerchant(id);
                   if (uuid.test(id)) void request("apps", id);
@@ -142,7 +142,7 @@ export default function CardPlayground() {
                 </select>
               </label>}
             {!!apps.length && <label className="block text-sm font-bold">Test application
-              <select className={field} value={application} onChange={e => { clear(); setApplication(e.target.value); setCustomer(""); }}>
+              <select aria-label="Test application" className={field} value={application} onChange={e => { clear(); setApplication(e.target.value); setCustomer(""); }}>
                 <option value="">Select application</option>
                 {apps.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
               </select>
@@ -173,7 +173,7 @@ export default function CardPlayground() {
             }}><Copy size={14}/>Copy JSON</button>}
           </div>
           {!!result?.ids.length && <label className="mt-4 block text-xs">Inspect card status
-            <select className={field} value="" onChange={e => { if (e.target.value) { clear(); setCustomer(e.target.value); setOp("status"); } }}>
+            <select aria-label="Inspect card status" className={field} value="" onChange={e => { if (e.target.value) { clear(); setCustomer(e.target.value); setOp("status"); } }}>
               <option value="">Choose a test customer</option>
               {result.ids.map(id => <option key={id}>{id}</option>)}
             </select>
