@@ -42,7 +42,7 @@ def _render(items, used, csrf, enabled):
         action = "<p>Sign in again to approve another card.</p>"
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>My cards | iPay</title>
-<style>{_STYLE}</style><main><b>iPay</b><h1>My cards</h1>
+<style>{_STYLE}</style><main><b>iPay</b> · <a href="/profiles">My profiles</a><h1>My cards</h1>
 <p>Payments are disabled. Saved cards remain under review.</p>
 {''.join(blocks)}<section><h2>Add a card</h2>{action}</section></main></html>"""
 

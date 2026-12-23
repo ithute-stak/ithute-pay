@@ -258,7 +258,12 @@ with create_engine(dest, pool_pre_ping=True).connect() as db:
         "ithutepay-postgresql-backup-integrity"
     )
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0076_iveri_customer_cards"], versions
+    assert versions == ["0077_ipay_customer_links"], versions
+    links = inspect(db)
+    assert {"uq_ipay_link_subject", "uq_ipay_link_account", "uq_ipay_link_borrower"} <= {
+        c["name"] for c in links.get_unique_constraints("ipay_customer_links")}
+    assert any(c["constrained_columns"] == ["customer_id", "application_id"]
+               for c in links.get_foreign_keys("ipay_customer_links"))
     cards = inspect(db)
     assert cards.get_pk_constraint("iveri_customer_cards")["constrained_columns"] == ["id"]
     assert any(c["column_names"] == ["session_digest"]
