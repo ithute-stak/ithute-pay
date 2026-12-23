@@ -191,7 +191,68 @@ def customer_read(env, start):
         return reply("503 Service Unavailable")
 
 
+QA_ORIGIN = "https://portal.pay.ithute.co.ls"
+QA_PATH = "/api/v1/business-qa"
+
+
+def qa_read(env, start):
+    """Only the dedicated portal origin can request the isolated synthetic dataset."""
+    import httpx
+
+    headers = [("Content-Type", "application/json"), ("Cache-Control", "private, no-store"),
+               ("X-Content-Type-Options", "nosniff"), ("Vary", "Origin")]
+
+    def reply(status, data=None):
+        start(status, headers)
+        return [json.dumps(data if data is not None else {"error": "unavailable"}).encode()]
+
+    if (os.getenv("IPAY_BUSINESS_QA") != "1" or env.get("HTTP_HOST") != HOST
+            or env["wsgi.url_scheme"] != "https" or env.get("HTTP_ORIGIN") != QA_ORIGIN
+            or env.get("HTTP_AUTHORIZATION") or env.get("HTTP_TRANSFER_ENCODING")
+            or env.get("CONTENT_LENGTH") not in (None, "", "0") or env["REQUEST_METHOD"] != "GET"):
+        return reply("404 Not Found")
+    headers.extend([("Access-Control-Allow-Origin", QA_ORIGIN), ("Access-Control-Allow-Credentials", "true")])
+    token = cookie(env, SESSION)
+    try:
+        subject, _, _, selected, identity = cache(sessions, token)
+    except KeyError:
+        return reply("401 Unauthorized")
+    try:
+        if not identity or not sandbox.available(routes()[selected], subject):
+            return reply("403 Forbidden")
+        resolve(token)
+        query = env.get("QUERY_STRING", "")
+        if len(query) > 300:
+            raise ValueError
+        args = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=3)
+        if any(len(v) != 1 for v in args.values()) or args.keys() - {"operation", "customer", "limit"}:
+            raise ValueError
+        params = {k: v[0] for k, v in args.items()}
+        if params.get("operation") not in {"capabilities", "customers", "customer", "status", "methods"}:
+            raise ValueError
+        if "customer" in params:
+            params["customer"] = str(UUID(params["customer"]))
+        if "limit" in params and not re.fullmatch(r"(?:[1-9]|1[0-9]|20)", params["limit"]):
+            raise ValueError
+        with httpx.Client(transport=httpx.HTTPTransport(uds="/run/ipay-qa/worker.sock"),
+                          base_url="http://qa.invalid", timeout=5, trust_env=False) as client:
+            info = client.get("/identity")
+            info.raise_for_status()
+            result = client.get("/read", params={**info.json(), **params})
+            if result.status_code in (404, 422):
+                return reply("404 Not Found" if result.status_code == 404 else "422 Unprocessable Entity")
+            result.raise_for_status()
+            return reply("200 OK", result.json())
+    except (KeyError, ValueError):
+        return reply("403 Forbidden")
+    except Exception:
+        return reply("503 Service Unavailable")
+
+
 def application(env, start):
+    if env["PATH_INFO"] == QA_PATH:
+        return qa_read(env, start)
+
     if env["PATH_INFO"].startswith("/api/v1/me/"):
         return customer_read(env, start)
 

@@ -30,8 +30,8 @@ const errors: Record<number, string> = {
   429: "Rate limit reached. Wait before sending another request.",
 };
 
-export default function CardPlayground() {
-  const [op, setOp] = useState<Operation>("catalogue");
+export default function CardPlayground({ qa = false }: { qa?: boolean }) {
+  const [op, setOp] = useState<Operation>(qa ? "customers" : "catalogue");
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [apps, setApps] = useState<App[]>([]);
   const [merchant, setMerchant] = useState("");
@@ -47,7 +47,8 @@ export default function CardPlayground() {
   const needsId = template.includes("{customer_id}");
   const list = op === "customers" || op === "methods";
   const path = template.replace("{customer_id}", uuid.test(customer) ? customer : "{customer_id}") + (list ? "?limit=" + limit : "");
-  const ready = !privateRead || (uuid.test(merchant) && uuid.test(application) && (!needsId || uuid.test(customer)));
+  const qaRead = qa && privateRead;
+  const ready = !privateRead || ((qa || (uuid.test(merchant) && uuid.test(application))) && (!needsId || uuid.test(customer)));
 
   function clear() {
     pending.current?.abort();
@@ -60,7 +61,7 @@ export default function CardPlayground() {
   function reset() {
     clear();
     setTenants([]); setApps([]); setMerchant(""); setApplication(""); setCustomer(""); setLimit("5");
-    setOp("catalogue");
+    setOp(qa ? "customers" : "catalogue");
   }
 
   async function request(kind: "connect" | "apps" | "run", selected = "") {
@@ -71,21 +72,23 @@ export default function CardPlayground() {
     const timeout = window.setTimeout(() => controller.abort(), 12000);
     const start = performance.now();
     try {
-      const query = new URLSearchParams({ merchant, application, operation: op });
+      const query = new URLSearchParams({ operation: op });
+      if (!qa) { query.set("merchant", merchant); query.set("application", application); }
       if (needsId) query.set("customer", customer);
       if (list) query.set("limit", limit);
       const portal = base + "/tenant-portal";
-      const url = kind === "connect" ? portal + "/merchants"
+      const url = qaRead ? "https://cards.pay.ithute.co.ls/api/v1/business-qa?" + query.toString()
+        : kind === "connect" ? portal + "/merchants"
         : kind === "apps" ? portal + "/merchants/" + selected + "/applications"
         : privateRead ? portal + "/card-playground?" + query.toString() : path;
       const res = await fetch(url, {
-        credentials: kind === "run" && !privateRead ? "omit" : "same-origin",
-        cache: "no-store", mode: "same-origin", redirect: "error", referrerPolicy: "no-referrer",
-        signal: controller.signal, headers: kind === "run" && privateRead ? { "X-IPay-Playground": "1" } : {},
+        credentials: qaRead ? "include" : kind === "run" && !privateRead ? "omit" : "same-origin",
+        cache: "no-store", mode: qaRead ? "cors" : "same-origin", redirect: "error", referrerPolicy: "no-referrer",
+        signal: controller.signal, headers: !qa && kind === "run" && privateRead ? { "X-IPay-Playground": "1" } : {},
       });
       const data = res.ok ? await res.json() : null;
       if (pending.current !== controller) return;
-      const error = errors[res.status] || "Request unavailable. Check the sandbox configuration.";
+      const error = qaRead && [401, 403].includes(res.status) ? "Open QA sign-in, select your direct iPay profile and try again." : errors[res.status] || "Request unavailable. Check the sandbox configuration.";
       if (kind === "run") {
         const ids = op === "customers" && Array.isArray(data) ? data.map(row => row.id).filter(id => uuid.test(id)) : [];
         setResult({ status: res.status, ms: Math.round(performance.now() - start), ids,
@@ -114,7 +117,7 @@ export default function CardPlayground() {
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-5 sm:p-7">
         <div>
           <h2 id="play-title" className="text-2xl font-black tracking-tight">API playground</h2>
-          <p className="mt-1 text-sm text-muted-foreground">Inspect a public contract or run a signed read against your test application.</p>
+          <p className="mt-1 text-sm text-muted-foreground">{qa ? "Start with List test customers, then select a customer to inspect card status." : "Inspect a public contract or run a signed read against your test application."}</p>
         </div>
         <span className="inline-flex items-center gap-2 rounded-full bg-primary/10 px-3 py-2 text-xs font-bold text-primary"><ShieldCheck size={16}/> Sandbox · Read only</span>
       </div>
@@ -129,6 +132,7 @@ export default function CardPlayground() {
             </select>
           </label>
           {privateRead && <>
+            {qa ? <p className="text-sm font-bold">iPay QA · Playground Sandbox</p> : <>
             <p className="break-words text-xs leading-5 text-muted-foreground">Requires <code>{scope}</code>. <Link className="font-bold text-primary underline" href="/business" prefetch={false}>Sign in</Link> as an owner, manager or developer. Your operator must provision the test key on the server.</p>
             {!tenants.length ? <button type="button" className="rounded-lg border border-border px-4 py-2 text-sm font-bold" disabled={busy} onClick={() => request("connect")}>Load my merchants</button> :
               <label className="block text-sm font-bold">Merchant
@@ -147,6 +151,7 @@ export default function CardPlayground() {
                 {apps.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
               </select>
             </label>}
+            </>}
             {needsId && <label className="block text-sm font-bold">Test customer ID
               <input className={field} maxLength={36} autoComplete="off" placeholder="UUID from List test customers" value={customer} onChange={e => { clear(); setCustomer(e.target.value.trim()); }}/>
             </label>}

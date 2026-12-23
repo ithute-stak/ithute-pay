@@ -51,3 +51,24 @@ test("Documentation playground limits requests to scoped reads and clears result
   await expect(box.locator("pre")).toHaveCount(0);
   expect(calls).toEqual(["customers", "status"]);
 });
+
+test("Business QA uses only the dedicated session and synthetic endpoint", async ({ page }) => {
+  await page.route("**/api/v1/**", route => route.fulfill({ json: [] }));
+  const calls: string[] = [];
+  await page.route("https://cards.pay.ithute.co.ls/api/v1/business-qa**", async route => {
+    const req = route.request();
+    calls.push(new URL(req.url()).search);
+    expect(req.method()).toBe("GET");
+    expect(req.headers().authorization).toBeUndefined();
+    await route.fulfill({ json: [{external_reference: "demo-01"}], headers: {
+      "Access-Control-Allow-Origin": "http://localhost:3001", "Access-Control-Allow-Credentials": "true",
+    } });
+  });
+  await page.goto("/business");
+  await page.getByRole("link", { name: /Open iPay QA playground/ }).click();
+  const box = page.locator("#playground");
+  await expect(box.getByText("Load my merchants")).toHaveCount(0);
+  await box.getByRole("button", { name: "Send request" }).click();
+  await expect(box.locator("pre")).toContainText("demo-01");
+  expect(calls).toEqual(["?operation=customers&limit=5"]);
+});

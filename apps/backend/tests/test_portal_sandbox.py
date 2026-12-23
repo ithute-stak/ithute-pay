@@ -345,3 +345,35 @@ class PortalSandbox(TestCase):
         self.client.cookies.clear()
         self.assertEqual(self.client.get(path).status_code, 401)
         self.assertEqual(len(self.sent), 1)
+
+    def test_business_qa_origin_and_verified_subject(self):
+        url = self.site.QA_PATH + "?operation=customers"
+        self.client.headers["Origin"] = self.site.QA_ORIGIN
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.enterContext(patch.dict(os.environ, IPAY_BUSINESS_QA="1"))
+        seen = []
+
+        def worker(request):
+            seen.append(request.url.path)
+            self.assertNotIn("cookie", request.headers)
+            self.assertNotIn("authorization", request.headers)
+            return httpx.Response(200, json={} if request.url.path == "/identity" else [])
+
+        with patch.object(httpx, "HTTPTransport", return_value=httpx.MockTransport(worker)):
+            response = self.client.get(url)
+            self.assertEqual(response.json(), [])
+            self.assertEqual(response.headers["access-control-allow-origin"], self.site.QA_ORIGIN)
+            self.assertIn("no-store", response.headers["cache-control"])
+            self.assertEqual(self.client.post(url).status_code, 404)
+            bad = self.client.get(url, headers={"Origin": "https://other.example"})
+            self.assertNotIn("access-control-allow-origin", bad.headers)
+            self.assertEqual(bad.status_code, 404)
+            for extra in ("&operation=debit", "&merchant=other", "&limit=21", "&url=other"):
+                self.assertEqual(self.client.get(url+extra).status_code, 403)
+            with patch.dict(os.environ, IPAY_CARD_SANDBOX_SUBJECT=str(uuid4())):
+                self.assertEqual(self.client.get(url).status_code, 403)
+            with patch.object(self.site, "verified_scope", side_effect=ValueError):
+                self.assertEqual(self.client.get(url).status_code, 403)
+            self.client.cookies.clear()
+            self.assertEqual(self.client.get(url).status_code, 401)
+            self.assertEqual(seen, ["/identity", "/read"])
