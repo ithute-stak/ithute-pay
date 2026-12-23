@@ -76,3 +76,29 @@ anonymous GET returns 401, POST and requests with query parameters return 404, a
 a reverified direct session can see profile data. Both simulator routes additionally require
 the dedicated QA subject and application. Neither route starts authentication or a debit.
 No change to callback routing, lender configuration, enrollment or execution flags is needed.
+
+## Developer playground
+
+Open /documentation#playground. Public catalogue and OpenAPI requests omit cookies.
+Private reads use the current business session and require an active owner, manager or
+developer membership in an approved, KYC-verified, own-shortcode merchant. Select
+an active unbound test application, then choose a read. List customers first to
+select a synthetic customer for card status. Clear removes the result and selections.
+
+Private execution is opt-in per test application and scope. Mount the following
+individual ASCII secrets read-only in the bridge, replacing APP_UUID with the canonical
+application UUID. Use expiring, dedicated test keys issued for that application only.
+
+| Secret file | Exclusive scope | Allowed GET requests |
+| --- | --- | --- |
+| /run/secrets/ipay_playground/APP_UUID/capabilities | payments:capabilities:read | Capabilities in LSL |
+| /run/secrets/ipay_playground/APP_UUID/customers | payments:customers:test | List or retrieve synthetic customers, card status and payment methods |
+
+Provisioning grants the listed roles access to these reads. Omit a file to withhold that
+group. Remove the file and revoke its key to withdraw access. Never paste keys into
+the browser or commit them. A key with additional scopes, no expiry, the wrong
+application or a live prefix fails closed. The portal signs a fixed GET and executes
+the normal merchant router in process. The browser shows the target path and the
+playground HTTP status. It sends no merchant secret. Customer identifiers are
+synthetic UUIDs only. Keep query strings out of access logs. No payment, 3DS,
+lender, card enrollment, customer creation or revocation action is available.
