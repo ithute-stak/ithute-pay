@@ -1,3 +1,4 @@
+from database.models.sandbox_3ds import Sandbox3DS
 from database.models.sandbox_card import SandboxCard
 from database.models.customer_link import CustomerLink
 from database.models.iveri_capture import IVeriCapture
@@ -82,7 +83,7 @@ __all__ = [
     'CardInstallment',
     'CardConsent', 'IVeriCapture',
     'PaymentToken',
-    'PaymentCustomer', 'CustomerLink', 'SandboxCard',
+    'PaymentCustomer', 'CustomerLink', 'SandboxCard', 'Sandbox3DS',
     'CollectionDraft',
     'IVeriTransactionDraft',
     'ApiKey', 'Application', 'AuditLog', 'AuthSession', 'CheckoutSession', 'Event',

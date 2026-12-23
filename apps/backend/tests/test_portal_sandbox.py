@@ -157,3 +157,164 @@ class PortalSandbox(TestCase):
         self.late = True
         self.assertEqual(self.enroll(self.csrf()).status_code, 303)
         self.assertIn("removed from iPay", self.client.get(sandbox.PATH).text)
+
+    def enable_3ds(self):
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives import serialization
+        from database.models import Sandbox3DS
+        from providers.iveri import portal_3ds as three
+        self.three = three
+        Sandbox3DS.__table__.create(self.sessions.kw["bind"])
+        self.signer = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        pem = self.signer.public_key().public_bytes(serialization.Encoding.PEM,
+            serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+        self.enterContext(patch.dict(os.environ, IPAY_SANDBOX_3DS_DEBIT_APPROVED="1",
+                                     IPAY_SANDBOX_3DS_RETURN_URL=three.RETURN_URL))
+        self.enterContext(patch.multiple(settings, IVERI_SANDBOX_3DS_ENABLED=True,
+            IVERI_SANDBOX_3DS_MPI="bankserv", IVERI_SANDBOX_JWT_CONTRACT_CONFIRMED=True,
+            IVERI_SANDBOX_JWT_ISSUER="issuer", IVERI_SANDBOX_JWT_AUDIENCE="audience",
+            IVERI_SANDBOX_JWT_PUBLIC_KEY=pem, IVERI_SANDBOX_DEBIT_TEST_ENABLED=True,
+            IVERI_SANDBOX_TOKEN_DEBIT_ENABLED=True))
+        self.debits = []
+        self.enterContext(patch.object(three.debit, "_client", side_effect=lambda:
+            httpx.Client(transport=httpx.MockTransport(self.debit_gateway))))
+        self.assertEqual(self.enroll(self.csrf()).status_code, 303)
+
+    def debit_gateway(self, request):
+        envelope = json.loads(request.content)
+        tx = envelope["Transaction"]
+        self.debits.append(tx)
+        self.assertEqual(str(request.url), "https://portal.nedsecure.co.za/api/transactions")
+        self.assertEqual((tx["Command"], tx["Mode"], tx["Currency"], tx["Amount"]),
+                         ("Debit", "Test", "LSL", "100"))
+        self.assertEqual(tx["CardHolderPresence"], "COF")
+        self.assertEqual(tx["ElectronicCommerceIndicator"], "ThreeDSecure")
+        self.assertEqual(tx["CardHolderAuthenticationData"], self.fields["CardHolderAuthenticationData"])
+        self.assertEqual(tx["ThreeDSecure_DSTransID"], self.fields["ThreeDSecure_DSTransID"])
+        self.assertEqual(tx["MerchantReference"], self.fields["MerchantReference"])
+        self.assertEqual(tx["TransactionIndex"], self.fields["TransactionIndex"])
+        self.assertEqual(tx["PAN"], tokenization._TEST_MASK)
+        if self.mode == "timeout":
+            raise httpx.ReadTimeout("test")
+        if self.mode == "255":
+            reply = dict(Result=dict(Status="-1", Code="255"))
+        else:
+            result = dict(tx, Result=dict(Status="0", Code="0"), RequestID=str(uuid4()),
+                          TransactionIndex=str(uuid4()))
+            reply = dict(Version="2.0", Direction="Response", Transaction=result)
+        return httpx.Response(200, stream=httpx.ByteStream(json.dumps(reply).encode()))
+
+    def start_3ds(self):
+        import base64
+        self.enable_3ds()
+        page = self.client.get(sandbox.PATH).text
+        self.approval = re.findall('name="csrf" value="(.*?)"', page)[-1]
+        self.assertEqual(self.post(self.approval, authenticate="yes").status_code, 400)
+        response = self.post(self.approval, confirm="yes", authenticate="yes")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("https://portal.nedsecure.co.za/threedsecure/EnrollmentInitial",
+                      response.headers["Content-Security-Policy"])
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        args = dict(re.findall('name="(.*?)" value="(.*?)"', response.text))
+        self.assertEqual(args["ReturnUrl"], self.three.RETURN_URL)
+        self.assertNotIn(os.environ["IPAY_CARD_SANDBOX_CERTIFICATE"], response.text)
+        self.assertEqual(args["PANFormat"], "TransactionIndex")
+        self.assertIn(str(self.index).upper(), args["TransactionIndex"])
+        self.fields = {k: args[k] for k in ("MerchantReference","Amount","Currency","ApplicationID","TransactionIndex")}
+        self.fields.update(ResultCode="0", ElectronicCommerceIndicator="ThreeDSecure",
+            ThreeDSecure_TransactionStatus="Y", ThreeDSecure_DSTransID=str(uuid4()),
+            ThreeDSecure_ProtocolVersion="2.2.0",
+            CardHolderAuthenticationData=base64.b64encode(os.urandom(20)).decode())
+
+    def callback(self, overrides=None, tamper=None):
+        import jwt
+        now = int(time.time())
+        fields = dict(self.fields, **(overrides or {}))
+        token = jwt.encode(dict(fields, iss="issuer", aud="audience", iat=now, exp=now+90),
+                           self.signer, algorithm="RS256")
+        fields["JWT"] = token
+        fields.update(tamper or {})
+        # Simulate the gateway POST without a portal cookie.
+        with httpx.Client(transport=httpx.WSGITransport(app=self.site.application),
+                          base_url=self.site.ORIGIN) as client:
+            return client.post(self.three.RETURN_PATH, data=fields).status_code
+
+    def test_authenticated_token_debit_once(self):
+        self.start_3ds()
+        self.assertEqual(self.post(self.approval, confirm="yes", authenticate="yes").status_code, 400)
+        self.assertEqual(self.callback(tamper={"Amount": "999"}), 400)
+        self.assertEqual(self.callback({"Currency": "ZAR"}), 400)
+        self.assertEqual(self.callback({"TransactionIndex": str(uuid4())}), 400)
+        with patch.object(settings, "IVERI_SANDBOX_TOKEN_DEBIT_ENABLED", False):
+            self.assertEqual(self.callback(), 400)
+        self.assertFalse(self.debits)
+        self.assertEqual(self.callback(), 303)
+        self.assertEqual(self.callback(), 400)
+        self.assertEqual(len(self.debits), 1)
+        page = self.client.get(sandbox.PATH).text
+        self.assertIn("Simulator reported approval", page)
+        self.assertNotIn(str(self.index).upper(), page)
+        self.assertNotIn(self.fields["CardHolderAuthenticationData"], page)
+
+    def test_missing_trust_no_enrollment(self):
+        self.enable_3ds()
+        with patch.object(settings, "IVERI_SANDBOX_JWT_CONTRACT_CONFIRMED", False):
+            self.assertNotIn("Start 3DS test", self.client.get(sandbox.PATH).text)
+            self.assertEqual(self.post(self.csrf(), confirm="yes", authenticate="yes").status_code, 400)
+        self.assertFalse(self.debits)
+
+    def test_signed_denial_consumed(self):
+        self.start_3ds()
+        self.assertEqual(self.callback({"ThreeDSecure_TransactionStatus": "N"}), 303)
+        self.assertEqual(self.callback(), 400)
+        self.assertFalse(self.debits)
+
+    def test_revocation_cancels_authentication(self):
+        self.start_3ds()
+        self.assertEqual(self.post(self.csrf(), remove="yes").status_code, 303)
+        self.assertEqual(self.callback(), 400)
+        self.assertFalse(self.debits)
+
+    def test_logout_invalidates_challenge(self):
+        self.start_3ds()
+        self.assertEqual(self.client.post("/logout").status_code, 303)
+        self.assertEqual(self.callback(), 400)
+        self.assertFalse(self.debits)
+
+    def test_uncorrelated_255_visible_without_approval(self):
+        self.start_3ds()
+        self.mode = "255"
+        self.assertEqual(self.callback(), 303)
+        self.assertEqual(self.callback(), 400)
+        page = self.client.get(sandbox.PATH).text
+        self.assertIn("Gateway code 255", page)
+        self.assertIn("Outcome unknown", page)
+        self.assertEqual(len(self.debits), 1)
+
+    def test_timeout_never_retries(self):
+        self.start_3ds()
+        self.mode = "timeout"
+        self.assertEqual(self.callback(), 303)
+        self.assertEqual(self.callback(), 400)
+        self.assertIn("Outcome unknown", self.client.get(sandbox.PATH).text)
+        self.assertEqual(len(self.debits), 1)
+
+    def test_expiry_and_changed_mpi(self):
+        self.start_3ds()
+        with patch.object(settings, "IVERI_SANDBOX_3DS_MPI", "cybersource"):
+            self.assertEqual(self.callback(), 400)
+        with patch.object(self.three, "time", return_value=time.time()+301):
+            self.assertEqual(self.callback(), 400)
+        self.assertFalse(self.debits)
+
+    def test_untrusted_callback_and_disabled_mode(self):
+        self.start_3ds()
+        with patch.dict(os.environ, IPAY_SANDBOX_3DS_DEBIT_APPROVED="0"):
+            self.assertEqual(self.callback(), 404)
+        with patch.object(settings, "IVERI_LIVE_CAPTURE_ENABLED", True):
+            self.assertEqual(self.callback(), 400)
+        self.assertEqual(self.callback(tamper={"JWT":"invalid"}), 400)
+        self.assertEqual(self.callback(tamper={"merchantreference":self.fields["MerchantReference"]}), 400)
+        del self.fields["TransactionIndex"]
+        self.assertEqual(self.callback(), 400)
+        self.assertFalse(self.debits)

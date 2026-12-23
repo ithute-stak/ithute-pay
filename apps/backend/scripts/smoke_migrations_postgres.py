@@ -37,9 +37,10 @@ with engine.connect() as db:
     assert "manual_retries" in columns, columns
     assert "attempts" in columns, columns
     versions = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-    assert versions == ["0078_ipay_sandbox_cards"], versions
+    assert versions == ["0079_ipay_sandbox_3ds"], versions
     links = inspect(db)
     assert links.get_foreign_keys("ipay_sandbox_cards")[0]["referred_table"] == "ipay_customer_links"
+    assert links.get_foreign_keys("ipay_sandbox_3ds")[0]["referred_table"] == "ipay_sandbox_cards"
     assert {"uq_ipay_link_subject", "uq_ipay_link_account", "uq_ipay_link_borrower"} <= {
         c["name"] for c in links.get_unique_constraints("ipay_customer_links")}
     assert any(c["constrained_columns"] == ["customer_id", "application_id"]
@@ -147,7 +148,7 @@ with engine.connect() as db:
     unique=[c["column_names"] for c in inspector.get_unique_constraints("iveri_billing_previews")]
     assert ["application_id","starts_on","revision"] in unique and ["supersedes_id"] in unique
     assert ["application_id","starts_on"] not in unique
-    assert db.scalar(text("SELECT version_num FROM alembic_version"))=="0078_ipay_sandbox_cards"
+    assert db.scalar(text("SELECT version_num FROM alembic_version"))=="0079_ipay_sandbox_3ds"
     assert "ck_iveri_application_isolation" in {c["name"] for c in inspector.get_check_constraints("provider_configurations")}
     assert "ck_iveri_gateway_isolation" in {c["name"] for c in inspector.get_check_constraints("gateway_provider_configurations")}
 
