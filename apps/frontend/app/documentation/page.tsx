@@ -1,3 +1,4 @@
+import CardPlayground from "./card-playground";
 import LendingGuide from "./lending-guide";
 import Link from "next/link";
 import {
@@ -468,6 +469,7 @@ export default function PublicDocumentationPage() {
           {[
             ["#quick-start", "Quick start"],
             ["#endpoints", "Endpoints"],
+            ["#playground", "Playground"],
             ["#cards", "Card APIs"],
             ["#lending", "Lending platforms"],
             ["#statuses", "Statuses"],
@@ -479,6 +481,7 @@ export default function PublicDocumentationPage() {
           ].map(([href, label]) => <a key={href} href={href} className="rounded-xl px-3 py-2 text-sm font-bold text-muted-foreground transition hover:bg-muted hover:text-foreground">{label}</a>)}
         </nav>
 
+        <CardPlayground />
         <section id="cards" className="scroll-mt-28 space-y-5 mb-12">
           <SectionTitle eyebrow="iVeri Enterprise" title="Test card integrations" description="Use synthetic customers for merchant API rehearsals. Only the hosted iPay portal handles customer sign-in, consent and simulator card enrollment." />
           <div className="flex flex-wrap gap-5 text-sm font-bold text-primary underline">
