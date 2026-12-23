@@ -2,7 +2,7 @@
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Path
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from core.access_control import MerchantContext, merchant_context, idempotency_key
 from database.models import PaymentCustomer, PaymentToken
@@ -108,3 +108,39 @@ def revoke_payment_method(customer_id: UUID,data: CustomerDisable,
     except ValueError:
         db.rollback()
         raise HTTPException(409,"Payment method state or version conflict") from None
+
+
+class CardStatus(BaseModel):
+    customer_id: UUID
+    customer_state: str
+    fixtures: int
+    revoked: int
+    payment_enabled: bool = False
+
+
+@router.get("/{customer_id}/card-status")
+def card_status(customer_id: UUID, db: Session = Depends(get_db),
+                ctx: MerchantContext = Depends(customer_context)) -> CardStatus:
+    """Synthetic inventory only. Counts never establish consent or debit authority."""
+    customer = owned(db, ctx, customer_id)
+    counts = dict(db.execute(select(PaymentToken.state, func.count()).where(
+        PaymentToken.application_id == ctx.application.id,
+        PaymentToken.customer_id == str(customer_id)
+    ).group_by(PaymentToken.state)).all())
+    return CardStatus(customer_id=customer_id, customer_state=customer.state,
+                      fixtures=counts.get("fixture", 0), revoked=counts.get("revoked", 0))
+
+
+@router.get("/{customer_id}/payment-methods/{public_token}")
+def payment_method(customer_id: UUID,
+                   public_token: str = Path(pattern=r"^tok_[A-Za-z0-9_-]{24,64}$"),
+                   db: Session = Depends(get_db), ctx: MerchantContext = Depends(customer_context)):
+    """Retrieve a synthetic method by its public alias within this customer and application."""
+    owned(db, ctx, customer_id)
+    row = db.scalar(select(PaymentToken).where(
+        PaymentToken.application_id == ctx.application.id,
+        PaymentToken.customer_id == str(customer_id),
+        PaymentToken.public_token == public_token))
+    if row is None:
+        raise HTTPException(404, "Payment method not found")
+    return token_payload(row)

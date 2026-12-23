@@ -468,6 +468,7 @@ export default function PublicDocumentationPage() {
           {[
             ["#quick-start", "Quick start"],
             ["#endpoints", "Endpoints"],
+            ["#cards", "Card APIs"],
             ["#lending", "Lending platforms"],
             ["#statuses", "Statuses"],
             ["#callbacks", "Callbacks"],
@@ -477,6 +478,34 @@ export default function PublicDocumentationPage() {
             ["#errors", "Errors"],
           ].map(([href, label]) => <a key={href} href={href} className="rounded-xl px-3 py-2 text-sm font-bold text-muted-foreground transition hover:bg-muted hover:text-foreground">{label}</a>)}
         </nav>
+
+        <section id="cards" className="scroll-mt-28 space-y-5 mb-12">
+          <SectionTitle eyebrow="iVeri Enterprise" title="Test card integrations" description="Use synthetic customers for merchant API rehearsals. Only the hosted iPay portal handles customer sign-in, consent and simulator card enrollment." />
+          <div className="flex flex-wrap gap-5 text-sm font-bold text-primary underline">
+            <a href="https://api.pay.ithute.co.ls/api/v1/public/card-integration">Browse operations and scopes</a>
+            <a href="https://api.pay.ithute.co.ls/api/v1/public/card-integration/openapi.json">OpenAPI specification</a>
+            <a href="https://cards.pay.ithute.co.ls/cards" rel="noreferrer">Open the customer portal</a>
+          </div>
+          <Card>
+            <CardHeader><CardTitle>Merchant server · test keys only</CardTitle></CardHeader>
+            <CardContent className="space-y-3">
+              <p>Keep a dedicated payments:customers:test bearer key on your server. Sign requests according to the integration guide. Use synthetic references only. Never send card numbers, security codes or iVeri tokens.</p>
+              <Endpoint method="POST" path="/api/v1/customers" description={'Send {"external_reference":"demo-001"} with a unique Idempotency-Key. Reuse that key only for identical retries.'} />
+              <Endpoint method="GET" path="/api/v1/customers/{customer_id}/card-status" description="Read customer state and counts of synthetic and revoked methods. A fixture count does not establish consent or authorize payment." />
+              <Endpoint method="GET" path="/api/v1/customers/{customer_id}/payment-methods" description="List synthetic methods. Append /{public_token} to retrieve one public alias." />
+              <Endpoint method="POST" path="/api/v1/customers/{customer_id}/payment-methods/{public_token}/revoke" description={'Supply the current version, for example {"version":0}. Refresh the record on a conflict.'} />
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader><CardTitle>Hosted portal · same-origin reads only</CardTitle></CardHeader>
+            <CardContent className="space-y-3">
+              <p>Direct customers sign in with Ithute Auth on cards.pay.ithute.co.ls. Keep consent, enrollment and removal on the hosted forms. Merchant keys cannot read these sessions.</p>
+              <Endpoint method="GET" path="/api/v1/me/profile" description="Check the verified direct link, profile consent version and sandbox access for the selected session." />
+              <Endpoint method="GET" path="/api/v1/me/sandbox-cards" description="QA only. Read simulator enrollment state, brand, last four digits and enrollment consent version." />
+              <Endpoint method="GET" path="/api/v1/me/sandbox-3ds" description="QA only. Read the current simulator attempt. Disabled means execution is closed. Reconcile unknown outcomes with iVeri before retrying." />
+            </CardContent>
+          </Card>
+        </section>
 
         <section id="lending" className="scroll-mt-28 space-y-5 mb-12">
           <SectionTitle eyebrow="Lending platforms" title="Connect each lending company independently" description="Use one merchant and separate test/live applications per company. Keep each scope's API key server-side and verify the returned merchant and application identity." />

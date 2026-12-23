@@ -288,6 +288,8 @@ class PortalSandbox(TestCase):
         self.assertEqual(self.callback(), 400)
         page = self.client.get(sandbox.PATH).text
         self.assertIn("Gateway code 255", page)
+        self.assertEqual(self.client.get("/api/v1/me/sandbox-3ds").json(),
+                         dict(environment="test", state="unknown", gateway_code="255"))
         self.assertIn("Outcome unknown", page)
         self.assertEqual(len(self.debits), 1)
 
@@ -318,3 +320,28 @@ class PortalSandbox(TestCase):
         del self.fields["TransactionIndex"]
         self.assertEqual(self.callback(), 400)
         self.assertFalse(self.debits)
+
+    def test_hosted_reads_are_session_only_and_masked(self):
+        path = "/api/v1/me/sandbox-cards"
+        self.assertTrue(self.client.get("/api/v1/me/profile").json()["linked"])
+        self.assertEqual(self.client.get(path).json()["cards"], [])
+        self.assertEqual(self.client.get("/api/v1/me/sandbox-3ds").json()["state"], "disabled")
+        self.assertEqual(self.client.post(path).status_code, 404)
+        self.assertEqual(self.client.get(path+"?customer=other").status_code, 404)
+        for headers in ({"Origin": "https://other.example"}, {"Authorization": "Bearer test"},
+                        {"Sec-Fetch-Site": "cross-site"}, {"Host": "other.example"}):
+            self.assertEqual(self.client.get(path, headers=headers).status_code, 404)
+        self.enroll(self.csrf())
+        result = self.client.get(path)
+        self.assertIn("no-store", result.headers["cache-control"])
+        self.assertEqual(result.json(), dict(environment="test", state="saved",
+                         cards=[dict(brand="Visa", last4="4242")], consent_version=sandbox.CONSENT))
+        with patch.dict(os.environ, IPAY_CARD_SANDBOX_SUBJECT=str(uuid4())):
+            self.assertEqual(self.client.get(path).status_code, 404)
+        with patch.object(self.site, "verified_scope", side_effect=ValueError):
+            self.assertEqual(self.client.get(path).status_code, 403)
+        self.post(self.csrf(), remove="yes")
+        self.assertEqual(self.client.get(path).json()["cards"], [])
+        self.client.cookies.clear()
+        self.assertEqual(self.client.get(path).status_code, 401)
+        self.assertEqual(len(self.sent), 1)
