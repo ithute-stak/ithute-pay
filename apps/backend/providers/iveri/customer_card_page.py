@@ -22,7 +22,8 @@ input{width:18px;height:18px;accent-color:#096562}strong{font-size:21px;letter-s
 _HASH = base64.b64encode(sha256(_STYLE.encode()).digest()).decode()
 
 
-def _render(items, used, csrf, enabled):
+def _render(items, used, csrf, enabled, sandbox_enabled=False):
+    sandbox = '<p><a href="/sandbox-cards">Manage sandbox card</a></p>' if sandbox_enabled else ""
     hidden = f'<input type="hidden" name="csrf" value="{csrf}">'
     blocks = []
     for ref, label, resume in items:
@@ -43,7 +44,7 @@ def _render(items, used, csrf, enabled):
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>My cards | iPay</title>
 <style>{_STYLE}</style><main><b>iPay</b> · <a href="/profiles">My profiles</a><h1>My cards</h1>
-<p>Payments are disabled. Saved cards remain under review.</p>
+<p>Payments are disabled. Saved cards remain under review.</p>{sandbox}
 {''.join(blocks)}<section><h2>Add a card</h2>{action}</section></main></html>"""
 
 
@@ -53,7 +54,7 @@ def customer_page(sessions, origin, resolve, verification_key, sign):
 
     capture = capture_page(sessions, origin, lambda cookie: pending(sessions, identify(cookie)[0]))
 
-    def page(env, start_response):
+    def page(env, start_response, *, sandbox_enabled=False):
         def reply(status, body, location=None):
             headers = [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store"),
                        ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "same-origin"),
@@ -81,7 +82,7 @@ def customer_page(sessions, origin, resolve, verification_key, sign):
                     enabled = True
                 except ValueError:
                     enabled = False
-                return reply("200 OK", _render(*cards(sessions, identity), csrf, enabled))
+                return reply("200 OK", _render(*cards(sessions, identity), csrf, enabled, sandbox_enabled))
             if (env["REQUEST_METHOD"] != "POST" or env.get("HTTP_ORIGIN") != origin
                     or env.get("CONTENT_TYPE") != "application/x-www-form-urlencoded"
                     or env.get("HTTP_TRANSFER_ENCODING") or env.get("HTTP_CONTENT_ENCODING")):

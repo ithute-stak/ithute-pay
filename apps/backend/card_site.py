@@ -13,6 +13,7 @@ from uuid import UUID
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from database.config.config import settings
+from providers.iveri import portal_sandbox as sandbox
 from providers.iveri.customer_card_page import customer_page
 from providers.iveri.customer_cards import Identity, assertion
 from services import ithute_auth as oidc
@@ -85,7 +86,7 @@ SHELL = """<!doctype html><html lang="en"><meta charset="utf-8">
 <title>My cards | iPay</title><link rel="stylesheet" href="/style.css">
 <main><header><strong>iPay</strong> <span>Card management</span></header>
 <section><h1>My cards</h1>{content}</section>
-<footer>Card enrollment and card payments are disabled.</footer></main></html>"""
+<footer>Live card enrollment and card payments are disabled.</footer></main></html>"""
 CSS = """*{box-sizing:border-box}body{background:#f0f6f7;color:#123047;font:17px/1.55 system-ui;margin:0}
 main{max-width:580px;margin:10vh auto;padding:22px}header{display:flex;align-items:center;gap:16px}
 strong{font-size:32px;letter-spacing:-1.5px;color:#006857}span,footer{font-size:14px;color:#496373}
@@ -127,8 +128,10 @@ def application(env, start):
 
     path, method, query = env["PATH_INFO"], env["REQUEST_METHOD"], env.get("QUERY_STRING", "")
     if (env.get("HTTP_HOST") != HOST or env["wsgi.url_scheme"] != "https"
-            or path not in {"/", "/cards", "/login", "/logout", "/onboard", "/profiles", "/style.css", "/oidc/callback"}
-            or (query and path != "/oidc/callback") or method != ("POST" if path in ("/logout", "/onboard") else "GET")):
+            or path not in {sandbox.PATH, "/", "/cards", "/login", "/logout", "/onboard", "/profiles", "/style.css", "/oidc/callback"}
+            or (query and path != "/oidc/callback") or method not in (
+                ("GET", "POST") if path == sandbox.PATH else
+                ("POST",) if path in ("/logout", "/onboard") else ("GET",))):
         return respond("404 Not Found", "Unavailable")
     try:
         if path == "/style.css":
@@ -209,6 +212,32 @@ def application(env, start):
             return respond("200 OK", choices(token))
         if path == "/":
             return respond("303 See Other", location="/cards")
-        return manage(env, start)
+        enabled = sandbox.available(routes()[selected], subject)
+        if path == sandbox.PATH:
+            if not enabled:
+                return respond("404 Not Found", "Unavailable")
+            try:
+                verified, _ = resolve(token)
+                if method == "GET":
+                    with Storage.begin() as db:
+                        content = sandbox.form(db, verified, subject, token)
+                    return respond("200 OK", content)
+                if (env.get("HTTP_ORIGIN") != ORIGIN or env.get("HTTP_TRANSFER_ENCODING")
+                        or env.get("HTTP_CONTENT_ENCODING")
+                        or env.get("CONTENT_TYPE") != "application/x-www-form-urlencoded"):
+                    raise ValueError
+                size = int(env["CONTENT_LENGTH"])
+                if not 0 < size <= 120:
+                    raise ValueError
+                body = env["wsgi.input"].read(size)
+                if len(body) != size:
+                    raise ValueError
+                sandbox.change(Storage, verified, subject, token, body)
+                return respond("303 See Other", location=sandbox.PATH)
+            except Exception:
+                return respond("400 Bad Request", '<p>Unable to update the test card. Check your profile '
+                               'and sandbox settings. Allow a minute between enrollments.</p>'
+                               '<a href="/sandbox-cards">Review test card</a>')
+        return manage(env, start, sandbox_enabled=enabled)
     except Exception:
         return respond("400 Bad Request", '<p>Sign-in could not be verified.</p><a href="/cards">Return to iPay</a>')

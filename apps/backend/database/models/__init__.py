@@ -1,3 +1,4 @@
+from database.models.sandbox_card import SandboxCard
 from database.models.customer_link import CustomerLink
 from database.models.iveri_capture import IVeriCapture
 from database.models.lending_company import LendingCompanyBinding
@@ -81,7 +82,7 @@ __all__ = [
     'CardInstallment',
     'CardConsent', 'IVeriCapture',
     'PaymentToken',
-    'PaymentCustomer', 'CustomerLink',
+    'PaymentCustomer', 'CustomerLink', 'SandboxCard',
     'CollectionDraft',
     'IVeriTransactionDraft',
     'ApiKey', 'Application', 'AuditLog', 'AuthSession', 'CheckoutSession', 'Event',
@@ -102,4 +103,3 @@ __all__ = [
     'TenantReconciliationAlertPolicy', 'TenantReconciliationAlertAcknowledgement',
     'TenantReconciliationPushDelivery',
 ]
-
