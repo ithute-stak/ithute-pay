@@ -220,7 +220,7 @@ def my_push_delivery_status(
         "delivery_enabled": bool(
             settings.ITHUTE_RECON_PUSH_DISPATCH_ENABLED
             and settings.ITHUTE_PUSH_ENABLED
-            and settings.ITHUTE_PUSH_SERVICE_CLIENT_SECRET
+            and settings.IPAY_PUSH_BEARER_TOKEN
         ),
         "channel": "ithute_push",
         "scope": "current_user",

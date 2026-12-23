@@ -67,7 +67,6 @@ FLAGS = (
 @pytest.fixture
 def isolated_payfac(monkeypatch):
     monkeypatch.setattr(settings, "DATA_ENCRYPTION_KEY", "synthetic-test-encryption-key-only-12345")
-    monkeypatch.setattr(settings, "ITHUTE_AUTH_ENABLED", False)
     monkeypatch.setattr(settings, "API_SIGNATURE_REQUIRED_BY_DEFAULT", True)
     # HMAC and body verification are real; Redis replay protection has its
     # own infrastructure tests. No external Redis or HTTP service is used.

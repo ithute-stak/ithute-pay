@@ -427,3 +427,14 @@ test("public LoanHub guide changes synthetic examples without submitting payment
   await expect(guide).toContainText("/webhook-preview");
   expect(sent).toEqual([]);
 });
+
+test("iPay password sign-in is the only staff login and QA uses local customer credentials", async ({page}) => {
+  await page.goto("/login");
+  await expect(page.getByLabel("Email address")).toBeVisible();
+  await expect(page.getByLabel("Password", {exact:true})).toBeVisible();
+  await expect(page.getByRole("button", {name:"Sign in",exact:true})).toBeVisible();
+  await expect(page.locator("body")).not.toContainText(/!thute Auth|Continue with !thute|migration sign-in/);
+  await page.goto("/business/qa");
+  await expect(page.getByText(/dedicated iPay QA email and password/)).toBeVisible();
+  await expect(page.getByRole("link", {name:/Open QA sign-in/})).toHaveAttribute("href","https://cards.pay.ithute.co.ls/cards");
+});

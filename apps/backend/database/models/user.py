@@ -9,8 +9,7 @@ from database.base import Base, TimestampMixin, uuid_str
 class User(Base, TimestampMixin):
     __tablename__ = "users"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_str)
-    # Immutable subject issued by !thute Auth. Email/phone remain local profile
-    # attributes and are never used as the cross-product identity key.
+    # Historical recipient reference only. Never authenticate or link a login through this field.
     auth_user_id: Mapped[str | None] = mapped_column(String(36), unique=True, index=True, nullable=True)
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255))

@@ -76,21 +76,11 @@ class Settings(BaseSettings):
     MAX_LOGIN_ATTEMPTS: int = 8
     LOGIN_LOCK_MINUTES: int = 15
 
-    # Central identity. Ithute Pay keeps roles/merchant permissions locally and
-    # links each local user to the immutable central `sub` through auth_user_id.
-    ITHUTE_AUTH_ENABLED: bool = False
-    ITHUTE_AUTH_LEGACY_LOGIN_ENABLED: bool = True
-    ITHUTE_AUTH_ISSUER: str = 'https://auth.ithute.co.ls'
-    ITHUTE_AUTH_AUDIENCE: str = 'ithute-pay'
-    ITHUTE_AUTH_JWKS_URL: str = ''
-    ITHUTE_AUTH_REDIRECT_URI: str = ''
-    ITHUTE_AUTH_HTTP_TIMEOUT_SECONDS: float = 10.0
-
     # Central push. Provider credentials stay in !thute Push; Ithute Pay only
-    # stores its service-client secret and publishes recipient `sub` values.
+    # uses a separately configured push token and publishes recipient `sub` values.
     ITHUTE_PUSH_ENABLED: bool = False
     ITHUTE_PUSH_URL: str = 'https://push.ithute.co.ls'
-    ITHUTE_PUSH_SERVICE_CLIENT_SECRET: str = ''
+    IPAY_PUSH_BEARER_TOKEN: str = ''
     ITHUTE_PUSH_HTTP_TIMEOUT_SECONDS: float = 10.0
     # Phase 17: separately gated tenant reconciliation push job (off by default).
     ITHUTE_RECON_PUSH_DISPATCH_ENABLED: bool = False
