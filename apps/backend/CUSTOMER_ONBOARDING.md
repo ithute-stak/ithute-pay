@@ -14,3 +14,13 @@ The dedicated cards portal runs card_site:application as a single WSGI worker wi
 ## Verification and rollback
 
 Use synthetic accounts first. Check an unlinked subject, valid consent, a second login, a mismatched tenant, declined verification, revoked membership, duplicate approval and account switching. A LoanHub outage must deny lender access. Clear a route to disable it, then restart the portal to invalidate sessions. Preserve customer links and consent history. Migration downgrade refuses to drop populated records.
+
+## Optional direct customer sandbox
+
+The feature defaults to off. Apply Alembic 0078 first. Grant the isolated portal role SELECT, INSERT and UPDATE on ipay_sandbox_cards only in addition to existing profile access. Allow exact GET and POST /sandbox-cards on the dedicated cards host, preserving the body limit and no query/body logging. Leave POST /cards and /save-card denied. No changes to LoanHub or merchant dispatch are required.
+
+1. Keep only the direct iPay route. Set IPAY_CARD_SANDBOX_APPLICATION to its internal application UUID and IPAY_CARD_SANDBOX_SUBJECT to one approved test account's immutable Ithute Auth subject UUID. Do not use email as a selector.
+2. Mount a new independent 32-byte random binary key read-only at /run/secrets/ipay_sandbox_card_key. Never reuse a production key. Set IPAY_CARD_SANDBOX_CERTIFICATE to the sandbox-linked certificate ID. Set IPAY_CARD_SANDBOX_TEST_ID to the bank-issued Enterprise Test Application ID and independently pin IVERI_SANDBOX_TEST_APPLICATION_ID. Keep production capture, vault and all debit switches off.
+3. Only after operator approval, Legacy confirmation and acquirer approval of the adapter's exact fixed simulator instrument set IPAY_CARD_SANDBOX_APPROVED, IPAY_CARD_SANDBOX_LEGACY_CONFIRMED and IPAY_CARD_SANDBOX_FIXTURE_CONFIRMED to 1. Set IVERI_SANDBOX_TOKENIZATION_ENABLED=true and IPAY_CARD_SANDBOX=1 in the portal only. Restrict egress to required services including the existing Nedbank test adapter endpoint.
+4. Sign in, open the direct profile, select Manage sandbox card and explicitly consent. Only a correlated Test PANToken result can produce a saved mask. Check the mask after another login and remove it. Removal clears the local encrypted transaction index and retains the latest state and consent timestamps. There is no provider-side revocation request. A pending attempt can be removed without waiting for the provider. Wait at least 60 seconds between attempts.
+5. To stop new requests, disable IVERI_SANDBOX_TOKENIZATION_ENABLED. Viewing and removal still work. Remove any test card before turning IPAY_CARD_SANDBOX off. Keep migration 0078 when rolling the app back if consent records exist.
