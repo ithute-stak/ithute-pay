@@ -57,3 +57,22 @@ Set these only in the isolated portal after written confirmation. Leave the brid
 From Manage sandbox card select the LSL 1.00 consent checkbox, start the test and continue to iVeri. The standard gateway form sends the masked test PAN and simulator TransactionIndex through the approved QA browser to Nedbank. Do not capture the form, network trace or JWT. The card list never displays the index. The test must complete within five minutes and before the original portal session expires. Signing out or removing the card before the callback prevents authorization.
 
 Each test token revision supports one attempt. A verified denial consumes the attempt without submitting a debit. Only a verified success can claim submission. Unknown outcomes, including uncorrelated code 255, and interrupted submissions block another test for the profile even after re-enrollment. Use the displayed reference and stored merchant trace to reconcile with the gateway through authorized support. Do not clear the claim or retry automatically. The dashboard shows a diagnostic result only. Disable IPAY_SANDBOX_3DS_DEBIT_APPROVED and restart the portal to close testing. Retain the audit table.
+
+## Card integration reads
+
+Expose GET /api/v1/public/card-integration and GET /api/v1/public/card-integration/openapi.json
+on the merchant API host. Both describe the test contract only. Keep merchant keys server-side.
+Use GET /api/v1/payments/capabilities with its dedicated discovery key for application-specific capabilities.
+
+On cards.pay.ithute.co.ls add only these exact GET paths to the existing portal reverse proxy allowlist.
+
+- /api/v1/me/profile
+- /api/v1/me/sandbox-cards
+- /api/v1/me/sandbox-3ds
+
+Preserve HTTPS, Host, Origin, Fetch Metadata and the session cookie. Disable shared caching,
+CORS and request body logging. Do not forward a wildcard API prefix. After rollout confirm
+anonymous GET returns 401, POST and requests with query parameters return 404, and only
+a reverified direct session can see profile data. Both simulator routes additionally require
+the dedicated QA subject and application. Neither route starts authentication or a debit.
+No change to callback routing, lender configuration, enrollment or execution flags is needed.

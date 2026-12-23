@@ -138,7 +138,63 @@ def form_body(env, maximum):
     return data
 
 
+def customer_read(env, start):
+    """Same-origin session reads. Never accept a customer identifier or a merchant key."""
+    def reply(status, **data):
+        start(status, [("Content-Type", "application/json"), ("Cache-Control", "private, no-store"),
+                       ("X-Content-Type-Options", "nosniff"), ("Cross-Origin-Resource-Policy", "same-origin"),
+                       ("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")])
+        return [json.dumps(data or {"error": "unavailable"}).encode()]
+
+    path = env["PATH_INFO"]
+    if (env.get("HTTP_HOST") != HOST or env["wsgi.url_scheme"] != "https"
+            or env.get("HTTP_ORIGIN", ORIGIN) != ORIGIN
+            or env.get("HTTP_SEC_FETCH_SITE", "same-origin") not in ("same-origin", "none")
+            or env.get("HTTP_AUTHORIZATION") or env.get("QUERY_STRING")
+            or env.get("CONTENT_LENGTH") not in (None, "", "0") or env.get("HTTP_TRANSFER_ENCODING")
+            or env["REQUEST_METHOD"] != "GET"
+            or path not in {"/api/v1/me/profile", "/api/v1/me/sandbox-cards", "/api/v1/me/sandbox-3ds"}):
+        return reply("404 Not Found")
+    token = cookie(env, SESSION)
+    try:
+        subject, _, _, selected, identity = cache(sessions, token)
+    except KeyError:
+        return reply("401 Unauthorized")
+    try:
+        route = routes()[selected]
+        if not identity or route.source != "ipay":
+            return reply("403 Forbidden")
+        verified, _ = resolve(token)
+        qa = sandbox.available(route, subject)
+        if path == "/api/v1/me/profile":
+            return reply("200 OK", linked=True, consent_version=VERSION, sandbox_access=qa)
+        if not qa:
+            return reply("404 Not Found")
+        with Storage.begin() as db:
+            link, row = sandbox.slot(db, verified, subject)
+            if path == "/api/v1/me/sandbox-cards":
+                saved = row is not None and row.state == "saved"
+                return reply("200 OK", environment="test", state=row.state if row else "empty",
+                             cards=[{"brand": "Visa", "last4": "4242"}] if saved else [],
+                             consent_version=row.consent_version if saved else None)
+            attempt = three.latest(db, link) if three.enabled() and row and row.state == "saved" else None
+            if not attempt or attempt.revision != row.revision:
+                return reply("200 OK", environment="test", state="none" if three.enabled() else "disabled")
+            state = attempt.state
+            if state == "issued" and time() >= attempt.started + 300:
+                state = "expired"
+            code = attempt.code if re.fullmatch(r"[0-9]{1,5}", attempt.code or "") else None
+            return reply("200 OK", environment="test", state=state, gateway_code=code)
+    except (KeyError, ValueError):
+        return reply("403 Forbidden")
+    except Exception:
+        return reply("503 Service Unavailable")
+
+
 def application(env, start):
+    if env["PATH_INFO"].startswith("/api/v1/me/"):
+        return customer_read(env, start)
+
     def respond(status, content="", location=None, cookies=(), css=False, enrollment=False):
         action = three.NEDBANK_PORTAL + "/threedsecure/EnrollmentInitial" if enrollment else "'self'"
         headers = [("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
